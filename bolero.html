@@ -122,7 +122,7 @@ const TIMBRES = {
 };
 // 楽器ごとの旋律の音色と、旋律から上げ下げする半音の数
 const SOUNDS = {
-  flute: ['flute', 0], piccolo: ['flute', 12], oboe: ['double', 0], clarinet: ['reed', 0], ebClarinet: ['reed', 0], bassoon: ['double', -12], contrabassoon: ['double', -24],
+  flute: ['flute', 0], piccolo: ['flute', 12], oboe: ['double', 0], clarinet: ['reed', 0], ebClarinet: ['reed', 0], bassoon: ['double', -12],
   sopranoSax: ['sax', 0], tenorSax: ['sax', 0], horn: ['brass', -12], trumpet: ['brass', 0], trombone: ['brass', -12], tuba: ['brass', -24],
   violin1: ['string', 12], violin2: ['string', 0], viola: ['string', -12], cello: ['string', -12], contrabass: ['string', -24],
   celesta: ['celesta', 24], harp: ['pluck', 0],
@@ -450,7 +450,6 @@ const INSTRUMENTS = [
   { id: 'clarinet', layer: 'clarinet', kind: 'wind', size: 0.16, angle: 0.5, tilt: 0.1 },
   { id: 'ebClarinet', layer: 'clarinet', kind: 'wind', size: 0.13, angle: 0.5, tilt: 0.1 },
   { id: 'bassoon', layer: 'bassoon', kind: 'wind', size: 0.23, angle: -0.3, tilt: 0.06, flip: true },
-  { id: 'contrabassoon', layer: 'contrabassoon', kind: 'wind', size: 0.24, angle: -0.1, tilt: 0.04, flip: true },
   { id: 'sopranoSax', layer: 'sopranoSax', kind: 'wind', size: 0.16, angle: 0.4, tilt: 0.1, flip: true },
   { id: 'tenorSax', layer: 'tenorSax', kind: 'wind', size: 0.2, angle: 0.2, tilt: 0.07, flip: true },
   { id: 'celesta', layer: 'celesta', kind: 'wind', size: 0.2, angle: 0, tilt: 0.015 },
@@ -467,7 +466,7 @@ const INSTRUMENTS = [
 const LABELS = {
   snare1: 'Snare Drum', snare2: 'Snare Drum II', violin1: 'Violin I', violin2: 'Violin II', viola: 'Viola', cello: 'Cello',
   contrabass: 'Contrabass', harp: 'Harp', piccolo: 'Piccolo', flute: 'Flute', oboe: 'Oboe',
-  clarinet: 'Clarinet', ebClarinet: 'Es Clarinet', bassoon: 'Fagotto', contrabassoon: 'Contrafagotto', sopranoSax: 'Soprano\nSaxophone', tenorSax: 'Tenor\nSaxophone', celesta: 'Celesta', horn: 'Horn',
+  clarinet: 'Clarinet', ebClarinet: 'Es Clarinet', bassoon: 'Fagotto', sopranoSax: 'Soprano\nSaxophone', tenorSax: 'Tenor\nSaxophone', celesta: 'Celesta', horn: 'Horn',
   trumpet: 'Trumpet', trombone: 'Trombone', tuba: 'Tuba', timpani: 'Timpani', cymbals: 'Cymbals', tamtam: 'Tam-tam',
 };
 const LABEL_FADE = 0.4;              // 楽器名が出る・消える時定数（秒）
@@ -495,12 +494,12 @@ const STATEMENTS = [
   ['A', ['violin1', 'violin2', 'flute', 'oboe', 'clarinet']],
   ['B', ['violin1', 'violin2', 'flute', 'oboe', 'clarinet', 'trumpet']],
   ['B', ['violin1', 'violin2', 'viola', 'cello', 'flute', 'oboe', 'clarinet', 'trumpet', 'sopranoSax', 'tenorSax']],
-  ['A', MELODIC.filter((id) => !['contrabass', 'tuba', 'contrabassoon'].includes(id))],
+  ['A', MELODIC.filter((id) => !['contrabass', 'tuba'].includes(id))],
   ['B', MELODIC],
 ];
 // ソロより前に伴奏から加わる楽器と、加わる回（0 から数える。'mod' は転調から）。音の伴奏（ACCOMP）で鳴り始める回に合わせる
 const ACCOMP_JOINS = {
-  viola: 0, cello: 0, harp: 2, violin1: 4, violin2: 4, contrabass: 4, horn: 5, tuba: 8, contrabassoon: 11,
+  viola: 0, cello: 0, harp: 2, violin1: 4, violin2: 4, contrabass: 4, horn: 5, tuba: 8,
   timpani: 12, snare2: 16, bassDrum: 'mod', cymbals: 'mod', tamtam: 'mod',
 };
 
@@ -509,14 +508,14 @@ const ACCOMP_JOINS = {
 const LAYOUTS = {
   landscape: [
     { y: 0.56, h: 0.42, items: ['horn', 'trumpet', 'trombone', 'tuba', 'timpani', 'cymbals', 'tamtam', 'snare2'] },
-    { y: 0.1, h: 0.5, items: ['piccolo', 'flute', 'oboe', 'clarinet', 'ebClarinet', 'tenorSax', 'sopranoSax', 'bassoon', 'contrabassoon'] },
+    { y: 0.1, h: 0.5, items: ['piccolo', 'flute', 'oboe', 'clarinet', 'ebClarinet', 'tenorSax', 'sopranoSax', 'bassoon'] },
     { y: -0.42, h: 0.4, items: ['snare1'] },
     { y: -0.56, h: 0.75, items: ['celesta', 'harp', 'violin1', 'violin2', 'viola', 'cello', 'contrabass'], split: 4 },
   ],
   portrait: [
     { y: 0.8, h: 0.28, items: ['horn', 'trumpet', 'trombone', 'tuba'] },
     { y: 0.5, h: 0.28, items: ['timpani', 'cymbals', 'tamtam', 'snare2'] },
-    { y: 0.1, h: 0.34, items: ['piccolo', 'flute', 'oboe', 'clarinet', 'ebClarinet', 'tenorSax', 'sopranoSax', 'bassoon', 'contrabassoon'] },
+    { y: 0.1, h: 0.34, items: ['piccolo', 'flute', 'oboe', 'clarinet', 'ebClarinet', 'tenorSax', 'sopranoSax', 'bassoon'] },
     { y: -0.36, h: 0.3, items: ['snare1'] },
     { y: -0.76, h: 0.42, items: ['celesta', 'harp', 'violin1', 'violin2', 'viola', 'cello', 'contrabass'] },
   ],
@@ -712,15 +711,6 @@ const SHAPES = {
     g.beginPath(); g.roundRect(-12, -84, 24, 18, 6); g.fill();
     line([[-6, 34], [-7, 46], [-14, 56], [-28, 58], [-36, 54]], 2.2);
     tube(-36, 54, -44, 50, 1.6, 1);
-  },
-  contrabassoon() {
-    // 折り返した長い管（4 本を上下交互の U 字でつなぐ 1 本）と、細い端の曲がった金属管、太い端の上向きのベル（どちらも管の太さから段なく続ける）。2 本の帯で束ねる（無いと蛇に見える）
-    line([[-16, 40], ...arcPts(-10.5, -58, 5.5, Math.PI, 2 * Math.PI, 12), ...arcPts(0.5, 62, 5.5, Math.PI, 0, 12),
-      ...arcPts(11.5, -58, 5.5, Math.PI, 2 * Math.PI, 12), [17, 56]], 8.6);
-    flare(17, 56, 19, 84, 4.3, 12, 2);
-    flare(-16, 40, -16, 52, 4.3, 1.1);
-    line([[-16, 52], [-24, 60], [-36, 58], [-44, 54]], 2.2);
-    for (const y of [-20, 20]) rect(-21, y - 1.6, 24, y + 1.6);
   },
   sopranoSax() {
     tube(0, 68, 0, -60, 4, 9);
