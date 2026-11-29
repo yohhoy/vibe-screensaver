@@ -418,20 +418,21 @@ const MAX_INSTANCES = 96;            // 1 コマに描く形（切り絵の部�
 
 // 動き
 const IDLE_SWAY = 0.025;             // 切り絵を持つ手の揺れ（rad）
-const STICK_LIFT = [0.55, 1.1];      // スネアのスティックを振り上げる大きさ（曲の初め, 終わり。rad）
+const STICK_LIFT = [0.45, 0.9];      // スネアのスティックを振り上げる大きさ（曲の初め, 終わり。rad）
 const COLLAPSE_SWAY = 0.16;          // 崩れ落ちるときのうねり（rad）
 
 // 楽器。layer: 形, kind: 動き方, size: 形の座標の 100 が並べる前の何になるか, angle: 傾き（rad。正で左回り）,
 // tilt: 旋律の上下で傾く大きさ（rad）, bow: 弓を弦に当てる高さ y（形の座標）と弓の大きさ scale（弦楽器だけ）,
-// box: 並べるときの大きさを形から測らずに決めるとき（形の座標の [左, 下, 右, 上]）
+// box: 並べるときの大きさを形から測らずに決めるとき（形の座標の [左, 下, 右, 上]）,
+// labelY: 楽器名を影の下端ではなく、形の座標のこの高さの下に出すとき（エンドピンの先でなく胴の下に出す）
 const INSTRUMENTS = [
   { id: 'snare1', layer: 'snare', kind: 'snare', size: 0.24, angle: 0, box: [-60, -85, 60, 50] },
   { id: 'snare2', layer: 'snare', kind: 'snare', size: 0.17, angle: 0, box: [-60, -85, 60, 50] },
-  { id: 'violin1', layer: 'violin', kind: 'string', size: 0.17, angle: -1.3, tilt: 0.05, bow: { y: -20, scale: 0.8 } },
-  { id: 'violin2', layer: 'violin', kind: 'string', size: 0.17, angle: -1.25, tilt: 0.05, bow: { y: -20, scale: 0.8 } },
-  { id: 'viola', layer: 'violin', kind: 'string', size: 0.195, angle: -1.2, tilt: 0.05, bow: { y: -20, scale: 0.75 } },
-  { id: 'cello', layer: 'cello', kind: 'string', size: 0.27, angle: 0.18, tilt: 0.03, bow: { y: -24, scale: 0.62 } },
-  { id: 'contrabass', layer: 'contrabass', kind: 'string', size: 0.34, angle: 0.15, tilt: 0.02, bow: { y: -26, scale: 0.5 } },
+  { id: 'violin1', layer: 'violin', kind: 'string', size: 0.2, angle: -1.3, tilt: 0.05, bow: { y: -20, scale: 0.96 } },
+  { id: 'violin2', layer: 'violin', kind: 'string', size: 0.2, angle: -1.25, tilt: 0.05, bow: { y: -20, scale: 0.96 } },
+  { id: 'viola', layer: 'violin', kind: 'string', size: 0.225, angle: -1.2, tilt: 0.05, bow: { y: -20, scale: 0.84 } },
+  { id: 'cello', layer: 'cello', kind: 'string', size: 0.33, angle: 0.18, tilt: 0.03, bow: { y: -24, scale: 0.44 }, labelY: -51 },
+  { id: 'contrabass', layer: 'contrabass', kind: 'string', size: 0.42, angle: 0.15, tilt: 0.02, bow: { y: -26, scale: 0.34 }, labelY: -58 },
   { id: 'harp', layer: 'harp', kind: 'harp', size: 0.3, angle: 0.1, tilt: 0.02 },
   { id: 'piccolo', layer: 'flute', kind: 'wind', size: 0.12, angle: -0.12, tilt: 0.08 },
   { id: 'flute', layer: 'flute', kind: 'wind', size: 0.2, angle: -0.12, tilt: 0.07 },
@@ -450,17 +451,17 @@ const INSTRUMENTS = [
   { id: 'trumpet', layer: 'trumpet', kind: 'wind', size: 0.16, angle: 0.05, tilt: 0.07 },
   { id: 'trombone', layer: 'tromboneBell', kind: 'trombone', size: 0.22, angle: 0.02, tilt: 0.04, box: [-82, -14, 100, 30] },
   { id: 'tuba', layer: 'tuba', kind: 'wind', size: 0.2, angle: 0, tilt: 0.04 },
-  { id: 'timpani', layer: 'timpani', kind: 'timpani', size: 0.22, angle: 0, box: [-80, -85, 80, 60] },
+  { id: 'timpani', layer: 'timpani', kind: 'timpani', size: 0.22, angle: 0, box: [-68, -85, 68, 60] },
   { id: 'bassDrum', layer: 'bassDrum', kind: 'bassDrum', size: 0.18, angle: 0, box: [-70, -86, 90, 80] },
   { id: 'cymbals', layer: 'cymbal', kind: 'cymbals', size: 0.13, angle: 0, box: [-55, -65, 55, 65] },
-  { id: 'tamtam', layer: 'tamtamFrame', kind: 'tamtam', size: 0.2, angle: 0, box: [-86, -86, 86, 72] },
+  { id: 'tamtam', layer: 'tamtam', kind: 'tamtam', size: 0.2, angle: 0, box: [-66, -86, 66, 52] },
 ];
-// 演奏中の楽器の下に出す名前（英語）
+// 演奏中の楽器の下に出す名前（日本語圏で馴染みのある呼び名を、アルファベットで書く。長い名前は \n で 2 行にする）
 const LABELS = {
   snare1: 'Snare Drum', snare2: 'Snare Drum II', violin1: 'Violin I', violin2: 'Violin II', viola: 'Viola', cello: 'Cello',
-  contrabass: 'Double Bass', harp: 'Harp', piccolo: 'Piccolo', flute: 'Flute', oboe: 'Oboe', oboeDamore: "Oboe d'amore",
-  corAnglais: 'Cor anglais', clarinet: 'Clarinet', ebClarinet: 'E♭ Clarinet', bassClarinet: 'Bass Clarinet', bassoon: 'Bassoon',
-  contrabassoon: 'Contrabassoon', sopranoSax: 'Soprano Saxophone', tenorSax: 'Tenor Saxophone', celesta: 'Celesta', horn: 'Horn',
+  contrabass: 'Contrabass', harp: 'Harp', piccolo: 'Piccolo', flute: 'Flute', oboe: 'Oboe', oboeDamore: "Oboe d'amore",
+  corAnglais: 'Cor anglais', clarinet: 'Clarinet', ebClarinet: 'E♭ Clarinet', bassClarinet: 'Bass\nClarinet', bassoon: 'Fagotto',
+  contrabassoon: 'Contrafagotto', sopranoSax: 'Soprano\nSaxophone', tenorSax: 'Tenor\nSaxophone', celesta: 'Celesta', horn: 'Horn',
   trumpet: 'Trumpet', trombone: 'Trombone', tuba: 'Tuba', timpani: 'Timpani', bassDrum: 'Bass Drum', cymbals: 'Cymbals', tamtam: 'Tam-tam',
 };
 const LABEL_FADE = 0.4;              // 楽器名が出る・消える時定数（秒）
@@ -589,14 +590,14 @@ function cut(draw) {
 }
 const mirror = (draw) => { draw(1); draw(-1); };
 
-// 弦楽器の胴。ub・lb: 上下の膨らみ [中心 y, 横の半径, 縦の半径]（slope なら上はなで肩の台形）,
-// waist: くびれ [下, 上, 半幅], cb: くびれの切り込み [x, y, 横, 縦], neck: 棹 [下, 上, 半幅], scroll: 渦巻き [y, 半径], f: f 字孔 [x, 上, 下], pin: エンドピンの長さ
-function stringBody({ ub, lb, slope, waist, cb, neck, scroll, f, pin }) {
-  ellipse(0, lb[0], lb[1], lb[2]);
-  if (slope) poly([[-ub[1], ub[0] - ub[2]], [ub[1], ub[0] - ub[2]], [neck[2] + 4, ub[0] + ub[2]], [-neck[2] - 4, ub[0] + ub[2]]]);
-  else ellipse(0, ub[0], ub[1], ub[2]);
-  rect(-waist[2], waist[0], waist[2], waist[1]);
-  cut(() => mirror((s) => ellipse(s * cb[0], cb[1], cb[2], cb[3])));
+// 弦楽器。outline: 胴の右半分の輪郭を、棹の根元 (0, neck[0]) から下端 (0, y) までの 3 次曲線 [c1x, c1y, c2x, c2y, x, y] の並びで描く（左右に反転して塗る）,
+// neck: 棹 [下, 上, 半幅], scroll: 渦巻き [y, 半径], f: f 字孔 [x, 上, 下], pin: エンドピンの長さ
+function stringBody({ outline, neck, scroll, f, pin }) {
+  mirror((s) => fillPath(() => {
+    g.moveTo(0, neck[0]);
+    for (const [ax, ay, bx, by, x, y] of outline) g.bezierCurveTo(s * ax, ay, s * bx, by, s * x, y);
+  }));
+  const bottom = outline.at(-1)[5];
   rect(-neck[2], neck[0], neck[2], neck[1]);
   rect(-neck[2] + 0.5, neck[1], neck[2] - 0.5, scroll[0] - scroll[1] * 0.5);
   circle(0, scroll[0], scroll[1]);
@@ -606,8 +607,8 @@ function stringBody({ ub, lb, slope, waist, cb, neck, scroll, f, pin }) {
     const s = i % 2 ? 1 : -1;
     rect(0, y, s * (neck[2] + 5), y + 2);
   }
-  ellipse(0, lb[0] - lb[2], 5, 2.5);
-  if (pin) line([[0, lb[0] - lb[2]], [0, lb[0] - lb[2] - pin]], 1.6);
+  ellipse(0, bottom, 5, 2.5);
+  if (pin) line([[0, bottom], [0, bottom - pin]], 1.6);
   cut(() => mirror((s) => {
     line([[s * f[0], f[1]], [s * (f[0] - 1.5), (f[1] * 2 + f[2]) / 3], [s * (f[0] + 1), (f[1] + f[2] * 2) / 3], [s * f[0], f[2]]], 1.1);
     circle(s * f[0], f[1], 1.2);
@@ -616,25 +617,17 @@ function stringBody({ ub, lb, slope, waist, cb, neck, scroll, f, pin }) {
 }
 
 // 縦に立てた木管楽器。top・bottom: 管の上端・下端, r0・r1: 上・下の半径, bell: 'flare'（開いたベル）か 'bulb'（洋梨形）, bellR・bellLen: ベルの半径と長さ,
-// rings: 継ぎ目の太い帯の y, keys: キイを付ける範囲 [下, 上] と間隔, bocal: 上に曲がった金属管を付けるか, cups: 大きなキイの皿の半径（サクソフォン）,
+// rings: 継ぎ目の太い帯の y, bocal: 上に曲がった金属管を付けるか,
 // reed: 'double'（2 枚リードの細い先）か 'single'（クラリネットのマウスピース）
-function woodwind({ top, bottom, r0, r1, bell, bellR, bellLen, rings = [], keys, bocal, cups, reed = 'double' }) {
+function woodwind({ top, bottom, r0, r1, bell, bellR, bellLen, rings = [], bocal, reed = 'double' }) {
   tube(0, bottom, 0, top, r1, r0);
   if (bell === 'flare') flare(0, bottom, 0, bottom - bellLen, r1, bellR, 2.2);
   else {
-    ellipse(0, bottom - bellLen * 0.45, bellR, bellLen * 0.55);
-    rect(-bellR * 0.45, bottom - bellLen, bellR * 0.45, bottom - bellLen * 0.8);
+    // 洋梨形: 細長く膨らみ、先の小さな口で終わる
+    ellipse(0, bottom - bellLen * 0.5, bellR, bellLen * 0.5);
+    rect(-bellR * 0.55, bottom - bellLen - 1.5, bellR * 0.55, bottom - bellLen * 0.85);
   }
   for (const y of rings) rect(-r0 - 2, y - 1.6, r0 + 2, y + 1.6);
-  if (keys) {
-    const [k0, k1, step] = keys;
-    line([[r1 + 1.5, k0], [r0 + 1.5, k1]], 0.9);
-    for (let y = k0; y <= k1; y += step) {
-      const r = lerp(r1, r0, (y - k0) / (k1 - k0));
-      if (cups) circle(r + 2.5, y, cups);
-      else { circle(-r - 0.8, y, 1.7); rect(r, y - 0.7, r + 3, y + 0.7); }
-    }
-  }
   let tip = [0, top];
   if (bocal) {
     curve(1.6, 0, top, 0, top + 9, 9, top + 12);
@@ -644,39 +637,43 @@ function woodwind({ top, bottom, r0, r1, bell, bellR, bellLen, rings = [], keys,
   else tube(0, top, 0, top + 13, r0 + 0.2, 1.8);
 }
 
+// ヴァイオリン・ヴィオラ・チェロで使い回す胴と棹。輪郭は実物のシルエットの比率
+// （胴の長さを 1 として、幅は上の膨らみ 0.42・くびれ 0.33・下の膨らみ 0.57、角は上から 0.35 と 0.58）
+const VIOLIN_BODY = {
+  outline: [
+    [9, 27, 16, 22, 16, 13.5], [16, 6, 16, 3, 15.6, 0.5], [12.5, -1, 11.8, -4, 12, -7],
+    [12.2, -11, 13, -15, 16.8, -16.5], [20, -17, 21.5, -22, 21.5, -29], [21.5, -40, 13, -48, 0, -48],
+  ],
+  neck: [27, 52, 3.2], scroll: [64, 4.4], f: [8.5, -3, -25],
+};
+
 const SHAPES = {
   snare() {
-    // 胴（横から少し見下ろす）と上の面
-    rect(-36, -12, 36, 14);
-    ellipse(0, 14, 36, 7);
-    ellipse(0, -12, 36, 5);
-    rect(-39, -4, -35, 6);
-    rect(35, -4, 39, 6);
-    // 上下の枠（フープ）
-    cut(() => { rect(-37, 8.5, 37, 10); rect(-37, -8.5, 37, -7); });
-    // スタンド
+    // 胴（真横から見る）と、上下の面の縁（少しはみ出す平らな帯）、両脇の金具、スタンド
+    rect(-36, -12, 36, 15);
+    for (const y of [-13.5, 16.5]) rect(-37.5, y - 1.5, 37.5, y + 1.5);
+    mirror((s) => rect(s * 35, -4, s * 39, 6));
     line([[-30, -14], [0, -30], [30, -14]], 3);
     line([[0, -30], [0, -62]], 4);
-    line([[0, -62], [-40, -84]], 3);
-    line([[0, -62], [40, -84]], 3);
+    line([[-40, -84], [0, -62], [40, -84]], 3);
     line([[0, -62], [0, -84]], 2.5);
   },
   stick() {
-    tube(0, -80, 0, 72, 2.6, 1.3);
-    circle(0, 75, 2.3);
+    tube(0, -80, 0, 72, 4.6, 2.8);
+    circle(0, 75, 4);
   },
-  mallet() {
-    line([[0, -80], [0, 62]], 2.2);
-    circle(0, 70, 8);
-  },
-  violin() {
-    stringBody({ ub: [10, 20, 17], lb: [-27, 25, 21], waist: [-13, 1, 15], cb: [23, -6, 8, 9], neck: [27, 64, 3.5], scroll: [80, 5], f: [9, -14, -32] });
-  },
-  cello() {
-    stringBody({ ub: [14, 24, 22], lb: [-30, 29, 26], waist: [-14, 2, 18], cb: [27, -6, 9, 10], neck: [35, 62, 3.2], scroll: [77, 4.5], f: [11, -15, -36], pin: 26 });
-  },
+  violin() { stringBody(VIOLIN_BODY); },
+  // チェロはヴァイオリンと同じ形に、床に立てるエンドピンを足す
+  cello() { stringBody({ ...VIOLIN_BODY, pin: 26 }); },
   contrabass() {
-    stringBody({ ub: [10, 19, 22], lb: [-28, 30, 27], slope: true, waist: [-14, 0, 19], cb: [27, -8, 8, 10], neck: [32, 62, 3.4], scroll: [77, 4.8], f: [11, -16, -36], pin: 26 });
+    // なで肩（棹の根元から斜めに下がる肩）と、角の丸いくびれ
+    stringBody({
+      outline: [
+        [3, 32, 6, 32, 9, 31], [13, 25, 17, 17, 20, 10], [22, 6, 21.5, 0, 19, -4], [15.5, -6, 15, -11, 15.5, -13],
+        [16, -16, 18, -17, 22, -18], [27, -19, 30, -23, 30, -30], [30, -45, 18, -55, 0, -55],
+      ],
+      neck: [32, 62, 3.4], scroll: [77, 4.8], f: [11, -12, -36], pin: 26,
+    });
   },
   bow() {
     curve(1.5, 0, -80, -3, 0, 0, 80);
@@ -685,55 +682,40 @@ const SHAPES = {
     poly([[-1.5, 78], [6, 76], [6, 82], [-1.5, 83]]);
   },
   harp() {
-    // 柱・共鳴板・首と、その間に張った弦
-    const board = (t) => [lerp(-18, 34, t), lerp(-70, 52, t)];
-    const neckY = (x) => 82 - 0.32 * (x + 26) + 7 * Math.sin((x + 26) / 62 * Math.PI * 1.6);
-    tube(-27, -78, -24, 84, 4.5, 4);
-    circle(-24, 86, 5);
-    flare(...board(0), ...board(1), 9, 4);
-    rect(-36, -86, 26, -76);
-    const neck = Array.from({ length: 21 }, (_, i) => { const x = -26 + i * 3.1; return [x, neckY(x)]; });
-    line(neck, 7);
-    g.lineWidth = 0.7;
-    for (let x = -16; x <= 31; x += 2.4) {
-      const t = (x + 18) / 52;
-      g.beginPath();
-      g.moveTo(x, board(t)[1]);
-      g.lineTo(x, neckY(x) - 2);
-      g.stroke();
-    }
+    // 柱と冠・台座・共鳴板・首と、その間に張った弦。幅は高さの約 0.44 倍で、首は柱の側で盛り上がり、S 字に下って共鳴板の上端に着く
+    const neckY = (x) => { const u = (x + 26) / 71; return 75 - 22 * u + 12 * Math.sin(Math.PI * u) + 4 * Math.sin(2 * Math.PI * u); };
+    tube(-27, -78, -24, 74, 4.5, 4);
+    flare(-24, 70, -24, 84, 4, 9, 1.6);
+    flare(-18, -70, 45, 53, 9, 4);
+    poly([[-40, -86], [30, -86], [25, -74], [-35, -74]]);
+    line(Array.from({ length: 21 }, (_, i) => [-26 + i * 3.55, neckY(-26 + i * 3.55)]), 7);
+    for (let x = -16; x <= 42; x += 2.4) line([[x, -70 + 123 * (x + 18) / 63], [x, neckY(x) - 2]], 0.7);
   },
   flute() {
+    // 管と、頭の栓・継ぎ目
     tube(-80, 0, 82, 0, 2.8);
     circle(-81, 0, 3.4);
-    ellipse(-66, 3, 5, 2.2);
-    rect(-47, -3.4, -44, 3.4);
-    rect(62, -3.3, 65, 3.3);
-    line([[-32, 4.2], [70, 4.2]], 1.1);
-    for (let x = -30; x <= 60; x += 10.5) circle(x, 2.8, 3.1);
-    rect(70, 1.5, 80, 5);
+    for (const x of [-46, 63]) rect(x - 1.5, -3.4, x + 1.5, 3.4);
   },
   oboe() {
-    woodwind({ top: 70, bottom: -62, r0: 2.6, r1: 4.6, bell: 'flare', bellR: 9, bellLen: 20, rings: [8, -38], keys: [-50, 58, 12] });
+    woodwind({ top: 70, bottom: -62, r0: 2.2, r1: 4.4, bell: 'flare', bellR: 7.5, bellLen: 14, rings: [8, -38] });
   },
   oboeDamore() {
-    woodwind({ top: 70, bottom: -58, r0: 2.8, r1: 4.6, bell: 'bulb', bellR: 7.5, bellLen: 22, rings: [8, -36], keys: [-46, 58, 12] });
+    woodwind({ top: 70, bottom: -58, r0: 2.4, r1: 4.4, bell: 'bulb', bellR: 6, bellLen: 24, rings: [8, -36] });
   },
   corAnglais() {
-    woodwind({ top: 64, bottom: -56, r0: 3, r1: 5, bell: 'bulb', bellR: 8.5, bellLen: 25, rings: [6, -34], keys: [-44, 54, 12], bocal: true });
+    woodwind({ top: 64, bottom: -56, r0: 2.6, r1: 4.8, bell: 'bulb', bellR: 6.8, bellLen: 28, rings: [6, -34], bocal: true });
   },
   clarinet() {
-    woodwind({ top: 62, bottom: -58, r0: 4.2, r1: 4.2, bell: 'flare', bellR: 12, bellLen: 26, rings: [18, -30, 52], keys: [-46, 46, 13], reed: 'single' });
-    tube(0, 52, 0, 62, 5.2, 4.8);
+    woodwind({ top: 62, bottom: -58, r0: 5, r1: 5, bell: 'flare', bellR: 15, bellLen: 28, rings: [18, -30, 52], reed: 'single' });
   },
   bassClarinet() {
-    tube(0, -48, 0, 52, 5);
-    line([[0, 52], [0, 62], [-6, 70], [-16, 74]], 3.2);
-    tube(-16, 74, -28, 77, 2.8, 1.8);
-    line([[0, -48], [0, -62], [6, -72], [16, -70], [20, -62]], 9.5);
-    flare(20, -62, 23, -36, 5, 12, 2);
-    for (const y of [-30, -10, 10, 30]) circle(-5.5, y, 2.2);
-    line([[6, -40], [6, 44]], 1);
+    // まっすぐな細い管。サクソフォンと違い、下の曲がりとベルは小さく、前へ短く反る
+    tube(0, -58, 0, 56, 4);
+    line([[0, 56], [0, 64], [-6, 72], [-16, 74]], 2.8);
+    tube(-16, 74, -27, 74, 2.6, 1.7);
+    line([[0, -58], [0, -66], [5, -72], [11, -68]], 7);
+    flare(11, -68, 15, -54, 3.5, 9, 2);
   },
   bassoon() {
     tube(5, -70, 5, 76, 5.6, 6.6);
@@ -742,26 +724,20 @@ const SHAPES = {
     g.beginPath(); g.roundRect(-12, -84, 24, 18, 6); g.fill();
     line([[-6, 34], [-7, 46], [-14, 56], [-28, 58], [-36, 54]], 2.2);
     tube(-36, 54, -44, 50, 1.6, 1);
-    for (const y of [-40, -20, 0, 20]) circle(-11, y, 1.8);
-    for (const y of [10, 40]) rect(-2, y - 1.5, 13, y + 1.5);
   },
   contrabassoon() {
-    tube(-14, -56, -14, 68, 4.4);
-    tube(-4, -50, -4, 72, 5);
-    tube(6, -56, 6, 74, 5.4);
-    tube(16, -48, 16, 58, 6);
-    g.beginPath(); g.roundRect(-19, 62, 30, 15, 6); g.fill();
-    g.beginPath(); g.roundRect(-9, -62, 31, 14, 6); g.fill();
-    flare(18, -54, 22, -84, 6, 13, 2);
-    line([[-14, 70], [-16, 80], [-28, 82]], 2.2);
-    for (const y of [-20, 10, 40]) rect(-20, y - 1.5, 23, y + 1.5);
+    // 折り返した長い管（4 本を上下交互の U 字でつなぐ 1 本）と、細い端の曲がった金属管、太い端の上向きのベル（どちらも管の太さから段なく続ける）。2 本の帯で束ねる（無いと蛇に見える）
+    line([[-16, 40], ...arcPts(-10.5, -58, 5.5, Math.PI, 2 * Math.PI, 12), ...arcPts(0.5, 62, 5.5, Math.PI, 0, 12),
+      ...arcPts(11.5, -58, 5.5, Math.PI, 2 * Math.PI, 12), [17, 56]], 8.6);
+    flare(17, 56, 19, 84, 4.3, 12, 2);
+    flare(-16, 40, -16, 52, 4.3, 1.1);
+    line([[-16, 52], [-24, 60], [-36, 58], [-44, 54]], 2.2);
+    for (const y of [-20, 20]) rect(-21, y - 1.6, 24, y + 1.6);
   },
   sopranoSax() {
-    tube(0, 68, 0, -60, 2.5, 6.2);
-    flare(0, -60, 0, -82, 6.2, 13, 2);
+    tube(0, 68, 0, -60, 2.2, 7);
+    flare(0, -60, 0, -82, 7, 16, 2);
     tube(0, 68, 0, 82, 2.7, 2);
-    for (let y = -46; y <= 50; y += 11) circle(lerp(6.2, 2.5, (y + 60) / 128) + 2.6, y, 3.7);
-    line([[-4, -50], [-3, 40]], 1);
   },
   tenorSax() {
     tube(6, 54, 6, -46, 4.5, 9);
@@ -770,90 +746,71 @@ const SHAPES = {
     ellipse(31, -12, 17, 3.5);
     line([[6, 54], [5, 63], [0, 70], [-10, 74]], 5);
     tube(-10, 74, -24, 72, 3.2, 2.2);
-    for (let y = -34; y <= 46; y += 10) circle(-lerp(9, 4.5, (y + 46) / 100) + 4, y, 4.4);
-    rect(14, -34, 17, 20);
   },
   trumpet() {
     line([[-80, 12], [-4, 12]], 4);
     flare(-80, 12, -88, 12, 2, 4.5, 2);
-    for (const x of [-1, 8, 17]) {
-      rect(x - 3.8, -16, x + 3.8, 16);
-      rect(x - 1.2, 16, x + 1.2, 22);
-      circle(x, 23, 3.2);
-      rect(x - 3, -19, x + 3, -16);
-    }
+    for (const x of [-1, 8, 17]) { rect(x - 3.8, -18, x + 3.8, 18); circle(x, 22, 3.2); }
     line([[20, 4], [50, 4]], 5);
     flare(50, 4, 84, 4, 2.5, 17, 2.6);
     line([[-3, -8], [-50, -8], [-55, -4], [-55, 1], [-50, 5], [-3, 5]], 4);
-    line([[-30, 12], [-30, 5]], 2);
   },
   horn() {
-    ring(0, 10, 33, 6.5);
-    ring(0, 10, 24, 3.5);
-    flare(24, -12, 50, -56, 4, 30, 2.6);
-    for (const x of [-10, 0, 10]) circle(x, 8, 5);
-    for (const x of [-10, 0, 10]) line([[x, 8], [x - 14, 28]], 1.6);
-    line([[-30, 18], [-50, 26], [-62, 28]], 2.8);
-    flare(-62, 28, -72, 30, 1.6, 3.6, 2);
+    // 中心をずらして重ねた巻き管（的に見えないように同心にしない）、円の中で縦に並ぶバルブ、
+    // 円の下から左上へ大きく開くベル（口の直径は円の約 0.85 倍）、右上へ出るマウスピースの管
+    ring(12, 6, 32, 6);
+    ring(6, 2, 19, 3.2);
+    for (const y of [16, 5, -6]) circle(24, y, 4.5);
+    flare(-2, -24, -56, 18, 4, 28, 4.5);
+    line([[36, 26], [42, 42], [43, 58]], 2.8);
+    flare(43, 58, 43, 66, 1.6, 3.6, 2);
   },
   tromboneBell() {
-    // ベルの側の管（上）と、動かない内側のスライド（下）
-    line([[-62, 10], [30, 10]], 4.5);
+    // ベルの側の管（ベルから左端の U 字を回って下へ戻る 1 本）と、動かない内側のスライド（下）
+    line([[30, 10], [-76, 10], [-82, 4], [-82, -2], [-76, -6], [-30, -6]], 4.5);
     flare(30, 10, 82, 10, 2.4, 19, 2.8);
-    line([[-62, 10], [-76, 10], [-82, 4], [-82, -2], [-76, -6], [-62, -6]], 4);
-    line([[-62, -6], [-30, -6]], 4);
-    line([[-40, 10], [-40, -6]], 2.4);
+    line([[-40, 10], [-40, -6]], 2.6);   // 管どうしをつなぐ支柱（無いと、うねる 1 本の管に見える）
     line([[-30, -2], [20, -2]], 3.2);
     line([[-30, -12], [20, -12]], 3.2);
-    line([[-28, -2], [-28, -12]], 2);
+    line([[-28, -2], [-28, -12]], 2.6);
     flare(-30, -2, -40, -2, 1.6, 3.8, 2);
   },
   tromboneSlide() {
     // 外側のスライド（前後に動く U 字の管）
-    line([[-20, -2], [44, -2]], 4.6);
-    line([[-20, -12], [44, -12]], 4.6);
-    line(arcPts(44, -7, 5, Math.PI / 2, -Math.PI / 2, 10), 4.6);
-    line([[-16, -2], [-16, -12]], 2);
+    line([[-20, -2], ...arcPts(44, -7, 5, Math.PI / 2, -Math.PI / 2, 10), [-20, -12]], 4.6);
+    line([[-16, -2], [-16, -12]], 2.6);
   },
   tuba() {
-    flare(6, -24, 14, 82, 8, 30, 3.2);
-    line(arcPts(-4, -28, 22, Math.PI * 0.15, Math.PI * 1.85 + TAU * 0, 40), 11);
-    for (const x of [-24, -16, -8, 0]) {
-      rect(x - 3, -6, x + 3, 22);
-      circle(x, 27, 3);
-    }
-    line([[-12, 22], [-30, 34], [-48, 36]], 3);
-    flare(-48, 36, -56, 36, 1.6, 4, 2);
-    line([[-26, -48], [-6, -54]], 6);
+    // 上へ開くベルと、その根元から下を回って左へ上がる太い U 字の管
+    flare(10, 0, 16, 82, 7, 30, 3.2);
+    line([[10, 2], [10, -26], ...arcPts(-9, -26, 19, 0, -Math.PI, 24), [-28, 12]], 13);
+    // ピストン（U 字の内側）と、U 字の両側へつなぐ管（無いと、ピストンが浮いて見える）
+    for (const x of [-16, -9, -2]) rect(x - 2.6, -10, x + 2.6, 24);
+    for (const y of [-6, 14]) line([[-28, y], [10, y]], 4);
+    // 吹き込む管とマウスピース
+    line([[-28, 12], [-36, 30], [-38, 50]], 3);
+    flare(-38, 50, -38, 58, 1.6, 4, 2);
   },
   celesta() {
-    rect(-72, -18, 72, 52);
-    rect(-75, 52, 75, 57);
-    rect(-76, -26, 76, -18);
-    rect(-70, -84, -62, -26);
-    rect(62, -84, 70, -26);
-    rect(-74, -86, -58, -82);
-    rect(58, -86, 74, -82);
-    line([[-6, -26], [-9, -60], [-4, -76]], 2);
-    line([[6, -26], [9, -60], [4, -76]], 2);
-    rect(-10, -80, 10, -76);
-    // 前板の透かし彫り
+    // 箱と天板、箱の下の鍵盤、脚。前板の透かし彫りのアーチと、鍵の切れ目を抜く
+    rect(-72, -10, 72, 58);
+    rect(-76, 58, 76, 64);
+    rect(-78, -24, 78, -10);
+    mirror((s) => rect(s * 62, -84, s * 70, -24));
     cut(() => {
-      for (const x of [-48, -24, 0, 24, 48]) {
-        g.beginPath(); g.roundRect(x - 8, 2, 16, 38, [8, 8, 0, 0]); g.fill();
-      }
-      rect(-70, -22, 70, -21);
+      for (const x of [-48, -24, 0, 24, 48]) { rect(x - 8, 6, x + 8, 38); circle(x, 38, 8); }
+      for (let x = -66; x <= 66; x += 5.5) rect(x - 0.6, -16, x + 0.6, -11);
     });
   },
   timpani() {
-    for (const [cx, r] of [[-40, 34], [38, 30]]) {
-      poly(arcPts(cx, 12, r, Math.PI, 2 * Math.PI, 24).map(([x, y]) => [x, 12 + (y - 12) * 1.1]));
-      rect(cx - r - 2, 10, cx + r + 2, 16);
-      for (let i = -2; i <= 2; i++) rect(cx + i * r * 0.42 - 0.8, 4, cx + i * r * 0.42 + 0.8, 18);
-      line([[cx - r * 0.55, -14], [cx - r * 0.8, -84]], 3);
-      line([[cx + r * 0.55, -14], [cx + r * 0.8, -84]], 3);
-      rect(cx - 8, -84, cx + 8, -79);
-    }
+    // 深いお椀形の釜と太い縁、釜の上半分に並ぶ締め金（透かしの縦線）。釜の下に短い 3 本の脚と車輪
+    const r = 48;
+    poly(arcPts(0, 12, r, Math.PI, 2 * Math.PI, 24).map(([x, y]) => [x, 12 + (y - 12) * 1.2]));
+    rect(-r - 3, 10, r + 3, 18);
+    cut(() => { for (let i = -3; i <= 3; i++) rect(i * r * 0.26 - 0.9, -14, i * r * 0.26 + 0.9, 8); });
+    mirror((s) => { line([[s * r * 0.7, -24], [s * r, -78]], 3.6); circle(s * r, -80, 4.5); });
+    line([[0, -44], [0, -78]], 3.6);
+    circle(0, -80, 4.5);
   },
   bassDrum() {
     circle(0, 12, 62);
@@ -873,18 +830,12 @@ const SHAPES = {
     ring(-17, 0, 5, 2.4);
     cut(() => line([[3, -40], [5, 0], [3, 40]], 1.2));
   },
-  tamtamFrame() {
-    line([[-74, -86], [-74, 70]], 4.5);
-    line([[74, -86], [74, 70]], 4.5);
-    line([[-80, 70], [80, 70]], 5);
-    line([[-86, -86], [-62, -86]], 4);
-    line([[62, -86], [86, -86]], 4);
-    line([[-22, 70], [-18, 40]], 1.2);
-    line([[22, 70], [18, 40]], 1.2);
-  },
-  tamtamDisc() {
-    circle(0, 0, 64);
-    cut(() => { ring(0, 0, 57, 1.6); ring(0, 0, 12, 1.4); });
+  tamtam() {
+    // 枠（左右の柱と上の横棒を 1 本の折れ線で）と、ひもで吊るした円板（ひもは円板の中まで伸ばし、浮いて見えないようにする）
+    line([[-62, -86], [-62, 50], [62, 50], [62, -86]], 4.5);
+    mirror((s) => line([[s * 22, 50], [s * 17, 35]], 2.4));
+    circle(0, -14, 52.5);
+    cut(() => { ring(0, -14, 46.7, 1.3); ring(0, -14, 9.8, 1.2); });
   },
 };
 const LAYER_NAMES = Object.keys(SHAPES);
@@ -1230,10 +1181,6 @@ function hitsInBar(inst, bar) {
     case 'snare':
       if (final) return [[0, 1], [0, 0]];
       return SNARE_RHYTHM[bar % 2].map(([e, hand]) => [e / 2, hand]);
-    case 'timpani':
-      if (final) return [[0, 0], [0, 1]];
-      if (s.kind === 'collapse') return [[0, 1], [1, 0], [2, 1]];
-      return bar % 2 ? [[0, 1], [2, 0]] : [[0, 1]];
     case 'bassDrum':
       if (s.kind === 'collapse') return [[0, 1], [2, 1]];
       return [[0, 1]];
@@ -1310,7 +1257,7 @@ function layout() {
       const prev = old[id];
       puppets.push({
         inst, unit, x: cx - ox, y: cy - oy, cx, cy, hw: e.hw * unit, hh: e.hh * unit,
-        d: prev?.d ?? 1, bowUse: prev?.bowUse ?? 0, phase: prev?.phase ?? 0,
+        d: prev?.d ?? 1, bowUse: prev?.bowUse ?? 0, bow: prev?.bow, phase: prev?.phase ?? 0,
       });
     });
   }
@@ -1338,37 +1285,21 @@ function pushInstance(cx, cy, h, angle, layer, blur, dark) {
 function partsOf(p, beat, role, collapse) {
   const inst = p.inst;
   const parts = [];
-  const body = (layer) => parts.push([LAYER[layer], 0, 0, 0, 1]);
-  // 握った所 grip から、strike を打つ向きへ伸ばした棒（layer の y = tipY が先端）を、lift だけ振り上げる
-  const stick = (layer, grip, strike, liftAngle, tipY, scale) => {
+  // 握った所 grip から、strike を打つ向きへ伸ばしたスティック（形の y = 75 が先端、-50 が握る所）を、liftAngle だけ振り上げる
+  const stick = (grip, strike, liftAngle) => {
     const dx = strike[0] - grip[0], dy = strike[1] - grip[1];
     const len = Math.hypot(dx, dy), a = Math.atan2(dy, dx) + liftAngle * Math.sign(-dx || 1);
-    const sc = scale ?? len / (tipY + 50);
+    const sc = len / 125;
     const tx = grip[0] + Math.cos(a) * len, ty = grip[1] + Math.sin(a) * len;
-    parts.push([LAYER[layer], tx - Math.cos(a) * tipY * sc, ty - Math.sin(a) * tipY * sc, a - Math.PI / 2, sc]);
+    parts.push([LAYER.stick, tx - Math.cos(a) * 75 * sc, ty - Math.sin(a) * 75 * sc, a - Math.PI / 2, sc]);
   };
+  // 楽器の本体（シンバルは本体が無く、2 枚を別々に置く）
+  if (inst.kind !== 'cymbals') parts.push([LAYER[inst.layer], 0, 0, 0, 1]);
   switch (inst.kind) {
     case 'snare': {
-      body('snare');
       const amp = lerp(...STICK_LIFT, progressAt(pos));
-      const rest = 0.5;
-      stick('stick', [-58, 46], [-11, 18], -lift(hitTimes(inst, beat, 0), beat, rest) * amp * 1.4, 75);
-      stick('stick', [58, 46], [11, 18], -lift(hitTimes(inst, beat, 1), beat, rest) * amp * 1.4, 75);
-      break;
-    }
-    case 'timpani':
-      body('timpani');
-      stick('mallet', [-72, 58], [-46, 18], -lift(hitTimes(inst, beat, 0), beat, 0.4) * 0.9, 70);
-      stick('mallet', [70, 54], [34, 18], -lift(hitTimes(inst, beat, 1), beat, 0.4) * 0.9, 70);
-      break;
-    case 'bassDrum':
-      body('bassDrum');
-      stick('mallet', [86, 30], [24, 16], -lift(hitTimes(inst, beat), beat, 0.4) * 0.9, 70, 0.55);
-      break;
-    case 'tamtam': {
-      body('tamtamFrame');
-      parts.push([LAYER.tamtamDisc, 0, -14, 0, 0.82]);
-      stick('mallet', [84, -40], [24, -18], -lift(hitTimes(inst, beat), beat, 0.4) * 0.9, 70, 0.45);
+      // 左手（0）と右手（1）。構えの高さは 0.5
+      for (const h of [0, 1]) stick([(h * 2 - 1) * 58, 46], [(h * 2 - 1) * 11, 18], -lift(hitTimes(inst, beat, h), beat, 0.5) * amp);
       break;
     }
     case 'cymbals': {
@@ -1378,30 +1309,24 @@ function partsOf(p, beat, role, collapse) {
       break;
     }
     case 'string': {
-      body(inst.layer);
       const mel = role === 'solo' ? melodyAt(pos) : null;
-      // 旋律では弓を弦に当てて、1 小節ごとに向きを返す。伴奏（ピチカート）では弓を下ろす
-      let bowX = 40, bowY = -6, bowA = 0.35;
+      // 旋律では弓を弦に当てて、1 小節ごとに向きを返す。伴奏（ピチカート）では弓を下ろす。
+      // 弓を当てた位置を覚えておき、下ろすときもそこから休みの位置 (40, -6, 0.35) へゆっくり動かす
       if (mel) {
         const i = Math.floor(mel.bar), u = mel.bar - i;
-        bowX = (i % 2 ? 1 - 2 * u : 2 * u - 1) * 34;
-        bowY = inst.bow.y;
-        bowA = Math.PI / 2;
+        p.bow = [(i % 2 ? 1 - 2 * u : 2 * u - 1) * 45 * inst.bow.scale, inst.bow.y, Math.PI / 2];   // 往復の幅は弓の長さの約 1/4（弓の形は長さ約 165）
       }
-      const k = p.bowUse;
-      parts.push([LAYER.bow, lerp(40, bowX, k), lerp(-6, bowY, k), lerp(0.35, bowA, k), inst.bow.scale]);
+      const [bx, by, ba] = p.bow ?? [0, inst.bow.y, Math.PI / 2], k = p.bowUse;
+      parts.push([LAYER.bow, lerp(40, bx, k), lerp(-6, by, k), lerp(0.35, ba, k), inst.bow.scale]);
       break;
     }
     case 'trombone': {
-      body('tromboneBell');
       const mel = role === 'solo' ? melodyAt(pos) : null;
       let slide = mel ? 0.5 - 0.45 * contour(mel.theme, mel.bar) : 0.1;
       if (collapse > 0.3) slide = 0.5 + 0.5 * Math.sin(time * 3.2);   // 崩れ落ちるときの大きなグリッサンド
       parts.push([LAYER.tromboneSlide, slide * 46, 0, 0, 1]);
       break;
     }
-    default:
-      body(inst.layer);
   }
   return parts;
 }
@@ -1478,7 +1403,7 @@ function updateLights() {
 // 旋律を受け持っている楽器（とスネア）の下に名前を出す。画面の座標は CSS ピクセル
 const labelEls = Object.fromEntries(INSTRUMENTS.map((inst) => {
   const el = Object.assign(document.createElement('div'), { textContent: LABELS[inst.id] });
-  el.style.cssText = `position: absolute; left: 0; top: 0; opacity: 0; white-space: nowrap; font: ${LABEL_FONT}; font-synthesis: none;`
+  el.style.cssText = `position: absolute; left: 0; top: 0; opacity: 0; white-space: pre; text-align: center; font: ${LABEL_FONT}; font-synthesis: none;`
     + ' color: #f6ead6; text-shadow: 0 0 3px rgba(0,0,0,0.9), 0 0 1px #000';
   document.getElementById('labels').appendChild(el);
   return [inst.id, el];
@@ -1493,9 +1418,10 @@ function updateLabels(dt) {
     const o = labelOpacity[id] = snap ? target : (labelOpacity[id] ?? 0) + (target - (labelOpacity[id] ?? 0)) * k;
     el.style.opacity = o.toFixed(3);
     if (o < 0.01) continue;
-    // 影の下端（幕との距離で広がる分も入れる）
-    const grow = 1 + GROW_FAR * p.d;
-    const wx = LAMP[0] + (p.cx - LAMP[0]) * grow, wy = LAMP[1] + (p.cy - p.hh - LAMP[1]) * grow;
+    // 影の下端か、形の座標の labelY の高さ（幕との距離で広がる分も入れる）
+    const grow = 1 + GROW_FAR * p.d, ly = p.inst.labelY, a = p.inst.angle;
+    const [bx, by] = ly === undefined ? [p.cx, p.cy - p.hh] : [p.x - Math.sin(a) * ly * p.unit, p.y + Math.cos(a) * ly * p.unit];
+    const wx = LAMP[0] + (bx - LAMP[0]) * grow, wy = LAMP[1] + (by - LAMP[1]) * grow;
     const x = (wx / aspect * 0.5 + 0.5) * innerWidth, y = (0.5 - wy * 0.5) * innerHeight;
     el.style.transform = `translate(${x.toFixed(1)}px, ${(y + 3).toFixed(1)}px) translateX(-50%)`;
   }
@@ -1708,20 +1634,10 @@ function accompOf(s) {
   return ACCOMP[ACCOMP_FILL[s.st] ?? s.st];
 }
 
-// 小節 bar の音を、t0（その小節の頭の時刻）から組む
-function scheduleBar(bar, t0) {
-  if (bar < timeline.musicStart || bar >= timeline.musicEnd) return;
-  const s = segAt(bar + 0.5);
-  const dyn = dynamicsAt(bar);
-  const at = (beat) => t0 + beat * BAR_SEC / 3;
-  // スネア（2 台目は加わってから）。8 分音符の頭を少し強く
-  for (const id of ['snare1', 'snare2']) {
-    for (const [beat] of hitsInBar(INSTRUMENT[id], bar)) DRUMS.snare(at(beat), dyn * (beat % 0.5 < 0.01 ? 1 : 0.7) * (s.kind === 'final' ? 2 : 1));
-  }
-  // 伴奏: 2 小節の型のうち、この小節の半分（スネアと同じく、小節の偶奇で選ぶ）。
-  // 型の並びを持つパートは、原曲の回の何小節目かで、型と、その前後半を選ぶ
-  const unit = BAR_SEC / 36;
-  const sb = statementBar(s, bar);
+// 小節 bar で鳴らす伴奏の音 [音色, 小節の中の位置（8 分音符の 1/6。0〜36）, 音, 長さ] の並び。
+// 型は 2 小節分あり、ふつうはスネアと同じく小節の偶奇で前半か後半かを選ぶ。型の並びを持つパートは、原曲の回の何小節目かで、型とその前半・後半を選ぶ
+function accompInBar(bar) {
+  const s = segAt(bar + 0.5), sb = statementBar(s, bar), out = [];
   for (const [timbre, id] of accompOf(s)) {
     let notes, from;
     if (Array.isArray(id)) {
@@ -1732,12 +1648,27 @@ function scheduleBar(bar, t0) {
       notes = ACCOMP_NOTES[id];
       from = (bar % 2) * 36;
     }
-    for (const [p, midi, d] of notes) {
-      if (p < from || p >= from + 36) continue;
-      const t = t0 + (p - from) * unit;
-      if (timbre === 'timpani') DRUMS.timpani(t, dyn, midi);
-      else playLightTone(t, Math.max(d * unit, 0.08), midi, timbre, dyn * ACCOMP_GAIN);
-    }
+    for (const [p, midi, d] of notes) if (p >= from && p < from + 36) out.push([timbre, p - from, midi, d]);
+  }
+  return out;
+}
+
+// 小節 bar の音を、t0（その小節の頭の時刻）から組む
+function scheduleBar(bar, t0) {
+  if (bar < timeline.musicStart || bar >= timeline.musicEnd) return;
+  const s = segAt(bar + 0.5);
+  const dyn = dynamicsAt(bar);
+  const at = (beat) => t0 + beat * BAR_SEC / 3;
+  // スネア（2 台目は加わってから）。8 分音符の頭を少し強く
+  for (const id of ['snare1', 'snare2']) {
+    for (const [beat] of hitsInBar(INSTRUMENT[id], bar)) DRUMS.snare(at(beat), dyn * (beat % 0.5 < 0.01 ? 1 : 0.7) * (s.kind === 'final' ? 2 : 1));
+  }
+  // 伴奏
+  const unit = BAR_SEC / 36;
+  for (const [timbre, p, midi, d] of accompInBar(bar)) {
+    const t = t0 + p * unit;
+    if (timbre === 'timpani') DRUMS.timpani(t, dyn, midi);
+    else playLightTone(t, Math.max(d * unit, 0.08), midi, timbre, dyn * ACCOMP_GAIN);
   }
   // 旋律（楽譜どおりの音を、その回のソロの楽器の高さで）
   const mel = melodyAt(bar + 0.001, true);
