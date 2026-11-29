@@ -516,7 +516,6 @@ const ACCOMP_JOINS = {
 
 // 並べ方。段ごとに、画面の高さの半分を 1 とする座標の y と、楽器の大きさの上限 h（高さ）、並べる楽器。
 // span を持つ段は、縦長の画面で楽器を並べる範囲を、SPREAD_WIDTH の幅の左端を -1、右端を 1 とする [左, 右] にする（右下の音のボタンを避ける）。
-// pair を持つ段は、縦長の画面で、その番号の楽器を前の楽器と 1 つの枠に入れ、詰めて並べる（同じ楽器の組）。
 // split を持つ段は、横長の画面で、その番号の楽器から右を、中央のスネアの幅だけ空けて右側に並べる（左右の組の間に画面の中央が来る）
 const LAYOUTS = {
   landscape: [
@@ -526,13 +525,13 @@ const LAYOUTS = {
     { y: -0.56, h: 0.75, items: ['celesta', 'harp', 'violin1', 'violin2', 'viola', 'cello', 'contrabass'], split: 4 },
   ],
   portrait: [
-    { y: 0.77, h: 0.28, items: ['horn', 'trumpet', 'trombone', 'tuba'] },
-    { y: 0.53, h: 0.28, items: ['timpani', 'cymbals', 'tamtam', 'snare2'] },
+    { y: 0.8, h: 0.28, items: ['horn', 'trumpet', 'trombone', 'tuba'] },
+    { y: 0.61, h: 0.28, items: ['timpani', 'cymbals', 'tamtam', 'snare2'] },
     { y: 0.38, h: 0.28, items: ['piccolo', 'flute', 'oboe'] },
     { y: 0.2, h: 0.3, items: ['clarinet', 'ebClarinet', 'tenorSax', 'sopranoSax', 'bassoon'] },
-    { y: -0.04, h: 0.26, items: ['snare1'] },
-    { y: -0.36, h: 0.32, items: ['celesta', 'harp', 'violin1', 'violin2'], pair: 3 },
-    { y: -0.68, h: 0.34, items: ['viola', 'cello', 'contrabass'], span: [-0.9, 0.64] },
+    { y: -0.07, h: 0.26, items: ['snare1'] },
+    { y: -0.36, h: 0.32, items: ['celesta', 'harp', 'violin1', 'violin2'] },
+    { y: -0.71, h: 0.34, items: ['viola', 'cello', 'contrabass'], span: [-0.9, 0.64] },
   ],
 };
 const LAYOUT_MARGIN = 0.94;          // 段の幅を画面の幅の何倍までにするか
@@ -1250,12 +1249,10 @@ function layout() {
     scale = Math.min(scale, 2 * aspect * LAYOUT_MARGIN / width, row.h / height);
   }
   // 縦長の画面では、段の楽器を、SPREAD_WIDTH の幅（span の範囲）を枠の数で等分した枠の中央に置く（楽器の少ない段も幅いっぱいに広げ、
-  // 楽器の多い段で楽器名が重ならないようにする）。pair の組は 1 つの枠に、横長の画面と同じ間で並べる（枠の半分より広くはしない）
+  // 楽器の多い段で楽器名が重ならないようにする）
   const spreadXs = (row) => {
-    const [l, r] = row.span ?? [-1, 1], p = row.pair ?? Infinity;
-    const cell = aspect * SPREAD_WIDTH * (r - l) / (row.items.length - (row.pair === undefined ? 0 : 1));
-    const gap = row.pair === undefined ? 0 : Math.min(cell / 2, (slot(row.items[p - 1]) + slot(row.items[p])) / 2 * scale);
-    return row.items.map((id, i) => aspect * SPREAD_WIDTH * l + ((i < p ? i : i - 1) + 0.5) * cell + (i === p - 1 ? -gap : i === p ? gap : 0) / 2);
+    const [l, r] = row.span ?? [-1, 1], cell = aspect * SPREAD_WIDTH * (r - l) / row.items.length;
+    return row.items.map((id, i) => aspect * SPREAD_WIDTH * l + (i + 0.5) * cell);
   };
   const old = Object.fromEntries(puppets.map((p) => [p.inst.id, p]));
   puppets = [];
