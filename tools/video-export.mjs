@@ -43,7 +43,7 @@ const USAGE = `使い方: node tools/video-export.mjs <作品名> [オプショ�
                   秒の並び（例 2,8.5）は自然には出さず、動画のその時刻に呼び出す
   --at "秒:式"    動画の時刻に式を実行する。作品のスクリプトの変数を使える。複数指定できる。
                   式の中の console.log は「ページ: 」を付けて標準出力に出る（数値を確かめるのに使う）
-  --size WxH      静止画の大きさ（既定 1280x720。.png のときだけ）
+  --size WxH      画面の大きさ（既定 1280x720）。縦長の画面は 720x1280。動画では幅・高さとも偶数にする
   --shots 0,1.5   静止画を撮る時刻（収録を始めてからの秒）。場面ごとに各時刻のコマを撮る（.png のときだけ。--seconds の代わり）
   --out PATH      出力先（既定 <作品名>.mp4）。.png なら、各場面の最後のコマを PNG にする（2 枚以上なら <名前>-1.png のように番号を付け、
                   並べた確認用の画像を <名前>.sheet.jpg に作る）。動画では確認用の画像を <出力先>.thumbs.jpg に作る`;
@@ -181,13 +181,13 @@ function startEncoder(output) {
   return { encoder, finished };
 }
 
-async function verify(file, expectedFrames) {
+async function verify(file, expectedFrames, width, height) {
   const probe = JSON.parse(await run('ffprobe', [
     '-v', 'error', '-select_streams', 'v:0', '-count_frames', '-of', 'json',
     '-show_entries', 'stream=width,height,pix_fmt,color_range,nb_read_frames', file,
   ])).streams[0];
   const frames = Number(probe.nb_read_frames);
-  if (probe.width !== WIDTH || probe.height !== HEIGHT || frames !== expectedFrames || probe.pix_fmt !== 'yuv420p' || probe.color_range !== 'tv') {
+  if (probe.width !== width || probe.height !== height || frames !== expectedFrames || probe.pix_fmt !== 'yuv420p' || probe.color_range !== 'tv') {
     throw new Error(`書き出した動画が想定と違う: ${JSON.stringify(probe)}（${expectedFrames} コマの想定）`);
   }
 }
@@ -253,9 +253,10 @@ function parseOptions() {
   const out = path.resolve(values.out ?? `${page}.mp4`);
   const still = /\.png$/i.test(out);
   if (!still && !/\.mp4$/i.test(out)) throw new Error(`--out は .mp4（動画）か .png（静止画）: ${out}`);
-  if (!still && values.size) throw new Error('--size は静止画（.png）だけで使える。動画は 1280x720 に固定している');
   const size = values.size?.match(/^(\d+)x(\d+)$/);
   if (values.size && !(size && Number(size[1]) >= 16 && Number(size[2]) >= 16)) throw new Error(`--size は「幅x高さ」で書く（例 1920x1080）: ${values.size}`);
+  // H.264（yuv420p）は奇数の幅・高さを扱えない
+  if (size && !still && (Number(size[1]) % 2 || Number(size[2]) % 2)) throw new Error(`動画の --size は幅・高さとも偶数にする: ${values.size}`);
 
   if (values.shots && !still) throw new Error('--shots は静止画（.png）だけで使える');
   if (values.shots && values.seconds) throw new Error('--shots と --seconds は同時に使えない（--shots の最後の時刻まで収録する）');
@@ -421,11 +422,11 @@ async function main() {
     } else {
       encoder.stdin.end();
       await finished;
-      await verify(partial, totalFrames);
+      await verify(partial, totalFrames, plan.width, plan.height);
       await rename(partial, out);
       await makeThumbs(out, thumbs, totalFrames);
       const { size } = await stat(out);
-      console.log(`${shown(out)}: ${WIDTH}x${HEIGHT} ${FPS}fps ${(totalFrames / FPS).toFixed(1)}秒 ${totalFrames}コマ ${(size / 1e6).toFixed(1)}MB${names ? ` [${names}]` : ''}`);
+      console.log(`${shown(out)}: ${plan.width}x${plan.height} ${FPS}fps ${(totalFrames / FPS).toFixed(1)}秒 ${totalFrames}コマ ${(size / 1e6).toFixed(1)}MB${names ? ` [${names}]` : ''}`);
       console.log(`確認用の画像: ${shown(thumbs)}`);
     }
     for (const [i, r] of results.entries()) {
