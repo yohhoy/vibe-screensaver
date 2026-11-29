@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Shadow Bolero</title>
 <link rel="stylesheet" href="common.css">
+<!-- 右上の再生位置は、操作ガイドと同時に出し、同じときに消す -->
+<style>body.idle #position { opacity: 0; }</style>
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
@@ -14,12 +16,24 @@
 </script>
 </head>
 <body>
-<div id="hud">
-  <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: 前・次の回へ</span>
-  <span class="touch-only">上下スワイプ: 前・次の回へ</span><br>
-  <a id="sound" href="#" style="color: inherit">♪ 音を出す</a><span class="pc-only">（M）</span>
-</div>
+<!-- 楽器名。UI（操作ガイド・再生のアイコン・再生位置）より奥に置くため、先に書く -->
 <div id="labels" style="position: fixed; inset: 0; pointer-events: none; overflow: hidden"></div>
+<div id="hud">
+  <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: 前・次の回へ<br>M: 音を出す・止める</span>
+  <span class="touch-only">上下スワイプ: 前・次の回へ</span>
+</div>
+<!-- 右下に常に出す、音を出す・止めるボタン。鳴らしている間はスピーカ、止めている間はスピーカに禁止の印 -->
+<button id="sound" aria-label="音を出す" style="position: fixed; right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom)); width: 64px; height: 64px; padding: 10px; border: 0; border-radius: 50%;
+  background: rgba(0,0,0,0.45); opacity: 0.5; cursor: pointer">
+  <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="#f6ead6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="on" style="display: none"><path d="M3 9.5h3.5L11 5.5v13l-4.5-4H3z" fill="#f6ead6"/>
+      <path d="M14.5 9a4 4 0 0 1 0 6"/><path d="M17 6.5a7.5 7.5 0 0 1 0 11"/></g>
+    <!-- 止めている間: 小さめのスピーカに、全体を囲む禁止の印を重ねる。斜線の両脇を暗く抜いて、スピーカと見分ける -->
+    <g class="off"><path d="M8 10h2.5l4-3.2v10.4l-4-3.2H8z" fill="#f6ead6"/>
+      <circle cx="12" cy="12" r="10.2"/><path d="M7 7l10 10" stroke="#2a2622" stroke-width="4"/><path d="M4.8 4.8l14.4 14.4"/></g>
+  </svg>
+</button>
 <!-- 再生を始める前に重ねる、再生のアイコン（画面のどこを押しても、曲を始める） -->
 <div id="play" style="position: fixed; left: 50%; top: 50%; width: 30vmin; aspect-ratio: 1; transform: translate(-50%, -50%);
   cursor: pointer">
@@ -30,7 +44,7 @@
 </div>
 <div id="position" style="position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
   pointer-events: none; font: 12px/1.5 ui-monospace, Menlo, monospace; color: #eee; text-align: right; white-space: pre;
-  background: rgba(0,0,0,0.45); padding: 6px 10px; border-radius: 4px"></div>
+  background: rgba(0,0,0,0.45); padding: 6px 10px; border-radius: 4px; transition: opacity 0.6s ease"></div>
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
@@ -463,7 +477,7 @@ const LABELS = {
   trumpet: 'Trumpet', trombone: 'Trombone', tuba: 'Tuba', timpani: 'Timpani', cymbals: 'Cymbals', tamtam: 'Tam-tam',
 };
 const LABEL_FADE = 0.4;              // 楽器名が出る・消える時定数（秒）
-const PLAY_PULSE = 0.05;             // 再生のアイコンが、スネアを右のスティックで打つたびに膨らむ割合（8 分音符の頭。ほかの拍はその 0.7 倍）
+const PLAY_PULSE = 0.08;             // 再生のアイコンが、拍の頭ごとに膨らむ割合（小節の 1 拍目。ほかの拍はその 0.7 倍）
 const PLAY_PULSE_DECAY = 0.12;       // 膨らみが戻る時定数（秒）
 const PLAY_GAP = 0.14;               // 再生のアイコンの下端と、スネアの影の上端（振り上げたスティックを含まない形の上端）との間（画面の高さの半分を 1 とする座標）
 // 楽器名の書体: 読みやすい筆記体（macOS は Apple Chancery、Windows は Segoe Script、Linux は URW Chancery L）。無ければ Georgia の斜体。
@@ -1464,7 +1478,7 @@ function updatePosition() {
 }
 
 // ---- 音 ----
-// 音は Web Audio で合成する。ブラウザの決まりで、最初は M キー・操作ガイドの「♪ 音を出す」・画面のどこか（再生のアイコン）を押してから鳴らす。
+// 音は Web Audio で合成する。ブラウザの決まりで、最初は M キー・右下の音のボタン・画面のどこか（再生のアイコン）を押してから鳴らす。
 // 曲の進み（pos）と同じ区切りから、少し先の小節の音を組んでおく
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -1769,11 +1783,12 @@ function toggleSound() {
   } else {
     newBus();
   }
-  soundEl.textContent = soundOn ? '♪ 音を止める' : '♪ 音を出す';
+  soundEl.querySelector('.on').style.display = soundOn ? '' : 'none';
+  soundEl.querySelector('.off').style.display = soundOn ? 'none' : '';
+  soundEl.setAttribute('aria-label', soundOn ? '音を止める' : '音を出す');
 }
 
-// 再生のアイコンを、スネアを右のスティックで打つたびに少し膨らませる（音の大きさと同じく、8 分音符の頭を強く）。
-// 両手の音符ごとに動かすと、せわしないため
+// 再生のアイコンを、拍の頭（右上の再生位置の beat が変わるとき）ごとに少し膨らませる。小節の 1 拍目を強く
 function updatePlayIcon() {
   if (playEl.style.display === 'none') return;
   // 画面の中央に置き、スネアの影に掛かるときは、その上へずらす（画面の上端からははみ出さない）
@@ -1782,8 +1797,8 @@ function updatePlayIcon() {
   const half = playEl.offsetHeight / 2;
   const y = clamp((0.5 - topY * 0.5) * innerHeight - half, half, innerHeight / 2);
   const t = (standby ? standbyBar : pos) * 3;
-  const prev = Math.max(...hitTimes(INSTRUMENT.snare1, t, 1).filter((h) => h <= t));
-  const k = isFinite(prev) ? (prev % 0.5 < 0.01 ? 1 : 0.7) * Math.exp(-(t - prev) * BAR_SEC / 3 / PLAY_PULSE_DECAY) : 0;
+  const beat = Math.floor(t);
+  const k = (((beat % 3) + 3) % 3 === 0 ? 1 : 0.7) * Math.exp(-(t - beat) * BAR_SEC / 3 / PLAY_PULSE_DECAY);
   playEl.style.top = `${y.toFixed(1)}px`;
   playEl.style.transform = `translate(-50%, -50%) scale(${(1 + PLAY_PULSE * k).toFixed(4)})`;
 }
@@ -1884,15 +1899,12 @@ setupControls({
   keys: { KeyM: toggleSound },   // 音を出す・止める
   onResize: resize,
 });
-// 操作ガイドが隠れている間に押したときは、操作ガイドを出すだけにする（「← 一覧」と同じ）
-let soundPressedWhileIdle = false;
-addEventListener('pointerdown', () => { soundPressedWhileIdle = document.body.classList.contains('idle'); }, true);
-soundEl.addEventListener('click', (e) => {
-  e.preventDefault();
-  if (!soundPressedWhileIdle) toggleSound();
-});
-// 再生を始める前は、画面のどこを押しても曲を始める（リンクを除く。「♪ 音を出す」は上で扱う）
-addEventListener('click', (e) => { if (playEl.style.display !== 'none' && !soundOn && !e.target.closest('a')) toggleSound(); });
+// 右下のボタンは常に出ているので、操作ガイドが隠れている間でもすぐに切り替える。
+// フォーカスを外し（残すと Space でも押される）、ダブルクリックで全画面にしない
+soundEl.addEventListener('click', () => { soundEl.blur(); toggleSound(); });
+soundEl.addEventListener('dblclick', (e) => e.stopPropagation());
+// 再生を始める前は、画面のどこを押しても曲を始める（リンクと、上で扱う右下のボタンを除く）
+addEventListener('click', (e) => { if (playEl.style.display !== 'none' && !soundOn && !e.target.closest('a, #sound')) toggleSound(); });
 
 // ---- 開始 ----
 puppetUniforms.uAtlas.value = buildAtlas();

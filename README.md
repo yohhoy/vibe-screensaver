@@ -275,6 +275,16 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [影絵のボレロ](https://yohhoy.github.io/vibe-screensaver/bolero.html)
+
+[<img src="docs/images/bolero.jpg" width="480" alt="影絵のボレロ">](https://yohhoy.github.io/vibe-screensaver/bolero.html)
+
+後ろから照らされた幕に、オーケストラの楽器の影絵が映ります。ラヴェルの「ボレロ」の進みに合わせて楽器が 1 つずつ加わり、最後は幕を影が埋め尽くします。
+
+> ⚠️ **音が鳴ります。** 画面を押すと演奏が始まり、終わりに向けて音量が上がっていきます。右下のボタンか **M** キーで止められます。
+
+シーン切替: なし / 強度: 曲の前・次の回へ / M: 音を出す・止める
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
