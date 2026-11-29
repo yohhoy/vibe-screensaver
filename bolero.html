@@ -20,31 +20,12 @@
   <a id="sound" href="#" style="color: inherit">♪ 音を出す</a><span class="pc-only">（M）</span>
 </div>
 <div id="labels" style="position: fixed; inset: 0; pointer-events: none; overflow: hidden"></div>
-<!-- 音を出す前に重ねる、音符に禁止マークのアイコン（押すと音を出す） -->
-<div id="muted" title="音を出す" style="position: fixed; left: 50%; top: 50%; width: min(52vmin, 416px); aspect-ratio: 1; transform: translate(-50%, -50%);
-  opacity: 0.45; cursor: pointer">
-  <svg viewBox="0 0 100 100" width="100%" height="100%" aria-label="音が出ていません">
-    <defs>
-      <!-- 8 分音符（たま・棒・旗を 1 つの形として使い、つなぎ目に輪郭線を出さない） -->
-      <g id="note">
-        <ellipse cx="38" cy="69" rx="12" ry="8.5" transform="rotate(-22 38 69)"/>
-        <!-- 棒の右の縁を、たまの一番右の点（49.6, 66.8）にそろえ、そこで止める（はみ出すと段差になる） -->
-        <rect x="45.1" y="22" width="4.5" height="44.8"/>
-        <!-- 棒の左の縁とたまの上の縁（y≈60）が作る角を、丸みで埋める -->
-        <path d="M39.5 61 H45.1 V54.5 Q45.1 60 39.5 60 Z"/>
-        <path d="M45.1 22 H49.6 C50.6 32 64.6 36 63.6 52 C62.6 58 59.6 62 57.6 64 C60.6 56 58.6 46 49.6 41 V22 Z"/>
-      </g>
-    </defs>
-    <!-- 輪郭: 形を太い線で描いてから、その上に中身を重ねる -->
-    <use href="#note" fill="#f6ead6" stroke="#f6ead6" stroke-width="4" stroke-linejoin="round"/>
-    <use href="#note" fill="#1d140e"/>
-    <!-- 禁止マーク: 輪郭の色で太く描いてから、その上に赤を重ねる -->
-    <g fill="none" stroke-linecap="round">
-      <circle cx="50" cy="50" r="43" stroke="#f6ead6" stroke-width="11"/>
-      <line x1="20" y1="20" x2="80" y2="80" stroke="#f6ead6" stroke-width="11"/>
-      <circle cx="50" cy="50" r="43" stroke="#c0392b" stroke-width="7"/>
-      <line x1="20" y1="20" x2="80" y2="80" stroke="#c0392b" stroke-width="7"/>
-    </g>
+<!-- 再生を始める前に重ねる、再生のアイコン（画面のどこを押しても、曲を始める） -->
+<div id="play" style="position: fixed; left: 50%; top: 50%; width: 30vmin; aspect-ratio: 1; transform: translate(-50%, -50%);
+  cursor: pointer">
+  <svg viewBox="0 0 100 100" width="100%" height="100%" aria-label="再生">
+    <!-- 丸から三角を抜いた形を、1 色で塗る -->
+    <path d="M50 4 A46 46 0 1 1 50 96 A46 46 0 1 1 50 4 Z M39 29 L73 50 L39 71 Z" fill="#f6ead6" fill-opacity="0.7" fill-rule="evenodd"/>
   </svg>
 </div>
 <div id="position" style="position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
@@ -67,10 +48,11 @@ const LINK_BARS = 2;                 // 旋律と旋律の間の、伴奏だけ�
 // 最後の回（原曲で 30 小節）の区切り。[種類, 小節数]。
 // melody: B の前半と、転調へ移る所, mod: ホ長調, back: 元の調に戻り、全員でリズムを刻む, collapse: 崩れ落ちる, final: 最後の和音
 const CODA = [['melody', 16], ['mod', 8], ['back', 4], ['collapse', 1], ['final', 1]];
-const REST_SEC = 5;                  // 前奏の前の間と、最後の和音のあとの間（どちらも音の無い 2 小節）の秒数
+const END_BARS = 4;                  // 最後の和音のあとの、音の無い間の小節数（終わると前奏から繰り返す）
+const STANDBY_BARS = 2;              // standby の間に、スネアの影が繰り返す小節数（リズムの 1 回り。前奏の前の小節として刻む）
 const LEAD_BARS = 1;                 // 出番の何小節前から幕へ近づき、スポットライトを開くか
 
-// 強度は原曲の中の再生位置。1 回の操作で、前奏・各回の旋律の頭へ飛ぶ
+// 強度は原曲の中の再生位置。1 回の操作で、前奏・各回の旋律の頭・最後の回の転調の頭へ飛ぶ
 const SEEK_BACK_BARS = 1;            // 回の頭からこれより進んでいたら、↓ でまず今の回の頭に戻る（小節）
 
 // 旋律（ハ長調）。原曲の楽譜（flutetunes.com のフルート独奏用の MIDI）から起こした。その MIDI は 16 分音符を跳ねさせて
@@ -470,6 +452,9 @@ const LABELS = {
   trumpet: 'Trumpet', trombone: 'Trombone', tuba: 'Tuba', timpani: 'Timpani', cymbals: 'Cymbals', tamtam: 'Tam-tam',
 };
 const LABEL_FADE = 0.4;              // 楽器名が出る・消える時定数（秒）
+const PLAY_PULSE = 0.05;             // 再生のアイコンが、スネアを右のスティックで打つたびに膨らむ割合（8 分音符の頭。ほかの拍はその 0.7 倍）
+const PLAY_PULSE_DECAY = 0.12;       // 膨らみが戻る時定数（秒）
+const PLAY_GAP = 0.14;               // 再生のアイコンの下端と、スネアの影の上端（振り上げたスティックを含まない形の上端）との間（画面の高さが 2）
 // 楽器名の書体: 読みやすい筆記体（macOS は Apple Chancery、Windows は Segoe Script）。無ければ Georgia の斜体。
 // generic の cursive は Windows で Comic Sans になるので使わない。斜体の無い筆記体を斜めに崩さないよう、斜体を作らせない
 const LABEL_FONT = 'italic 14px/1.2 "Apple Chancery", "Segoe Script", "URW Chancery L", Georgia, serif';
@@ -1025,7 +1010,9 @@ let time = 0;
 let timeline = null;          // 曲の区切り（buildTimeline）
 let pos = 0;                  // 曲の中の位置（小節）
 let snap = true;              // 次のコマで、幕との距離を目標の値にすぐ合わせるか（初めから・飛んだとき）
-let looped = false;           // 1 巡して、最後の和音の暗転から初めの間に戻ってきたか（灯りをゆっくり戻す）
+let looped = false;           // 1 巡して、最後の和音のあとの間から前奏に戻ってきたか（前奏の 1 小節目で灯りをゆっくり戻す。強度で飛んだら偽に戻す）
+let standby = true;           // 読み込んでから、再生のアイコンを押す（か、強度で飛ぶ）まで。曲の位置 pos は 0 で止め、スネアの影だけを動かす
+let standbyBar = -STANDBY_BARS; // standby の間に、スネアの影を動かす位置（小節。前奏の前の -STANDBY_BARS..0 で回る）
 let aspect = 1;
 let puppets = [];             // 並べた楽器（layout）。幕との距離と、揺れの位相を持つ
 let spotCircles = [];         // 回ごとのスポットライトの円 [x, y, 半径] の並び（SPOT_MAX まで）
@@ -1071,7 +1058,6 @@ function buildTimeline() {
   const segs = [];
   let p = 0;
   const add = (kind, st, bars) => { segs.push({ kind, st, start: p, bars }); p += bars; };
-  add('rest', 0, REST_SEC / BAR_SEC);
   const musicStart = p;
   add('intro', 0, INTRO_BARS);
   for (let st = 0; st < 17; st++) {
@@ -1086,7 +1072,7 @@ function buildTimeline() {
     from += bars;
   }
   const musicEnd = p;
-  add('end', 17, REST_SEC / BAR_SEC);
+  add('end', 17, END_BARS);
   const melody = segs.filter((s) => s.kind === 'melody');
   const seg = (kind) => segs.find((s) => s.kind === kind);
   const tl = {
@@ -1104,8 +1090,8 @@ function buildTimeline() {
     const acc = ACCOMP_JOINS[inst.id];
     const joins = [sts.length ? tl.melodyStart[sts[0]] : Infinity];
     if (acc === 'mod') joins.push(tl.modStart);
-    else if (acc !== undefined) joins.push(acc === 0 ? 0 : tl.melodyStart[acc]);   // 前奏から加わる楽器は、初めの間から前奏と同じ近さに置く
-    tl.join[inst.id] = inst.id === 'snare1' ? 0 : Math.min(...joins);
+    else if (acc !== undefined) joins.push(acc === 0 ? -Infinity : tl.melodyStart[acc]);   // 前奏から加わる楽器は、前奏の前（standby から前奏まで）も前奏と同じ近さに置く
+    tl.join[inst.id] = inst.id === 'snare1' ? -Infinity : Math.min(...joins);
   }
   return tl;
 }
@@ -1153,8 +1139,10 @@ const SNARE_RHYTHM = [
 ];
 
 // 小節 bar で inst が打つ拍の一覧 [拍, 手（0: 左, 1: 右）]。打たない楽器は空
+// 前奏の前の小節（負。standby と、押してから前奏までの間）は、スネアだけが前奏と同じに打つ（音は scheduleBar が鳴らさない）。
+// 1 巡して前奏に戻ったとき（looped）は、前奏の前を打たない。負の小節も引くので、リズムの小節は bar & 1 で選ぶ
 function hitsInBar(inst, bar) {
-  if (bar < timeline.musicStart || bar >= timeline.musicEnd) return [];
+  if (bar >= timeline.musicEnd || (bar < timeline.musicStart && (looped || inst.id !== 'snare1'))) return [];
   const s = segAt(bar + 0.5);
   const joined = bar + 0.5 >= timeline.join[inst.id];
   if (!joined) return [];
@@ -1162,7 +1150,7 @@ function hitsInBar(inst, bar) {
   switch (inst.kind) {
     case 'snare':
       if (final) return [[0, 1], [0, 0]];
-      return SNARE_RHYTHM[bar % 2].map(([e, hand]) => [e / 2, hand]);
+      return SNARE_RHYTHM[bar & 1].map(([e, hand]) => [e / 2, hand]);
     case 'bassDrum':
       if (s.kind === 'collapse') return [[0, 1], [2, 1]];
       return [[0, 1]];
@@ -1336,7 +1324,7 @@ function partsOf(p, beat, role, collapse) {
 
 function updatePuppets(dt) {
   instanceCount = 0;
-  const beat = pos * 3;
+  const beat = (standby ? standbyBar : pos) * 3;
   const s = segAt(pos), u = pos - s.start;
   const collapse = s.kind === 'collapse' ? lerp(0.25, 1, u / s.bars) : s.kind === 'final' ? 1 : s.kind === 'back' ? 0.15 : 0;
   const jump = s.kind === 'final' ? Math.sin(Math.PI * clamp(u / 0.35, 0, 1)) * 0.05 : 0;
@@ -1388,12 +1376,13 @@ function updateLights() {
   screenUniforms.uAmbR.value = lerp(AMBIENT_RADIUS[0], AMBIENT_RADIUS[1], Math.pow(progress, 1.5));
   const snare = puppets.find((p) => p.inst.id === 'snare1');
   screenUniforms.uAmbC.value.set(snare.cx, snare.cy);
-  // 全体の明るさ: 最後の和音で一度明るくなってから消え、そのあとの間（end）は暗いまま。初めの間（rest）は前奏と同じ絵を出す
-  // （ページを開いた直後は真っ暗にしない。読み込みに失敗したのと見分けがつかないため）。1 巡して戻ったときは、ゆっくり灯す
+  // 全体の明るさ: 最後の和音で一度明るくなってから消え、そのあとの間（end）は暗いまま。1 巡して前奏に戻ったら、1 小節目でゆっくり灯す
+  // （end の間に灯すと、曲の終わりの全員の影と舞台全体の光が見えてから、前奏の絵に切り替わるため）。
+  // ページを開いた直後（standby）は前奏と同じ絵を出す（真っ暗だと、読み込みに失敗したのと見分けがつかないため）
   let level = 1;
   if (s.kind === 'final') level = (1 + 0.5 * Math.exp(-u * 10)) * (1 - smooth01((u - 0.35) / 0.65));
   if (s.kind === 'end') level = 0;
-  if (s.kind === 'rest' && looped) level = smooth01(u);
+  if (s.kind === 'intro' && looped) level = smooth01(u);
   if (SCREEN.flicker) level *= 1 + SCREEN.flicker * (0.5 * Math.sin(time * 7.3 + flickerPhase[0]) + 0.3 * Math.sin(time * 13.1 + flickerPhase[1]) + 0.2 * Math.sin(time * 2.1 + flickerPhase[2]));
   screenUniforms.uLevel.value = level;
   screenUniforms.uMod.value = smooth01((pos - timeline.modStart + 0.15) / 0.3) * (1 - smooth01((pos - timeline.backStart + 0.15) / 0.3));
@@ -1446,14 +1435,17 @@ function updateLabels(dt) {
 // 右上の再生位置（確かめる用）: 原曲での小節、何回目と区切り、拍、経過時間、最後の音量に対する今の音量
 const positionEl = document.getElementById('position');
 function updatePosition() {
-  const s = segAt(pos), u = pos - s.start;
-  const sec = pos * BAR_SEC, total = timeline.total * BAR_SEC;
+  // standby と、押してから前奏までの間は「standby」と出し、拍と小節は前奏の前の小節で数える（経過時間は 0 のまま）
+  const pre = standby || pos < timeline.musicStart;
+  const bp = standby ? standbyBar : pos;
+  const s = segAt(pos), u = pre ? bp + STANDBY_BARS : pos - s.start, bars = pre ? STANDBY_BARS : s.bars;
+  const sec = Math.max(pos, 0) * BAR_SEC, total = timeline.total * BAR_SEC;
   const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-  const where = ['intro', 'rest', 'end'].includes(s.kind) ? s.kind : `#${s.st + 1} ${s.coda ? 'coda' : STATEMENTS[s.st][0]} ${s.kind}`;
+  const where = pre ? 'standby' : ['intro', 'end'].includes(s.kind) ? s.kind : `#${s.st + 1} ${s.coda ? 'coda' : STATEMENTS[s.st][0]} ${s.kind}`;
   const scoreBar = Math.floor(pos - timeline.musicStart) + 1;
-  positionEl.textContent = `bar ${scoreBar >= 1 ? scoreBar : '-'} / ${timeline.musicEnd - timeline.musicStart}  beat ${Math.floor((pos % 1) * 3) + 1}\n`
-    + `${where}  ${(Math.floor(u) + 1)}/${Math.ceil(s.bars)}\n`
-    + `${mmss(sec)} / ${mmss(total)}  vol ${s.kind === 'rest' || s.kind === 'end' ? '-' : Math.round(dynamicsAt(pos) / DYNAMICS[1] * 100) + '%'}`;
+  positionEl.textContent = `bar ${pre ? '-' : scoreBar} / ${timeline.musicEnd - timeline.musicStart}  beat ${Math.floor((bp - Math.floor(bp)) * 3) + 1}\n`
+    + `${where}  ${(Math.floor(u) + 1)}/${Math.ceil(bars)}\n`
+    + `${mmss(sec)} / ${mmss(total)}  vol ${pre || s.kind === 'end' ? '-' : Math.round(dynamicsAt(pos) / DYNAMICS[1] * 100) + '%'}`;
 }
 
 // ---- 音 ----
@@ -1736,12 +1728,15 @@ function resetSound() {
 }
 
 const soundEl = document.getElementById('sound');
-const mutedEl = document.getElementById('muted');
+const playEl = document.getElementById('play');
 function toggleSound() {
   if (!audio) initAudio();
   soundOn = !soundOn;
   if (soundOn) {
-    mutedEl.style.display = 'none';   // 一度音を出したら、禁止マークは出さない
+    // 待っている間なら、スネアの影が刻んでいた前奏の前の位置から進め、リズムの 2 小節の区切りで前奏に入る
+    if (standby) pos = standbyBar;
+    standby = false;
+    playEl.style.display = 'none';
     audio.ctx.resume();
     audio.last = audio.ctx.currentTime;
     resetSound();
@@ -1749,6 +1744,22 @@ function toggleSound() {
     newBus();
   }
   soundEl.textContent = soundOn ? '♪ 音を止める' : '♪ 音を出す';
+}
+
+// 再生のアイコンを、スネアを右のスティックで打つたびに少し膨らませる（音の大きさと同じく、8 分音符の頭を強く）。
+// 両手の音符ごとに動かすと、せわしないため
+function updatePlayIcon() {
+  if (playEl.style.display === 'none') return;
+  // 画面の中央に置き、スネアの影に掛かるときは、その上へずらす（画面の上端からははみ出さない）
+  const p = puppets.find((p) => p.inst.id === 'snare1');
+  const topY = LAMP[1] + (p.cy + p.hh - LAMP[1]) * (1 + GROW_FAR * p.d) + PLAY_GAP;
+  const half = playEl.offsetHeight / 2;
+  const y = clamp((0.5 - topY * 0.5) * innerHeight - half, half, innerHeight / 2);
+  const t = (standby ? standbyBar : pos) * 3;
+  const prev = Math.max(...hitTimes(INSTRUMENT.snare1, t, 1).filter((h) => h <= t));
+  const k = isFinite(prev) ? (prev % 0.5 < 0.01 ? 1 : 0.7) * Math.exp(-(t - prev) * BAR_SEC / 3 / PLAY_PULSE_DECAY) : 0;
+  playEl.style.top = `${y.toFixed(1)}px`;
+  playEl.style.transform = `translate(-50%, -50%) scale(${(1 + PLAY_PULSE * k).toFixed(4)})`;
 }
 
 // ---- 大きさ ----
@@ -1779,18 +1790,20 @@ function setupScreen() {
 // 曲の中の位置へ飛ぶ（0..1。動画のツールで場面を選ぶときに使う）
 function seekPiece(fraction) {
   pos = timeline.musicStart + clamp(fraction, 0, 1) * (timeline.musicEnd - timeline.musicStart);
+  standby = looped = false;
   snap = true;
   resetSound();
 }
 
 // ---- 強度 ----
-// 原曲の中の再生位置を、回の単位で動かす（シーク）。飛ぶ先は前奏の頭と、18 回それぞれの旋律の頭
+// 原曲の中の再生位置を、回の単位で動かす（シーク）。飛ぶ先は前奏の頭と、18 回それぞれの旋律の頭と、最後の回の転調の頭
 function seekStatement(dir) {
-  const stops = [timeline.musicStart, ...timeline.melodyStart];
+  const stops = [timeline.musicStart, ...timeline.melodyStart, timeline.modStart];
   let i = stops.findLastIndex((b) => b <= pos + 1e-6);
   if (dir > 0) i = Math.min(i + 1, stops.length - 1);
-  else if (i < 0 || pos - stops[i] < SEEK_BACK_BARS) i = Math.max(i - 1, 0);   // 初めの間は前奏の頭へ
+  else if (i < 0 || pos - stops[i] < SEEK_BACK_BARS) i = Math.max(i - 1, 0);   // 前奏の前は前奏の頭へ
   pos = stops[i];
+  standby = looped = false;
   snap = true;
   resetSound();
 }
@@ -1808,8 +1821,10 @@ function tick(now) {
     audio.last = t;
   }
   time += dt;
-  pos += dt / BAR_SEC;
-  // 最後の和音のあとの暗い間が終わったら、初めの間から繰り返す
+  // 再生のアイコンを押すまでは、曲の位置を進めず、スネアの影だけが前奏の前の STANDBY_BARS 小節を繰り返す
+  if (standby) standbyBar = (standbyBar + dt / BAR_SEC + STANDBY_BARS) % STANDBY_BARS - STANDBY_BARS;
+  else pos += dt / BAR_SEC;
+  // 最後の和音のあとの間が終わったら、前奏から繰り返す
   if (pos >= timeline.total) {
     pos -= timeline.total;
     looped = true;
@@ -1820,6 +1835,7 @@ function tick(now) {
   updateLights();
   updateLabels(dt);
   updatePuppets(dt);
+  updatePlayIcon();
   updatePosition();
   renderer.setRenderTarget(shadowTarget);
   renderer.setClearColor(WHITE, 1);
@@ -1850,8 +1866,8 @@ soundEl.addEventListener('click', (e) => {
   e.preventDefault();
   if (!soundPressedWhileIdle) toggleSound();
 });
-// 禁止マークのアイコンを押しても、音を出す（いつも見えているので、隠れている間の扱いは要らない）
-mutedEl.addEventListener('click', () => { if (!soundOn) toggleSound(); });
+// 再生を始める前は、画面のどこを押しても曲を始める（リンクを除く。「♪ 音を出す」は上で扱う）
+addEventListener('click', (e) => { if (playEl.style.display !== 'none' && !soundOn && !e.target.closest('a')) toggleSound(); });
 
 // ---- 開始 ----
 puppetUniforms.uAtlas.value = buildAtlas();
