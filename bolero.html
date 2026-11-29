@@ -86,7 +86,7 @@ const MAX_NOTE = 93;                 // これより高い音は 1 オクター�
 const MASTER_GAIN = 0.4;
 const REVERB_WET = 0.28;             // 響きの強さ
 const REVERB_SEC = 2.4;              // 響きの長さ（秒）
-const DYNAMICS = [0.16, 1];          // 曲の初めと終わりの音の大きさ（長いクレッシェンド）
+const VOLUME_START = 0.40;           // 曲の初めの音の大きさ（終わり（MASTER_GAIN）に対する割合、0..1。長いクレッシェンド）
 const LOOKAHEAD_BARS = 0.6;          // 何小節先までの音を組んでおくか
 const AUDIO_LATENCY = 0.05;          // 組んだ音を鳴らすまでの余裕（秒）
 // 音色。waves: 波形, ratios: 周波数の倍率, mix: 波形ごとの大きさ, cutoff: ローパスの周波数（brass は peak まで開く）,
@@ -390,7 +390,10 @@ const GROW_FAR = 0.14;               // いちばん離れたときに、影が�
 const LAMP = [0, 0.1];               // 幕の後ろの灯りの位置（影が広がる中心）
 
 // 灯り
-const AMBIENT = [0.3, 0.95];         // 地明かりの明るさ（曲の初め, 終わり）
+// 地明かりの明るさ。曲の終わりの明るさと、前奏の頭・standby の明るさ（終わりに対する割合、0..1）。音の大きさとは別に決める
+const AMBIENT_END = 0.95;
+const AMBIENT_START = 0.45;          // 前奏の頭（曲の初め）
+const AMBIENT_READY = 0.25;          // standby の間。押してから前奏の頭までに AMBIENT_START まで明るくする
 const AMBIENT_RADIUS = [0.4, 3.2];   // 地明かりの広がり（スネアを中心とするガウスの標準偏差。曲の初め, 終わり）
 const SPOT_GAIN = 0.7;               // スポットライトの明るさ
 const SPOT_MIN_R = 0.3;              // スポットライトの円の半径の下限
@@ -455,7 +458,7 @@ const LABEL_FADE = 0.4;              // 楽器名が出る・消える時定数�
 const PLAY_PULSE = 0.05;             // 再生のアイコンが、スネアを右のスティックで打つたびに膨らむ割合（8 分音符の頭。ほかの拍はその 0.7 倍）
 const PLAY_PULSE_DECAY = 0.12;       // 膨らみが戻る時定数（秒）
 const PLAY_GAP = 0.14;               // 再生のアイコンの下端と、スネアの影の上端（振り上げたスティックを含まない形の上端）との間（画面の高さが 2）
-// 楽器名の書体: 読みやすい筆記体（macOS は Apple Chancery、Windows は Segoe Script）。無ければ Georgia の斜体。
+// 楽器名の書体: 読みやすい筆記体（macOS は Apple Chancery、Windows は Segoe Script、Linux は URW Chancery L）。無ければ Georgia の斜体。
 // generic の cursive は Windows で Comic Sans になるので使わない。斜体の無い筆記体を斜めに崩さないよう、斜体を作らせない
 const LABEL_FONT = 'italic 14px/1.2 "Apple Chancery", "Segoe Script", "URW Chancery L", Georgia, serif';
 const INSTRUMENT = Object.fromEntries(INSTRUMENTS.map((inst) => [inst.id, inst]));
@@ -482,6 +485,7 @@ const STATEMENTS = [
   ['A', MELODIC.filter((id) => !['contrabass', 'tuba'].includes(id))],
   ['B', MELODIC],
 ];
+const LAST_ST = STATEMENTS.length - 1;   // 最後の回（0 から数える。30 小節で、全員で旋律を受け持つ）
 // ソロより前に伴奏から加わる楽器と、加わる回（0 から数える。'mod' は転調から）。音の伴奏（ACCOMP）で鳴り始める回に合わせる
 const ACCOMP_JOINS = {
   viola: 0, cello: 0, harp: 2, violin1: 4, violin2: 4, contrabass: 4, horn: 5, tuba: 8,
@@ -909,6 +913,7 @@ const ScreenShader = {
     uAmb: { value: 0 },
     uAmbR: { value: 1 },
     uAmbC: { value: new THREE.Vector2() },
+    // スポットライト [x, y, 半径, 明るさ]。重みの大きい 2 つの回の円（SPOT_MAX ずつ）と、FULL_LIGHT_FROM からの全体の光
     uSpot: { value: Array.from({ length: 2 * SPOT_MAX + 1 }, () => new THREE.Vector4(0, 0, 1, 0)) },
     uFiber: { value: 0 },
   },
@@ -1013,6 +1018,7 @@ let snap = true;              // 次のコマで、幕との距離を目標の�
 let looped = false;           // 1 巡して、最後の和音のあとの間から前奏に戻ってきたか（前奏の 1 小節目で灯りをゆっくり戻す。強度で飛んだら偽に戻す）
 let standby = true;           // 読み込んでから、再生のアイコンを押す（か、強度で飛ぶ）まで。曲の位置 pos は 0 で止め、スネアの影だけを動かす
 let standbyBar = -STANDBY_BARS; // standby の間に、スネアの影を動かす位置（小節。前奏の前の -STANDBY_BARS..0 で回る）
+let goBar = 0;                // 再生のアイコンを押した位置（小節。そこから前奏の頭までに、地明かりを AMBIENT_START まで明るくする）
 let aspect = 1;
 let puppets = [];             // 並べた楽器（layout）。幕との距離と、揺れの位相を持つ
 let spotCircles = [];         // 回ごとのスポットライトの円 [x, y, 半径] の並び（SPOT_MAX まで）
@@ -1053,32 +1059,32 @@ const THEMES = Object.fromEntries([['A', THEME_A], ['B', THEME_B], ['CODA', THEM
   return [key, { notes, contour: themeContour(notes) }];
 }));
 
-// 曲の区切りを並べる（前奏の前の間と、原曲の 340 小節と、最後の和音のあとの暗い間）
+// 曲の区切りを並べる（原曲の 340 小節と、最後の和音のあとの暗い間。前奏の前（standby から前奏まで）は負の位置で、区切りに入れない）
 function buildTimeline() {
   const segs = [];
   let p = 0;
   const add = (kind, st, bars) => { segs.push({ kind, st, start: p, bars }); p += bars; };
   const musicStart = p;
   add('intro', 0, INTRO_BARS);
-  for (let st = 0; st < 17; st++) {
+  for (let st = 0; st < LAST_ST; st++) {
     add('melody', st, MELODY_BARS);
     add('link', st, LINK_BARS);
   }
   // 最後の回: 区切りごとに、CODA の旋律の何小節目からかを持つ
   let from = 0;
   for (const [kind, bars] of CODA) {
-    add(kind, 17, bars);
+    add(kind, LAST_ST, bars);
     segs.at(-1).coda = { from };
     from += bars;
   }
   const musicEnd = p;
-  add('end', 17, END_BARS);
+  add('end', LAST_ST, END_BARS);
   const melody = segs.filter((s) => s.kind === 'melody');
   const seg = (kind) => segs.find((s) => s.kind === kind);
   const tl = {
     segs, total: p, musicStart, musicEnd,
     melodyStart: melody.map((s) => s.start),
-    soloEnd: melody.map((s) => (s.st === 17 ? musicEnd : s.start + s.bars)),
+    soloEnd: melody.map((s) => (s.st === LAST_ST ? musicEnd : s.start + s.bars)),
     modStart: seg('mod').start, backStart: seg('back').start,
   };
   // 楽器ごとの、加わる位置とソロの範囲
@@ -1099,7 +1105,7 @@ function buildTimeline() {
 // 曲の中の進み（前奏の頭が 0、最後の和音の終わりが 1）
 const progressAt = (p) => clamp((p - timeline.musicStart) / (timeline.musicEnd - timeline.musicStart), 0, 1);
 // 曲の中の位置 p での音の大きさ（長いクレッシェンド）
-const dynamicsAt = (p) => lerp(DYNAMICS[0], DYNAMICS[1], Math.pow(progressAt(p), 1.4));
+const dynamicsAt = (p) => lerp(VOLUME_START, 1, Math.pow(progressAt(p), 1.4));
 
 function segAt(p) {
   const segs = timeline.segs;
@@ -1108,7 +1114,7 @@ function segAt(p) {
 }
 
 // いまの位置で鳴っている旋律（THEMES のキー）と、その原曲での小節（旋律が無ければ null）。
-// 伴奏の小節の頭には、A の最後の音が掛かるので、tail を真にすると、その小節も旋律の 16 小節目として返す
+// 伴奏の 1 小節目の頭には A の最後の音が掛かるので、tail を真にすると、その小節も旋律の続き（bar が MELODY_BARS 以上）として返す
 function melodyAt(p, tail = false) {
   const s = segAt(p), u = p - s.start;
   if (s.coda) return { theme: 'CODA', bar: s.coda.from + u };
@@ -1126,7 +1132,7 @@ function contour(theme, bar) {
 function roleAt(id, p) {
   if (id === 'snare1') return 'solo';
   if (p < timeline.join[id]) return 'none';
-  if (p >= timeline.melodyStart[17]) return 'solo';   // 最後の回は全員で
+  if (p >= timeline.melodyStart[LAST_ST]) return 'solo';   // 最後の回は全員で
   return timeline.solo[id].some(([s, e]) => p >= s && p < e) ? 'solo' : 'accomp';
 }
 
@@ -1143,9 +1149,8 @@ const SNARE_RHYTHM = [
 // 1 巡して前奏に戻ったとき（looped）は、前奏の前を打たない。負の小節も引くので、リズムの小節は bar & 1 で選ぶ
 function hitsInBar(inst, bar) {
   if (bar >= timeline.musicEnd || (bar < timeline.musicStart && (looped || inst.id !== 'snare1'))) return [];
+  if (bar + 0.5 < timeline.join[inst.id]) return [];
   const s = segAt(bar + 0.5);
-  const joined = bar + 0.5 >= timeline.join[inst.id];
-  if (!joined) return [];
   const final = s.kind === 'final';
   switch (inst.kind) {
     case 'snare':
@@ -1372,13 +1377,15 @@ function updateLights() {
     const start = timeline.melodyStart[st], end = timeline.soloEnd[st];
     return smooth01((pos - start + LEAD_BARS) / LEAD_BARS) * (1 - smooth01((pos - end) / LEAD_BARS));
   });
-  screenUniforms.uAmb.value = lerp(...AMBIENT, progress);
+  // 地明かり: standby は AMBIENT_READY、押してから前奏の頭までに AMBIENT_START へ上げ、そこから曲の進みに合わせて AMBIENT_END へ
+  const go = standby ? 0 : pos < timeline.musicStart ? smooth01((pos - goBar) / (timeline.musicStart - goBar)) : 1;
+  screenUniforms.uAmb.value = AMBIENT_END * lerp(lerp(AMBIENT_READY, AMBIENT_START, go), 1, progress);
   screenUniforms.uAmbR.value = lerp(AMBIENT_RADIUS[0], AMBIENT_RADIUS[1], Math.pow(progress, 1.5));
   const snare = puppets.find((p) => p.inst.id === 'snare1');
   screenUniforms.uAmbC.value.set(snare.cx, snare.cy);
   // 全体の明るさ: 最後の和音で一度明るくなってから消え、そのあとの間（end）は暗いまま。1 巡して前奏に戻ったら、1 小節目でゆっくり灯す
   // （end の間に灯すと、曲の終わりの全員の影と舞台全体の光が見えてから、前奏の絵に切り替わるため）。
-  // ページを開いた直後（standby）は前奏と同じ絵を出す（真っ暗だと、読み込みに失敗したのと見分けがつかないため）
+  // ページを開いた直後（standby）も灯しておく（真っ暗だと、読み込みに失敗したのと見分けがつかないため）
   let level = 1;
   if (s.kind === 'final') level = (1 + 0.5 * Math.exp(-u * 10)) * (1 - smooth01((u - 0.35) / 0.65));
   if (s.kind === 'end') level = 0;
@@ -1445,11 +1452,11 @@ function updatePosition() {
   const scoreBar = Math.floor(pos - timeline.musicStart) + 1;
   positionEl.textContent = `bar ${pre ? '-' : scoreBar} / ${timeline.musicEnd - timeline.musicStart}  beat ${Math.floor((bp - Math.floor(bp)) * 3) + 1}\n`
     + `${where}  ${(Math.floor(u) + 1)}/${Math.ceil(bars)}\n`
-    + `${mmss(sec)} / ${mmss(total)}  vol ${pre || s.kind === 'end' ? '-' : Math.round(dynamicsAt(pos) / DYNAMICS[1] * 100) + '%'}`;
+    + `${mmss(sec)} / ${mmss(total)}  vol ${pre || s.kind === 'end' ? '-' : Math.round(dynamicsAt(pos) * 100) + '%'}`;
 }
 
 // ---- 音 ----
-// 音は Web Audio で合成する。ブラウザの決まりで、最初は M キー・操作ガイドの「音を出す」・禁止マークのアイコンのどれかを押してから鳴らす。
+// 音は Web Audio で合成する。ブラウザの決まりで、最初は M キー・操作ガイドの「♪ 音を出す」・画面のどこか（再生のアイコン）を押してから鳴らす。
 // 曲の進み（pos）と同じ区切りから、少し先の小節の音を組んでおく
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -1493,37 +1500,39 @@ function newBus() {
   audio.filters = {};   // 伴奏の音が共有する、音色ごとのローパス（束ごとに作り直す）
 }
 
-// 音量の包絡（立ち上がって、伸ばして消えるか、弾いて減衰する）。音が消える時刻を返す
+// 音量の包絡（立ち上がって、伸ばして消えるか、弾いて減衰する）。[立ち上がりの秒数, 音が消える時刻] を返す
 function envelope(gain, t, dur, peak, tb) {
   const a = Math.min(tb.attack, dur * 0.5);
   gain.setValueAtTime(0, t);
   gain.linearRampToValueAtTime(peak, t + a);
   if (tb.decay) {
     gain.setTargetAtTime(0, t + a, tb.decay / 3);
-    return t + a + tb.decay * 2;
+    return [a, t + a + tb.decay * 2];
   }
   gain.setValueAtTime(peak, t + dur);
   gain.setTargetAtTime(0, t + dur, tb.release / 3);
-  return t + dur + tb.release * 2;
+  return [a, t + dur + tb.release * 2];
+}
+// 音色 tb のローパスを作り、dest へつなぐ
+function lowpass(tb, dest) {
+  const filt = audio.ctx.createBiquadFilter();
+  filt.type = 'lowpass';
+  filt.frequency.value = tb.cutoff ?? 8000;
+  filt.Q.value = tb.q ?? 0.7;
+  filt.connect(dest);
+  return filt;
 }
 
 // 伴奏の音: 数が多いので、最初の波形 1 つだけで鳴らし、ビブラートを掛けず、ローパスは音色ごとに 1 つを共有する
 function playLightTone(t, dur, midi, timbre, vel) {
   const { ctx } = audio, tb = TIMBRES[timbre];
-  let filt = audio.filters[timbre];
-  if (!filt) {
-    filt = audio.filters[timbre] = ctx.createBiquadFilter();
-    filt.type = 'lowpass';
-    filt.frequency.value = tb.cutoff ?? 8000;
-    filt.Q.value = tb.q ?? 0.7;
-    filt.connect(audio.bus);
-  }
+  const filt = audio.filters[timbre] ??= lowpass(tb, audio.bus);
   const osc = ctx.createOscillator();
   osc.type = tb.waves[0];
   osc.frequency.value = midiHz(midi);
   osc.detune.value = tb.detune?.[0] ?? 0;
   const out = ctx.createGain();
-  const end = envelope(out.gain, t, dur, vel * tb.gain * (tb.mix?.[0] ?? 1), tb);
+  const [, end] = envelope(out.gain, t, dur, vel * tb.gain * (tb.mix?.[0] ?? 1), tb);
   osc.connect(out).connect(filt);
   osc.start(t);
   osc.stop(end);
@@ -1533,13 +1542,9 @@ function playLightTone(t, dur, midi, timbre, vel) {
 function playTone(t, dur, midi, timbre, vel, glide) {
   const { ctx } = audio, tb = TIMBRES[timbre], f = midiHz(midi);
   const out = ctx.createGain();
-  const filt = ctx.createBiquadFilter();
-  filt.type = 'lowpass';
-  filt.frequency.value = tb.cutoff ?? 8000;
-  filt.Q.value = tb.q ?? 0.7;
-  filt.connect(out).connect(audio.bus);
-  const a = Math.min(tb.attack, dur * 0.5);
-  const end = envelope(out.gain, t, dur, vel * tb.gain, tb);
+  out.connect(audio.bus);
+  const filt = lowpass(tb, out);
+  const [a, end] = envelope(out.gain, t, dur, vel * tb.gain, tb);
   if (tb.peak) {
     filt.frequency.setValueAtTime(tb.cutoff, t);
     filt.frequency.linearRampToValueAtTime(tb.peak, t + a * 1.5);
@@ -1564,15 +1569,17 @@ function playTone(t, dur, midi, timbre, vel, glide) {
     if (glide !== undefined) osc.frequency.exponentialRampToValueAtTime(midiHz(glide) * ratio, t + dur);
     osc.detune.value = tb.detune?.[i] ?? 0;
     if (lfoGain) lfoGain.connect(osc.frequency);
-    const g = ctx.createGain();
-    g.gain.value = tb.mix?.[i] ?? 1;
-    osc.connect(g).connect(filt);
+    // 混ぜる大きさが 1 の波形は、GainNode を挟まずにつなぐ
+    const mix = tb.mix?.[i] ?? 1;
+    let node = osc;
+    if (mix !== 1) { node = osc.connect(ctx.createGain()); node.gain.value = mix; }
+    node.connect(filt);
     osc.start(t);
     osc.stop(end);
   });
 }
 
-// ノイズを filter に通して、decay 秒で減衰させる（打楽器）
+// ノイズを type のフィルターに通して、decay 秒で減衰させる（打楽器）
 function playNoise(t, vel, type, freq, q, attack, decay) {
   const { ctx } = audio;
   const src = ctx.createBufferSource();
@@ -1734,7 +1741,7 @@ function toggleSound() {
   soundOn = !soundOn;
   if (soundOn) {
     // 待っている間なら、スネアの影が刻んでいた前奏の前の位置から進め、リズムの 2 小節の区切りで前奏に入る
-    if (standby) pos = standbyBar;
+    if (standby) pos = goBar = standbyBar;
     standby = false;
     playEl.style.display = 'none';
     audio.ctx.resume();
@@ -1787,14 +1794,6 @@ function setupScreen() {
   flickerPhase = flickerPhase.map(() => rand(0, TAU));
 }
 
-// 曲の中の位置へ飛ぶ（0..1。動画のツールで場面を選ぶときに使う）
-function seekPiece(fraction) {
-  pos = timeline.musicStart + clamp(fraction, 0, 1) * (timeline.musicEnd - timeline.musicStart);
-  standby = looped = false;
-  snap = true;
-  resetSound();
-}
-
 // ---- 強度 ----
 // 原曲の中の再生位置を、回の単位で動かす（シーク）。飛ぶ先は前奏の頭と、18 回それぞれの旋律の頭と、最後の回の転調の頭
 function seekStatement(dir) {
@@ -1803,6 +1802,13 @@ function seekStatement(dir) {
   if (dir > 0) i = Math.min(i + 1, stops.length - 1);
   else if (i < 0 || pos - stops[i] < SEEK_BACK_BARS) i = Math.max(i - 1, 0);   // 前奏の前は前奏の頭へ
   pos = stops[i];
+  standby = looped = false;
+  snap = true;
+  resetSound();
+}
+// 曲の中の位置へ飛ぶ（0..1。動画のツールで場面を選ぶときに使う）
+function seekPiece(fraction) {
+  pos = timeline.musicStart + clamp(fraction, 0, 1) * (timeline.musicEnd - timeline.musicStart);
   standby = looped = false;
   snap = true;
   resetSound();
