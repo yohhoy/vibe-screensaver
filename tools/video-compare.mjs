@@ -10,13 +10,12 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { ROOT, checkoutBase, run } from './common.mjs';
+import { KEPT_DIR, ROOT, checkoutBase, run } from './common.mjs';
 import { pagesWith } from './pages.mjs';
 
 // ---- 設定 ----
 const EXPORTER = path.join(ROOT, 'tools', 'video-export.mjs');
 const EXPORTER_FILES = ['video-export.mjs', 'common.mjs', 'pages.mjs'];   // 比べる版にも写す、撮影の処理のファイル（tools の下）
-const KEPT_DIR = path.join(ROOT, '.kept');   // --keep で変更前の版を控える場所（Git の管理外）
 const VIDEO_WIDTH = 1920;         // 比較動画の幅（px）。列が 1 つのときは半分にする
 const SHEET_MAX = 1536;           // 確認用の画像の長辺の上限（px）。これより大きいと、読むときに縮小され、トークンも増える
 const X264_CRF = 20;              // 比較動画の画質（小さいほど高画質。0..51）

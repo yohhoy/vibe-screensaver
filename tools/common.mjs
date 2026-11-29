@@ -1,4 +1,4 @@
-// tools の下のスクリプトで共通の処理。bench.mjs・video-export.mjs・video-compare.mjs で使う（img.mjs は run だけを使う）。
+// tools の下のスクリプトで共通の処理。bench.mjs・video-export.mjs・video-compare.mjs・audio-export.mjs で使う（img.mjs は run だけを使う）。
 // 作品の一覧と場面の選び方は pages.mjs にある。
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 // ---- 設定 ----
 export const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+export const KEPT_DIR = path.join(ROOT, '.kept');   // video-compare --keep で変更前の版を控える場所（Git の管理外）。audio-export の --base kept でも使う
 export const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
 // ---- 外部のコマンド ----
