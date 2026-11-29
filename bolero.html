@@ -1406,11 +1406,12 @@ function updateLights() {
       screenUniforms.uSpot.value[i * SPOT_MAX + j].set(x, y, r * (0.55 + 0.45 * w), j < spotCircles[st].length ? w * SPOT_GAIN : 0);
     }
   }
-  // 大勢で旋律を受け持つ終盤は、主役のスネアに当てた光を、FULL_LIGHT_BARS かけて舞台全体へ広げる
+  // 大勢で旋律を受け持つ終盤は、主役のスネアに当てた光を、FULL_LIGHT_BARS かけて舞台全体へ広げる。
+  // 灯したら曲の終わりまで消さない（回ごとの重みを使うと、回の間の伴奏の小節で一度暗くなるため）
   const fullStart = timeline.melodyStart[FULL_LIGHT_FROM] - LEAD_BARS;
   const spread = smooth01((pos - fullStart) / FULL_LIGHT_BARS);
   screenUniforms.uSpot.value[2 * SPOT_MAX].set(snare.cx, snare.cy, lerp(SPOT_MIN_R, FULL_LIGHT_R, spread),
-    Math.max(...weights.slice(FULL_LIGHT_FROM)) * SPOT_GAIN);
+    smooth01((pos - fullStart) / LEAD_BARS) * SPOT_GAIN);
 }
 
 // ---- 楽器名と再生位置 ----
