@@ -119,7 +119,6 @@ const TIMBRES = {
   celesta: { waves: ['sine', 'sine'], ratios: [1, 4], mix: [1, 0.35], attack: 0.004, decay: 1.1, gain: 0.45 },
   pluck: { waves: ['triangle'], cutoff: 1400, attack: 0.003, decay: 0.32, gain: 0.7 },
   horn: { waves: ['sawtooth', 'sine'], mix: [0.6, 1], cutoff: 900, attack: 0.05, release: 0.12, gain: 0.32 },
-  harp: { waves: ['triangle', 'sine'], ratios: [1, 2], mix: [1, 0.3], cutoff: 2600, attack: 0.002, decay: 0.9, gain: 0.5 },
 };
 // 楽器ごとの旋律の音色と、旋律から上げ下げする半音の数
 const SOUNDS = {
@@ -140,12 +139,15 @@ const STATEMENT_SOUNDS = {
 // 伴奏。G. Pollen によるオーケストラの MIDI（classicalmidi.co.uk）から、回ごとに、旋律でないパートの 2 小節の型を取り出した
 // （18 回のうち 13 回と最後の回を収めた編曲なので、無い回は ACCOMP_FILL の回の型を使う）。
 // ACCOMP_PATTERNS は型 1 つが "位置.音.長さ" の並び（位置と長さは 8 分音符の 1/6。2 小節で 72）。
-// ACCOMP は回（0 から）・前奏・最後の回（coda）ごとに [音色, 型の番号] の並び。音色 timpani はティンパニを打つ。
+// ACCOMP は回（0 から）・前奏・最後の回（coda）ごとに [音色, 型の番号] の並び（音色は MIDI のパートのもので、鳴らすときに ACCOMP_TIMBRE でまとめる）。音色 timpani はティンパニを打つ。
 // 回の中で型が変わるパート（旋律に寄り添う線、回の終わりで和音が変わるもの、次の回のリズムを先に始めるもの）は、型の番号の代わりに、
 // 回の 18 小節（旋律 16 と伴奏 2）を 2 小節ずつに分けた 9 つの型の番号の並びを持つ。
 // 最後の回は、30 小節を 2 小節ずつに分けた 15 の型の番号の並び。旋律そのもののパートは除き、旋律を和音の 1 声として含むパートは、
 // 旋律と同じ位置・音名の音だけを除いてある（旋律は THEME_CODA で別に鳴らすので、二重にしない）
 const ACCOMP_GAIN = 0.45;
+const ACCOMP_UNISON = 0.5;           // 同じ音を n パートが鳴らすとき、1 つにまとめた音を n のこの乗だけ大きくする
+// 伴奏は音色を 4 つ（木管・金管・弦・弾く音）にまとめて鳴らす（合成の音は、音色が多いほど混ざらず濁るため）
+const ACCOMP_TIMBRE = { flute: 'reed', double: 'reed', brass: 'horn', harp: 'pluck' };
 const ACCOMP_FILL = { 7: 6, 14: 13, 15: 13, 16: 13 };
 const ACCOMP_PATTERNS = [
   '0.55.10 12.67.10 12.55.10 36.55.10 48.67.10 48.55.10',
@@ -485,7 +487,7 @@ const STATEMENTS = [
   ['A', ['oboe', 'oboeDamore', 'corAnglais', 'clarinet']],
   ['B', ['trombone']],
   ['B', ['flute', 'piccolo', 'oboe', 'clarinet', 'tenorSax']],
-  ['A', ['violin1', 'violin2', 'flute', 'oboe', 'clarinet']],
+  ['A', ['violin1', 'flute', 'oboe', 'clarinet']],
   ['A', ['violin1', 'violin2', 'flute', 'oboe', 'clarinet']],
   ['B', ['violin1', 'violin2', 'flute', 'oboe', 'clarinet', 'trumpet']],
   ['B', ['violin1', 'violin2', 'viola', 'cello', 'flute', 'oboe', 'clarinet', 'trumpet', 'sopranoSax', 'tenorSax']],
@@ -1634,11 +1636,13 @@ function accompOf(s) {
   return ACCOMP[ACCOMP_FILL[s.st] ?? s.st];
 }
 
-// 小節 bar で鳴らす伴奏の音 [音色, 小節の中の位置（8 分音符の 1/6。0〜36）, 音, 長さ] の並び。
-// 型は 2 小節分あり、ふつうはスネアと同じく小節の偶奇で前半か後半かを選ぶ。型の並びを持つパートは、原曲の回の何小節目かで、型とその前半・後半を選ぶ
+// 小節 bar で鳴らす伴奏の音 [音色（ACCOMP_TIMBRE でまとめたもの）, 小節の中の位置（8 分音符の 1/6。0〜36）, 音, 長さ, 重なった数] の並び。
+// 型は 2 小節分あり、ふつうはスネアと同じく小節の偶奇で前半か後半かを選ぶ。型の並びを持つパートは、原曲の回の何小節目かで、型とその前半・後半を選ぶ。
+// 同じ位置・同じ高さの音は、音色が違っても 1 つにまとめる（合成の音は重ねても厚みにならず、濁るため）
 function accompInBar(bar) {
-  const s = segAt(bar + 0.5), sb = statementBar(s, bar), out = [];
-  for (const [timbre, id] of accompOf(s)) {
+  const s = segAt(bar + 0.5), sb = statementBar(s, bar), out = new Map();
+  for (const [part, id] of accompOf(s)) {
+    const timbre = ACCOMP_TIMBRE[part] ?? part;
     let notes, from;
     if (Array.isArray(id)) {
       if (sb === null) continue;
@@ -1648,9 +1652,13 @@ function accompInBar(bar) {
       notes = ACCOMP_NOTES[id];
       from = (bar % 2) * 36;
     }
-    for (const [p, midi, d] of notes) if (p >= from && p < from + 36) out.push([timbre, p - from, midi, d]);
+    for (const [p, midi, d] of notes) {
+      if (p < from || p >= from + 36) continue;
+      const key = `${timbre === 'timpani'}:${p}:${midi}`, prev = out.get(key);
+      if (prev) { prev[3] = Math.max(prev[3], d); prev[4]++; } else out.set(key, [timbre, p - from, midi, d, 1]);
+    }
   }
-  return out;
+  return [...out.values()];
 }
 
 // 小節 bar の音を、t0（その小節の頭の時刻）から組む
@@ -1665,10 +1673,10 @@ function scheduleBar(bar, t0) {
   }
   // 伴奏
   const unit = BAR_SEC / 36;
-  for (const [timbre, p, midi, d] of accompInBar(bar)) {
+  for (const [timbre, p, midi, d, n] of accompInBar(bar)) {
     const t = t0 + p * unit;
     if (timbre === 'timpani') DRUMS.timpani(t, dyn, midi);
-    else playLightTone(t, Math.max(d * unit, 0.08), midi, timbre, dyn * ACCOMP_GAIN);
+    else playLightTone(t, Math.max(d * unit, 0.08), midi, timbre, dyn * ACCOMP_GAIN * Math.pow(n, ACCOMP_UNISON));
   }
   // 旋律（楽譜どおりの音を、その回のソロの楽器の高さで）
   const mel = melodyAt(bar + 0.001, true);
