@@ -47,7 +47,8 @@ const FOLLOW_TIME = 1.0;          // 先頭を追う遅れ（秒）
 const LEAD = 0.22;                // 先頭を画面の中心から後ろへ置く量（画面の短い辺の長さに対する割合）
 const LEAD_PORTRAIT = 0.35;       // 縦長の画面での LEAD（列は横寄りの斜めに進み、進む先に見える幅が狭いので、さらに後ろへ寄せる）
 const TURN_SECONDS = 2.2;         // 90° 回るのにかける秒数（向きを変えるとき）
-const ORBIT_SECONDS = 7;          // 半周回り込むのにかける秒数（1 周はしない）
+const ORBIT_SECONDS = 3.5;        // 90° 回り込むのにかける秒数（ウォール・タワー）
+const TURN_EVERY = 2;             // 向きを変えるのは、仕掛けの合間の何回に 1 回か
 // 回っている間のちらつきを抑える（1 ドットの境目が毎コマ並び替わるため）
 const TURN_SEAM_FADE = 0.85;      // 床板の継ぎ目と色むらを薄める量
 const TURN_LINE_FADE = 0.6;       // コートの線を薄める量
@@ -191,6 +192,7 @@ const MOSAIC_PICTURES = [
 ];
 const MOSAIC_COLORS = { R: '#d8413a', W: '#fff4ec', Y: '#f2c230', K: '#4a3426', P: '#f08a9a' };
 const MOSAIC_GROUND = '#9cc8ff';  // モザイクの地の色（倒れると上を向く面）
+const MOSAIC_FAN = '#a4a4a4';     // モザイクの手前で扇形に広がる部分の色（絵を引き立てるよう無彩色にする）
 const GROW_COUNT = 10;            // 大きくなるドミノの枚数
 const GROW_MAX = 7.5;             // いちばん大きなドミノの大きさ（普通のドミノに対する倍率）
 const GROW_RATIO = GROW_MAX ** (1 / GROW_COUNT);   // 1 枚ごとの大きさの倍率
@@ -449,11 +451,11 @@ let simTime = 0;          // 波の時計（秒。強度の倍率で進む）
 let realTime = 0;         // 実際の経過時間（秒。カメラの回転に使う）
 let lastGimmick = -1;     // 前に通った仕掛けの番号
 const live = [];          // 置いてあるドミノと崩れる部品
-const mainChain = [];     // カメラが追う点（{ t: 波が来る時刻, x, z }）。時刻の順
+const mainChain = [];     // カメラが追う点（{ t: 波が来る時刻, x, z, lead }）。時刻の順。lead は先頭を後ろへ置く度合い（0〜1、省くと 1。仕掛けの全景を画面の中心に見せる点では 0）
 const camEvents = [];     // カメラを回すきっかけ（{ t, kind: 'turn' | 'orbit' }）。時刻の順
 const pendulums = [];
 const props = [];         // 床に置く物（スラロームのコーン・平均台。{ group, x }）
-let path = null;          // 本線の道筋を作り足す先（{ x, z, h, last, nextGimmickX, nextTurnX, camHold, sideX, colorIndex, colorLeft }。スラロームの間は color も）
+let path = null;          // 本線の道筋を作り足す先（{ x, z, h, last, nextGimmickX, nextTurnX, gaps, camHold, sideX, colorIndex, colorLeft }。スラロームの間は color も）
 
 // ---- 床 ----
 // 床は細かく分けた板にし、決まった間隔でだけ動かす。大きな三角形のままカメラに合わせて毎コマ動かすと、
@@ -780,7 +782,8 @@ function extendPath(untilX) {
       GIMMICKS[lastGimmick]();
       const gap = randIn(GIMMICK_GAP) * WAVE_SPEED;
       path.nextGimmickX = path.x + gap;
-      path.nextTurnX = path.x + gap * rand(0.35, 0.65);
+      const turnX = path.x + gap * rand(0.35, 0.65);
+      path.nextTurnX = ++path.gaps % TURN_EVERY ? Infinity : turnX;
       camEvents.sort((a, b) => a.t - b.t);
       continue;
     }
@@ -925,7 +928,7 @@ function buildFlower(cur) {
   while (stem.x < cx - 2 * SPACING) step(stem, 0, SPACING, true);
   leanNext(stem.last);
   const t0 = stem.last.hit + STD_CONTACT;
-  mainChain.push({ t: t0, x: cx, z: cz });
+  mainChain.push({ t: t0, x: cx, z: cz, lead: 0 });
   const body = color(FLOWER_BODY);
   let rings = 0;
   for (let i = 1; ; i++) {
@@ -946,7 +949,7 @@ function buildFlower(cur) {
     }
   }
   // いちばん外の輪が伏せ終わる時刻
-  return { t: t0 + (rings - 1) * STD_CONTACT + lastFallTime(1), x: cx, z: cz, xMax: cx + R + 1 };
+  return { t: t0 + (rings - 1) * STD_CONTACT + lastFallTime(1), x: cx, z: cz, lead: 0, xMax: cx + R + 1 };
 }
 
 // 並走レース: 間隔の違う列が並んで走り、最後に 1 本に合わさる
@@ -993,6 +996,7 @@ function buildSide(build, halfWidth) {
   const fork = path.last;
   const lane = side * (SIDE_GAP + halfWidth);
   const branch = { x: fork.x, z: fork.z, h: 0, last: fork, color: colorAfter(0) };
+  const chainFrom = mainChain.length;
   forkStep(branch, side, true);
   let clearX = Infinity;   // 分かれた列が、本線の揺れる幅の外へ出た所
   for (let i = 0; i < 80 && !(Math.abs(branch.z - lane) < 0.15 && Math.abs(branch.h) < 0.03); i++) {
@@ -1003,7 +1007,10 @@ function buildSide(build, halfWidth) {
   branch.h = 0;
   for (let i = 0; i < 2; i++) step(branch, 0, SPACING, true);
   const end = build(branch);
-  mainChain.push({ t: end.t + SIDE_HOLD, x: end.x, z: end.z });
+  // 全景を画面の中心に見せる仕掛けでは、分かれた列の点は追わず、分かれた所から仕掛けの中心へまっすぐ寄せる
+  // （列の先頭を追ってから中心へ切り替えると、カメラの目指す所が後ろへ戻ることがある）
+  if (end.lead === 0) mainChain.splice(chainFrom, Infinity, ...mainChain.slice(chainFrom).filter((c) => c.lead === 0));
+  mainChain.push({ t: end.t + SIDE_HOLD, x: end.x, z: end.z, lead: end.lead });
   path.camHold = end.t + SIDE_HOLD + SIDE_RETURN;
   path.sideX = end.xMax;   // ここまでは、本線は仕掛けに近づかないよう、大きく曲がらず分岐もしない
   // 本線: 分かれた列が離れるまではまっすぐ進む
@@ -1031,9 +1038,10 @@ function buildMosaic(cur) {
   const t0 = entry.hit + STD_CONTACT;
   const x0 = cur.x + SPACING;
   // 扇: k 段目は k + 1 枚。最後の段の枚数が面の列の数になる
+  const fan = color(MOSAIC_FAN);
   for (let k = 0; k < cols; k++) {
     for (let j = 0; j <= k; j++) {
-      const d = addDomino(x0 + k * SPACING, z0 + (j - k / 2) * MOSAIC_PITCH, 0, cur.color);
+      const d = addDomino(x0 + k * SPACING, z0 + (j - k / 2) * MOSAIC_PITCH, 0, fan);
       d.hit = t0 + k * STD_CONTACT;
       leanNext(d);
     }
@@ -1050,7 +1058,7 @@ function buildMosaic(cur) {
       if (i < rows - 1) leanNext(d);
     }
   }
-  const center = { x: x1 + (rows - 1) / 2 * SPACING, z: z0 };
+  const center = { x: x1 + (rows - 1) / 2 * SPACING, z: z0, lead: 0 };   // 扇を除いた面の真ん中
   mainChain.push({ t: t0, x: x0, z: z0 }, { t: t1, x: x1, z: z0 }, { t: t1 + (rows / 2) * STD_CONTACT, ...center });
   // 奥の段が伏せ終わる時刻
   const t = t1 + (rows - 1) * STD_CONTACT + lastFallTime(1);
@@ -1268,7 +1276,7 @@ function buildSpiral(cur) {
     return [cx + r * Math.cos(a), cz + s * r * Math.sin(a)];
   };
   const phiEnd = (R - SPIRAL_INNER) / b;
-  mainChain.push({ t: cur.last.hit + STD_CONTACT, x: cx, z: cz });
+  mainChain.push({ t: cur.last.hit + STD_CONTACT, x: cx, z: cz, lead: 0 });
   let prev = cur.last, px = cur.x, pz = cur.z;
   for (let phi = 0.01; phi <= phiEnd; phi += 0.01) {
     const [x, z] = at(phi);
@@ -1279,7 +1287,7 @@ function buildSpiral(cur) {
     link(prev, d);
     prev = d; px = x; pz = z;
   }
-  return { t: prev.hit + lastFallTime(1), x: cx, z: cz, xMax: cx + R + 1 };
+  return { t: prev.hit + lastFallTime(1), x: cx, z: cz, lead: 0, xMax: cx + R + 1 };
 }
 
 // 置き物を消す。平均台の形は台ごとに作るので片付ける（コーンの形は使い回すので片付けない）。
@@ -1320,17 +1328,18 @@ let turn = null;                        // 回っている間: { from, delta, st
 let turnBlend = 0;                      // 回っている間に 1 へ近づく値（床の線を薄める度合い）
 const _off = new THREE.Vector3(), _R = new THREE.Vector3(), _U = new THREE.Vector3(), _front = new THREE.Vector3();
 
+// 時刻 t のカメラの見る点。先頭を画面の中心より後ろへ置くぶんだけ、先頭より前へずらす
 function frontAt(t, out) {
   let lo = 0, hi = mainChain.length - 1;
-  if (t <= mainChain[0].t) return out.set(mainChain[0].x, 0, mainChain[0].z);
-  if (t >= mainChain[hi].t) return out.set(mainChain[hi].x, 0, mainChain[hi].z);
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
     if (mainChain[mid].t <= t) lo = mid; else hi = mid;
   }
   const a = mainChain[lo], b = mainChain[hi];
-  const u = (t - a.t) / Math.max(b.t - a.t, 1e-6);
-  return out.set(lerp(a.x, b.x, u), 0, lerp(a.z, b.z, u));
+  const u = clamp((t - a.t) / Math.max(b.t - a.t, 1e-6), 0, 1);
+  out.set(lerp(a.x, b.x, u), 0, lerp(a.z, b.z, u));
+  out.x += leadOffset() * lerp(a.lead ?? 1, b.lead ?? 1, u);
+  return out;
 }
 
 function leadOffset() {
@@ -1339,17 +1348,15 @@ function leadOffset() {
 
 function updateCamera(dt) {
   frontAt(simTime, _front);
-  _front.x += leadOffset();
   camPivot.lerp(_front, 1 - Math.exp(-dt / FOLLOW_TIME));
   // 回るきっかけ。回っている間に来たものは見送る
   while (camEvents.length && camEvents[0].t <= simTime) {
     const e = camEvents.shift();
     if (turn) continue;
     if (e.kind === 'orbit') {
-      turn = { from: yaw, delta: randSign() * Math.PI, start: realTime, dur: ORBIT_SECONDS };
+      turn = { from: yaw, delta: randSign() * Math.PI / 2, start: realTime, dur: ORBIT_SECONDS };
     } else {
-      const delta = randSign() * (Math.random() < 0.7 ? Math.PI / 2 : Math.PI);
-      turn = { from: yaw, delta, start: realTime, dur: TURN_SECONDS * Math.abs(delta) / (Math.PI / 2) };
+      turn = { from: yaw, delta: randSign() * Math.PI / 2, start: realTime, dur: TURN_SECONDS };
     }
   }
   if (turn) {
@@ -1431,6 +1438,7 @@ function startWorld() {
   path = { x: startX, z: 0, h: 0, last: null, colorIndex: randInt(DOMINO_COLORS.length), colorLeft: randIntIn(STRIPE) };
   path.nextGimmickX = rand(8, 30);
   path.nextTurnX = Infinity;
+  path.gaps = 0;
   path.camHold = -Infinity;
   path.sideX = -Infinity;
   const first = addDomino(startX, 0, 0, stripeColor());
@@ -1447,7 +1455,6 @@ function startWorld() {
   dominoMesh.instanceColor.needsUpdate = true;
   backAttr.needsUpdate = true;
   frontAt(simTime, camPivot);
-  camPivot.x += leadOffset();
   placeCamera();
 }
 
