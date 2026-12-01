@@ -102,7 +102,7 @@ const GIMMICK_GAP = [20, 40];     // 仕掛けの間隔（標準の速さで波�
 const WALL_COLUMNS = [20, 30];    // ウォールの長さ（いちばん下の段の枚数）
 const WALL_TIERS = [5, 6];        // ウォールの段の数（立てたドミノの段）
 const WALL_HALF = 3;              // ウォールの崩れた部品が散らばる幅の半分（横の列を本線から離す量に使う）
-const TOWER_COUNT = [2, 4];
+const TOWER_COUNT = [3, 5];
 const TOWER_LAYERS = [8, 10];
 const FLOWER_RADIUS = [4.6, 5.4];
 const FLOWER_PETALS = [5, 8];
@@ -125,6 +125,8 @@ const PENDULUM_ANGLE = 36;        // 引き寄せた玉の角度（度）
 const PENDULUM_PERIOD = 2.4;      // 揺れの周期（秒）
 const PENDULUM_DAMP = 0.12;       // 揺れが小さくなる速さ（1 秒あたり）
 const BALL_RADIUS = 0.3;
+const PENDULUM_COUNT = [3, 4];     // 続けて並べる振り子の数
+const PENDULUM_ROW = 3;           // 玉が倒した列が、次の振り子へ曲がるまでにまっすぐ並ぶ枚数
 const SLALOM_CONES = [3, 5];      // スラロームのコーンの数
 const SLALOM_INTERVAL = 3.2;      // コーンの間隔（進む向きに測る。どのスラロームでも同じ。U ターンの半径の 2 倍）
 const SLALOM_REACH = 2.0;         // コーン（U ターンの中心）の、帯の中心からの横の距離
@@ -133,6 +135,8 @@ const CONE_HEIGHT = 2.2;
 const CONE_RADIUS = 0.6;
 const CONE_COLOR = '#f07a26';
 const CONE_BAND = '#f3efe4';      // コーンの白い帯
+const CONE_TOP = 0.16;            // コーンの先を切った上面の半径（尖らせない）
+const CONE_BANDS = [[0.3, 0.4], [0.55, 0.65]];   // 白い帯の下端と上端の高さ（コーンの高さに対する割合）
 const BEAM_STEPS = 7;             // 平均台の高さ（寝かせたドミノを積んだ階段の段数。1 段は寝かせたドミノの厚み）
 const BEAM_DOMINOES = [14, 20];   // 平均台の上に立てるドミノの枚数
 const BEAM_COLOR = '#7a4a2e';
@@ -518,7 +522,7 @@ function resetDominoes() {
 function addDomino(x, z, h, body, back = body, sc = 1) {
   const d = {
     kind: 'domino', slot: allocSlot(body, back), x, y: 0, z, h, yaw: yawOf(h), sc,
-    hit: Infinity, s: SPACING, nextSc: 1, last: true, done: false,
+    hit: Infinity, s: SPACING, nextSc: 1, dy: 0, last: true, done: false,
   };
   live.push(d);
   writeRecord(d);
@@ -531,6 +535,9 @@ function link(prev, d) {
     prev.last = false;
     prev.s = Math.hypot(d.x - prev.x, d.z - prev.z);
     prev.nextSc = d.sc;
+    // 段差があれば（平均台の階段）、当たったあとは次のドミノに重ならない角度で止める
+    prev.dy = d.y - prev.y;
+    if (prev.dy) prev.pushes = d;
   }
   d.hit = prev.hit + fallTime(prev);
 }
@@ -538,8 +545,12 @@ function link(prev, d) {
 // d を、標準の間隔の次のドミノにもたれて止まるようにする（次を link でつながず、当たる時刻を段や輪ごとに決める面や扇で使う）
 const leanNext = (d) => { d.last = false; d.s = SPACING; };
 
-// 次のドミノに当たる角度
-const hitAngle = (d) => Math.asin(clamp((d.s - D_T * (d.sc + d.nextSc) / 2) / (D_H * d.sc), 0, 1));
+// 次のドミノに当たる角度。次のドミノが低く（dy < 0）、その頭の角が頭より手前にあれば、頭の角に前の面が当たる
+function hitAngle(d) {
+  const gap = d.s - D_T * (d.sc + d.nextSc) / 2, h = D_H * d.sc, top = D_H * d.nextSc + d.dy;   // top: 次のドミノの頭の高さ（倒れる軸から）
+  if (d.dy < 0 && Math.hypot(gap, top) <= h) return Math.atan2(gap, top);
+  return Math.asin(clamp(gap / h, 0, 1));
+}
 
 // 倒れていく角度（当たってからの時間 tau）。最後の 1 枚は床に伏せ、ほかは次のドミノにもたれて止まる。
 // 次のドミノを押すもの（pushes）は、次のドミノに重ならないよう pushingAngle で求める
@@ -560,7 +571,7 @@ function fallAngle(d, tau) {
   return thetaC + (thetaR - thetaC) * (1 - (1 - u) ** 2);
 }
 
-// 次のドミノを押して倒すドミノの角度（大きくなるドミノで使う）。当たるまでは普通に倒れ、当たったあとは、
+// 次のドミノを押して倒すドミノの角度（大きくなるドミノと、平均台の階段で使う）。当たるまでは普通に倒れ、当たったあとは、
 // 次のドミノのそのときの角度に対して、重ならない角度で止める。次のドミノが大きいほどゆっくり倒れ始めるので、
 // 押す側も当たったところで傾く速さが落ち、次のドミノに食い込まない
 function pushingAngle(d, tau) {
@@ -575,14 +586,14 @@ function pushingAngle(d, tau) {
 }
 
 // ドミノ a が、角度 thetaB まで倒れたドミノ b に重ならない、いちばん大きな角度。
-// 列は +x を向いているので、進む向き（x）と高さ（y）の面で考える。どちらも前の下の辺を軸に倒れる。
+// 列は +x を向いているので、進む向き（x）と高さ（a の軸からの y）の面で考える。どちらも前の下の辺を軸に倒れる。
 // a の前の面（軸から頭の前の角まで）と b の背の面（下の辺から上の辺まで）が交わらないようにする。当たり方は 2 通りある:
 // a の頭の角が b の背の面に当たる（倒れ始め）、b の背の面の端の辺が a の前の面に当たる（b が大きく倒れたあと。a は辺にもたれて少し浮く）
 function contactLimit(a, b, thetaB) {
   const ha = D_H * a.sc, hb = D_H * b.sc, ta = D_T * a.sc, tb = D_T * b.sc;
   const pa = a.x + ta / 2, pb = b.x + tb / 2;   // 倒れる軸の x
   const cb = Math.cos(thetaB), sb = Math.sin(thetaB);
-  const qx = pb - tb * cb, qy = tb * sb;        // b の背の面の下の辺
+  const qx = pb - tb * cb, qy = b.y - a.y + tb * sb;   // b の背の面の下の辺
   const ex = qx + hb * sb, ey = qy + hb * cb;   // b の背の面の上の辺
   const clear = (theta) => {
     const s = Math.sin(theta), c = Math.cos(theta);
@@ -798,6 +809,8 @@ function extendPath(untilX) {
 
 // ---- 仕掛け ----
 const flatQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h)).multiply(new THREE.Quaternion().setFromAxisAngle(AXIS_X, Math.PI / 2));
+// 横倒しで縁を下にした向き（長い辺は yawOf(h) の向き、幅が鉛直）
+const edgeQ = (h) => flatQ(h).multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI / 2));
 const standQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h));
 // 床に伏せて止まる向き（向きはばらつかせ、表裏もどちらか）
 const landQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h))
@@ -840,7 +853,7 @@ function buildWall(cur) {
   return { t, x: x0 + length, z: z0, xMax: x0 + length + 2 };
 }
 
-// タワー: 列の脇に並び、列から分かれた短い枝が根元を倒す
+// タワー: ドミノを縁を下にして 2 枚ずつ井桁に積んだ塔。列の脇に並び、列から分かれた短い枝が根元を倒す
 function buildTowers() {
   const count = randIntIn(TOWER_COUNT);
   let side = randSign();
@@ -868,14 +881,14 @@ function buildTower(center, hb, t0, orbit) {
   const t1 = t0 + 0.45;
   const c0 = pick(DOMINO_COLORS), c1 = pick(DOMINO_COLORS);
   for (let l = 0; l < layers; l++) {
-    const y = D_T / 2 + l * D_T;
+    const y = D_W / 2 + l * D_W;   // 1 段の高さはドミノの幅（縁を下にして積む）
     for (const o of [-0.3, 0.3]) {
       // 井桁: 段ごとに向きを 90° 変える
       const along = l % 2 === 0;
       const p0 = along
         ? new THREE.Vector3(center.x + nx * o, y, center.z + nz * o)
         : new THREE.Vector3(center.x + dx * o, y, center.z + dz * o);
-      const q0 = flatQ(along ? hb : hb + Math.PI / 2);
+      const q0 = edgeQ(along ? hb : hb + Math.PI / 2);
       const reach = y * 1.1 + rand(0.2, 0.7);
       const lat = rand(-0.6, 0.6);
       const p1 = new THREE.Vector3(center.x + dx * reach + nx * lat, D_T / 2 + Math.random() * 0.01, center.z + dz * reach + nz * lat);
@@ -1095,11 +1108,24 @@ const ballGeometry = new THREE.IcosahedronGeometry(BALL_RADIUS, 2);
 const omega = TAU / PENDULUM_PERIOD;
 const pendulumAngle = (tau, a0) => -a0 * Math.cos(omega * tau) * Math.exp(-PENDULUM_DAMP * tau);
 
+// 振り子: いくつか続けて並べる。玉が倒した短い列が、次の振り子の止め役へつながる。
+// 横へ曲げる向きを振り子ごとに替えて、列を帯の中にとどめる（最初は帯の中心の側へ曲げる）
 function buildPendulum() {
-  // 列を +z へ曲げ、止め役のドミノを +z へ倒す（玉の揺れる向きの横へ逃げる）
-  for (let i = 0; i < 2; i++) step(path, 0);
-  while (path.h < Math.PI / 2 - 0.01) step(path, Math.min(0.4, Math.PI / 2 - path.h));
-  path.h = Math.PI / 2;
+  const count = randIntIn(PENDULUM_COUNT);
+  let side = path.z > 0 ? -1 : 1;
+  for (let k = 0; k < count; k++) {
+    buildSwing(side);
+    side = -side;
+  }
+}
+
+// 振り子 1 つ。列を side の向き（±z）へ曲げ、止め役のドミノを同じ向きへ倒す（玉の揺れる向きの横へ逃げる）。
+// 放たれた玉は +x へ揺れ、次の列の最初のドミノを倒す
+function buildSwing(side) {
+  for (let i = 0; i < PENDULUM_ROW; i++) step(path, 0);
+  const target = side * Math.PI / 2;
+  while (Math.abs(target - path.h) > 0.01) step(path, clamp(target - path.h, -0.4, 0.4));
+  path.h = target;
   for (let i = 0; i < 3; i++) step(path, 0);
   const holder = step(path, 0);
   const zG = holder.z;
@@ -1155,8 +1181,9 @@ function updatePendulum(p) {
 // スラローム: 山道の九十九折りのように、列が帯を横切っては U ターンを繰り返す。U ターンの中心にコーンを立てる。
 // コーンは帯の左右に交互に並び、進む向きには一定の間隔になる
 const coneMaterials = { body: shadedMaterial({ color: CONE_COLOR }), band: shadedMaterial({ color: CONE_BAND }) };
-const coneGeometry = new THREE.ConeGeometry(CONE_RADIUS, CONE_HEIGHT, 16);
-const coneBandGeometry = new THREE.CylinderGeometry(CONE_RADIUS * 0.5, CONE_RADIUS * 0.68, CONE_HEIGHT * 0.18, 16);
+const coneGeometry = new THREE.CylinderGeometry(CONE_TOP, CONE_RADIUS, CONE_HEIGHT, 16);
+const coneBandRadius = (u) => lerp(CONE_RADIUS, CONE_TOP, u) * 1.04;   // 高さの割合 u でのコーンの面より少し外
+const coneBandGeometries = CONE_BANDS.map(([u0, u1]) => new THREE.CylinderGeometry(coneBandRadius(u1), coneBandRadius(u0), (u1 - u0) * CONE_HEIGHT, 16));
 const coneBaseGeometry = new THREE.BoxGeometry(CONE_RADIUS * 2.4, 0.1, CONE_RADIUS * 2.4);
 
 function addCone(x, z) {
@@ -1165,9 +1192,12 @@ function addCone(x, z) {
   base.position.y = 0.05;
   const cone = new THREE.Mesh(coneGeometry, coneMaterials.body);
   cone.position.y = 0.1 + CONE_HEIGHT / 2;
-  const band = new THREE.Mesh(coneBandGeometry, coneMaterials.band);
-  band.position.y = 0.1 + CONE_HEIGHT * 0.45;
-  group.add(base, cone, band);
+  group.add(base, cone);
+  CONE_BANDS.forEach(([u0, u1], i) => {
+    const band = new THREE.Mesh(coneBandGeometries[i], coneMaterials.band);
+    band.position.y = 0.1 + CONE_HEIGHT * (u0 + u1) / 2;
+    group.add(band);
+  });
   for (const o of group.children) o.castShadow = o.receiveShadow = true;
   group.position.set(x, 0, z);
   scene.add(group);
