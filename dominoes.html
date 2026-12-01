@@ -248,10 +248,10 @@ const SHADE_QUANTIZE = /* glsl */`
   #include <opaque_fragment>
 `;
 
-// 窓の光の当たり具合（0..1）。床の上の位置で決め、ふちは WINDOW_SOFT の幅で薄れる。桟の影は 0
+// 窓の光の当たり具合（0..1）。床の模様の座標 p（線の単位）で決め、ふちは WINDOW_SOFT の幅で薄れる。桟の影は 0
 const WINDOW_DECL = /* glsl */`
-  float windowLight(vec2 floorPos) {
-    vec2 p = floorPos / ${LINE_UNIT.toFixed(9)} + 0.125;
+  vec2 floorPattern(vec2 floorPos) { return floorPos / ${LINE_UNIT.toFixed(9)} + 0.125; }
+  float windowLight(vec2 p) {
     vec2 period = vec2(${glsl(WINDOW_PERIOD[0])}, ${glsl(WINDOW_PERIOD[1])});
     vec2 size = vec2(${glsl(WINDOW_SIZE[0])}, ${glsl(WINDOW_SIZE[1])});
     vec2 u = mod(vec2(p.x + ${glsl(WINDOW_SKEW)} * p.y, p.y) + 0.5 * period, period) - 0.5 * period;
@@ -281,8 +281,10 @@ const FLOOR_FRAG = /* glsl */`
   ${SHADE_DECL}
   {
     // 模様は線の単位で測る。ドットの中心は線の単位の 1/4 の格子に並ぶので、境目を 1/8 ずらしてドットの中心から離す
-    // （境目がドットの中心に重なると、計算の誤差で線に入るかどうかが毎コマ入れ替わってちらつく）
-    vec2 p = vFloorPos / ${LINE_UNIT.toFixed(9)} + 0.125;
+    // （境目がドットの中心に重なると、計算の誤差で線に入るかどうかが毎コマ入れ替わってちらつく）。
+    // 円や窓の光のふちのように境目が格子にそろわない模様のため、座標はその格子にきっちり丸めてから使う。
+    // 丸めないと、座標が大きいときの誤差で、境目やしきい値すれすれのドットが毎コマ入れ替わる
+    vec2 p = (floor(floorPattern(vFloorPos) * 4.0) + 0.5) / 4.0;
     float bw = ${glsl(BOARD_WIDTH)};
     float row = floor(p.y / bw);
     float off = floor(hash1(row) * ${glsl(BOARD_LENGTH)});
@@ -301,7 +303,7 @@ const FLOOR_FRAG = /* glsl */`
     col = mix(col, ${vec3(COURT_WHITE)}, curve * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
     diffuseColor.rgb = col;
     // 窓の光。ふちは網点で薄れさせる（網点の模様は、画面の位置にカメラの丸めた位置を足して決める）
-    extraLight = ${glsl(WINDOW_LIGHT)} * step(bayer4(gl_FragCoord.xy + uDotOffset), windowLight(vFloorPos));
+    extraLight = ${glsl(WINDOW_LIGHT)} * step(bayer4(gl_FragCoord.xy + uDotOffset), windowLight(p));
   }
 `;
 
@@ -321,7 +323,7 @@ const DOMINO_FRAG = /* glsl */`
   #include <color_fragment>
   diffuseColor.rgb = mix(diffuseColor.rgb, vBack, vIsBack);
   ${SHADE_DECL}
-  extraLight = ${glsl(WINDOW_LIGHT)} * step(0.05, vFacing) * step(0.5, windowLight(vWorld.xz - uSunDir.xz / uSunDir.y * vWorld.y));
+  extraLight = ${glsl(WINDOW_LIGHT)} * step(0.05, vFacing) * step(0.5, windowLight(floorPattern(vWorld.xz - uSunDir.xz / uSunDir.y * vWorld.y)));
 `;
 
 // 最後の処理: 低い解像度の絵を整数倍に拡大し、奥行きの差の大きい所に輪郭線を引く
