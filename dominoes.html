@@ -1,0 +1,1522 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dominoes</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: 倒れる速さ</span>
+  <span class="touch-only">上下スワイプ: 倒れる速さ</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, pick, pickOtherIndex, IS_TOUCH, setupControls, logPosition } = Common;
+const { smoothstep, lerp, degToRad } = THREE.MathUtils;
+
+// ---- 設定 ----
+// 座標: 床が y = 0。列は全体として +x の向きへ進み、z は列の帯の中の横の位置。長さの単位はドミノの高さ
+
+const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
+const MAX_FPS = 60;               // 描く回数の上限（1 秒あたり）
+
+// 画面（ドット絵）
+const SHORT_SIDE_DOTS = 180;      // 画面の短い辺のドット数の目安（倍率は整数に丸める）
+const DOMINO_DOTS = 12;           // 立ったドミノの画面での高さ（ドット）
+const SHADE_STEPS = 4;            // 明るさの段の細かさ（明るさ 1 を何段に分けるか）
+const SHADE_MIN = 0.5;            // いちばん暗い段の明るさ
+const SHADE_MAX = 1.25;           // いちばん明るい段の明るさ
+const SHADE_TINT = [0.8, 0.84, 1.0];   // 暗い段に掛ける色（影を青みに寄せる）
+const OUTLINE_DARK = 0.55;        // 輪郭線の色（手前の素材の色に掛ける）
+const OUTLINE_DEPTH = 0.3;        // 輪郭線を引く、隣の画素との奥行きの差
+
+// カメラ
+const CAM_ELEVATION = 30;         // 仰角（度）。方位 45° と合わせて、床の格子の線が 2:1 の傾きになる
+const CAM_DISTANCE = 60;
+const FOLLOW_TIME = 1.0;          // 先頭を追う遅れ（秒）
+const LEAD = 0.22;                // 先頭を画面の中心から後ろへ置く量（画面の短い辺の長さに対する割合）
+const LEAD_PORTRAIT = 0.35;       // 縦長の画面での LEAD（列は横寄りの斜めに進み、進む先に見える幅が狭いので、さらに後ろへ寄せる）
+const TURN_SECONDS = 2.2;         // 90° 回るのにかける秒数（向きを変えるとき）
+const ORBIT_SECONDS = 7;          // 半周回り込むのにかける秒数（1 周はしない）
+// 回っている間のちらつきを抑える（1 ドットの境目が毎コマ並び替わるため）
+const TURN_SEAM_FADE = 0.85;      // 床板の継ぎ目と色むらを薄める量
+const TURN_LINE_FADE = 0.6;       // コートの線を薄める量
+const TURN_BLEND_TIME = 0.3;      // 薄め始める・戻す速さ（秒）
+
+// 光
+const SUN_ELEVATION = 58;         // 窓から差す光の高さ（度）
+const SUN_AZIMUTH = 200;          // 窓から差す光の向き（度。+x から +z へ回る向き）
+const AMBIENT = 0.55;             // 影の中の明るさ
+const SUN = 0.6;                  // 光の強さ
+const SHADOW_MAP = 1024;
+
+// 床（明るさは段に丸める前の色）
+const FLOOR_SIZE = 160;           // 床の板の大きさ（カメラが回っても画面に入る範囲より広く）
+const FLOOR_STEP = 8;             // 床の板をカメラに合わせて動かす間隔
+const FLOOR_COLOR = [0.80, 0.60, 0.37];
+const SEAM_COLOR = [0.62, 0.44, 0.27];
+const COURT_WHITE = [0.95, 0.94, 0.90];
+const COURT_BLUE = [0.22, 0.46, 0.80];
+// 床の模様の長さは、線の単位（方位 45° で線がちょうど 1 ドットの太さになる幅）の整数倍で決める
+const BOARD_WIDTH = 6;            // 床板の幅（線の単位）
+const BOARD_LENGTH = 40;          // 床板の長さ（線の単位）
+const COURT_Z = 74;               // 白線の位置（列の帯の中心からの横の距離。線の単位）
+const COURT_X_PERIOD = 240;       // 色の線（列を横切る）の間隔（線の単位）
+const CENTER_CIRCLE = 36;         // 色の線と帯の中心の交わる所に描く円の半径（線の単位）
+const CENTER_DOT = 12;            // その中を塗る円の半径（線の単位）
+const ARC_RADIUS = 54;            // 白線から帯の中心の側へ張り出す弧の半径（線の単位。色の線と色の線の中ほどに描く）
+// 窓の光: 縦長の窓が並んだ形。列を横切る向きに長く伸び、桟の影で 2 × 3 枚に分かれる
+const WINDOW_PERIOD = [120, 300]; // 窓の光の並びの間隔（x, z。線の単位。x は REBASE_STEP を割り切る値にする）
+const WINDOW_SIZE = [48, 150];    // 窓の光の大きさ（x, z。線の単位）
+const WINDOW_SKEW = 0.55;         // 窓の光の傾き
+const WINDOW_BAR = 1.5;           // 桟の影の太さの半分（線の単位）
+const WINDOW_SOFT = 4;            // 窓の光のふちの、網点で薄れていく幅（線の単位）
+const WINDOW_LIGHT = 0.25;        // 窓の光で足す明るさ（1 段。ドミノは光の向きを向いた面だけ）
+
+// ドミノ
+const D_W = 0.5, D_H = 1, D_T = 0.2;   // 幅・高さ・厚み
+const SPACING = 0.6;              // 標準の間隔
+const WAVE_SPEED = 4.8;           // 倒れる波の速さ（標準の間隔のとき、強度 1。1 秒あたりの長さ）
+const MAX_DOMINOES = 6000;
+const DOMINO_COLORS = ['#d8413a', '#2f6fd0', '#f0c23a', '#3fa65a', '#f08a2e', '#8a55c9'];
+const STRIPE = [20, 40];          // 同じ色が続く枚数
+const LAST_FALL = 1.5;            // 行き止まりのドミノが伏せるまでの時間（標準の間隔で次に当たるまでの時間に対する倍率）
+
+// 道筋
+const BAND = 5;                   // 列が曲がってよい帯の幅（中心から片側）
+const STEER_MARGIN = 2;           // 帯の端のこれだけ手前から中心へ曲げ戻す（曲げ戻す間に外へ膨らむぶん。カメラは帯の中心線を追うので、列を画面から出さない）
+const GIMMICK_GAP = [20, 40];     // 仕掛けの間隔（標準の速さで波が進む秒数）
+
+// 仕掛け
+const WALL_COLUMNS = [20, 30];    // ウォールの長さ（いちばん下の段の枚数）
+const WALL_TIERS = [5, 6];        // ウォールの段の数（立てたドミノの段）
+const WALL_HALF = 3;              // ウォールの崩れた部品が散らばる幅の半分（横の列を本線から離す量に使う）
+const TOWER_COUNT = [2, 4];
+const TOWER_LAYERS = [8, 10];
+const FLOWER_RADIUS = [4.6, 5.4];
+const FLOWER_PETALS = [5, 8];
+const FLOWER_COLORS = [['#f6a6c1', '#d23f7a'], ['#ffd27a', '#e0662c'], ['#9cc8ff', '#3a5fc8'], ['#d7a6f5', '#7d3fbf']];
+const FLOWER_CORE = '#f2c230';
+const FLOWER_STEM = '#3d9a4f';
+const FLOWER_BODY = '#f3efe4';
+const LEAF_COUNT = [1, 2];        // 茎から分かれる葉の数
+const LEAF_GAP = 2.6;             // 葉が分かれる所の、茎に沿った間隔
+const LEAF_ANGLE = 0.55;          // 葉の向き（茎からの角度。ラジアン）
+const LEAF_ROWS = [1, 2, 3, 4, 5, 5, 4, 3, 2, 1];   // 葉の段ごとの枚数（1 枚ずつ増減させ、半枚ずらして並べるので 1 枚が前の 2 枚を倒す）
+const LEAF_COLOR = '#7fcf62';
+const LEAF_EDGE = '#3d9a4f';      // 葉のふち（段の両端）の色
+const STEM_LENGTH = 6.3;          // 最後の葉から花の端までの茎の長さ（葉の先が花の端より手前に収まる長さ）
+const RACE_SPACINGS = [0.45, 0.6, 0.8];
+const RACE_LENGTH = [16, 20];
+const PENDULUM_HEIGHT = 2.8;      // 振り子を吊る高さ
+const PENDULUM_LENGTH = 2.35;     // 糸の長さ（玉の中心まで）
+const PENDULUM_ANGLE = 36;        // 引き寄せた玉の角度（度）
+const PENDULUM_PERIOD = 2.4;      // 揺れの周期（秒）
+const PENDULUM_DAMP = 0.12;       // 揺れが小さくなる速さ（1 秒あたり）
+const BALL_RADIUS = 0.3;
+const SLALOM_CONES = [3, 5];      // スラロームのコーンの数
+const SLALOM_INTERVAL = 3.2;      // コーンの間隔（進む向きに測る。どのスラロームでも同じ。U ターンの半径の 2 倍）
+const SLALOM_REACH = 2.0;         // コーン（U ターンの中心）の、帯の中心からの横の距離
+const SLALOM_COLOR = '#2f6fd0';   // スラロームのドミノの色（コーンのオレンジから色相を離す）
+const CONE_HEIGHT = 2.2;
+const CONE_RADIUS = 0.6;
+const CONE_COLOR = '#f07a26';
+const CONE_BAND = '#f3efe4';      // コーンの白い帯
+const BEAM_STEPS = 7;             // 平均台の高さ（寝かせたドミノを積んだ階段の段数。1 段は寝かせたドミノの厚み）
+const BEAM_DOMINOES = [14, 20];   // 平均台の上に立てるドミノの枚数
+const BEAM_COLOR = '#7a4a2e';
+const BEAM_LEG_COLOR = '#9aa0a8';
+const STAIR_COLOR = '#e8e2d2';    // 階段にする寝かせたドミノの色
+const SPIRAL_RADIUS = 5.1;        // 渦巻きの外の半径（中心の半径との差を SPIRAL_PITCH で割ったものが巻く回数。約 3 周）
+const SPIRAL_PITCH = 1.4;         // 渦巻きの 1 周ごとに内へ寄る量（倒れる向きは渦に沿うので、ドミノの幅より広ければよい）
+const SPIRAL_INNER = 0.9;         // 渦巻きの中心の半径（ここで列が終わる）
+const MOSAIC_PITCH = 0.55;        // モザイクの列の横の間隔
+// モザイクの絵（上の行ほど列の先。'.' は地の色）
+const MOSAIC_PICTURES = [
+  ['.................',
+   '...RRRR...RRRR...',
+   '..RRRRRR.RRRRRR..',
+   '.RRWWRRRRRRRRRRR.',
+   '.RWWRRRRRRRRRRRR.',
+   '.RWRRRRRRRRRRRRR.',
+   '.RRRRRRRRRRRRRRR.',
+   '.RRRRRRRRRRRRRRR.',
+   '..RRRRRRRRRRRRR..',
+   '...RRRRRRRRRRR...',
+   '....RRRRRRRRR....',
+   '.....RRRRRRR.....',
+   '......RRRRR......',
+   '.......RRR.......',
+   '........R........'],
+  ['........Y........',
+   '.......YYY.......',
+   '.......YYY.......',
+   '......YYYYY......',
+   '......YYYYY......',
+   'YYYYYYYYYYYYYYYYY',
+   '.YYYYYYYYYYYYYYY.',
+   '..YYYYYYYYYYYYY..',
+   '...YYYYYYYYYYY...',
+   '....YYYYYYYYY....',
+   '....YYYYYYYYY....',
+   '...YYYYY.YYYYY...',
+   '...YYYY...YYYY...',
+   '..YYY.......YYY..',
+   '..YY.........YY..'],
+  ['......YYYYY......',
+   '....YYYYYYYYY....',
+   '...YYYYYYYYYYY...',
+   '..YYYYYYYYYYYYY..',
+   '.YYYYKKYYYKKYYYY.',
+   '.YYYYKKYYYKKYYYY.',
+   'YYYYYKKYYYKKYYYYY',
+   'YYYYYYYYYYYYYYYYY',
+   'YYPPYYYYYYYYYPPYY',
+   'YYKYYYYYYYYYYYKYY',
+   '.YYKYYYYYYYYYKYY.',
+   '.YYYKKKKKKKKKYYY.',
+   '..YYYYYYYYYYYYY..',
+   '...YYYYYYYYYYY...',
+   '.....YYYYYYY.....'],
+];
+const MOSAIC_COLORS = { R: '#d8413a', W: '#fff4ec', Y: '#f2c230', K: '#4a3426', P: '#f08a9a' };
+const MOSAIC_GROUND = '#9cc8ff';  // モザイクの地の色（倒れると上を向く面）
+const GROW_COUNT = 10;            // 大きくなるドミノの枚数
+const GROW_MAX = 7.5;             // いちばん大きなドミノの大きさ（普通のドミノに対する倍率）
+const GROW_RATIO = GROW_MAX ** (1 / GROW_COUNT);   // 1 枚ごとの大きさの倍率
+const GROW_SLOW = 0.4;            // 大きいドミノほどゆっくり倒す強さ（倒れる時間に、大きさの倍率の GROW_SLOW 乗を掛ける。間隔が広いぶんの遅さに上乗せする）
+// 横の列の仕掛け（ウォール・花・モザイク・大きくなるドミノ・渦巻き）: 本線から分かれた列が、帯の外の横の列で仕掛けを通る
+const SIDE_CALM = 1.5;            // 本線が横の列の仕掛けの脇を通る間、ゆるく揺れてよい幅（帯の中心から片側）
+const SIDE_GAP = 5;               // 横の列の仕掛けの、帯の中心に近い側の端（帯の中心からの横の距離）
+const SIDE_HOLD = 1.5;            // 仕掛けが終わってから、カメラが本線へ戻り始めるまで（波の時計の秒）
+const SIDE_RETURN = 2.5;          // カメラが本線の先頭へ戻るのにかける時間（波の時計の秒）
+const WEAVE_RADIUS = 1.2;         // 横の列の仕掛けの間に本線が九十九折りにするときの、U ターンの半径
+const WEAVE_FAR = 5.5;            // そのときの本線の、仕掛けから遠い側の端（帯の中心からの横の距離。近い側の端は SIDE_CALM）
+const GRAVITY = 18;               // 崩れる部品の落ち方（加速度）
+
+// 強度（倒れる波の速さの倍率）
+const MIN_SPEED = 0.5, MAX_SPEED = 2, SPEED_STEP = 2 ** (1 / 3);
+
+const REBASE_X = 1200;            // 先頭がここまで進んだら、座標を原点の近くへ戻す（GPU の float の精度のため）
+const REBASE_STEP = 240 * 49;     // 戻す量（線の単位。床の模様の x の周期の倍数で、ドットの格子の周期の倍数にもなる）
+
+// ---- ユーティリティ ----
+const DOT = D_H * Math.cos(degToRad(CAM_ELEVATION)) / DOMINO_DOTS;   // 1 ドットの、画面の縦横の方向での長さ
+const LINE_UNIT = DOT * Math.SQRT2;   // 床の格子の線を、方位 45° でちょうど 1 ドットの太さにする幅
+const UP = new THREE.Vector3(0, 1, 0);
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const yawOf = (h) => Math.PI / 2 - h;   // 進む向き h（+x から +z へ）のドミノの向き（+z を前にした形を y 軸で回す角度）
+const waveSpeed = (s) => WAVE_SPEED * Math.sqrt(s / SPACING);   // 間隔 s の列を波が進む速さ
+const contactTime = (s) => s / waveSpeed(s);
+const STD_CONTACT = contactTime(SPACING);
+const slowOf = (sc) => sc ** GROW_SLOW;   // 大きさ sc のドミノが倒れる時間の倍率（普通の大きさでは 1）
+const fallTime = (d) => contactTime(d.s) * slowOf(d.sc);   // ドミノ d が倒れ始めてから次に当たるまでの時間
+const lastFallTime = (sc) => STD_CONTACT * LAST_FALL * Math.sqrt(sc) * slowOf(sc);   // 行き止まりのドミノが伏せるまでの時間（大きいほどゆっくり）
+const glsl = (v) => v.toFixed(5);
+const vec3 = (c) => `vec3(${c.map(glsl).join(',')})`;
+const color = (hex) => new THREE.Color(hex);
+const smoother = (u) => u * u * u * (u * (u * 6 - 15) + 10);
+
+// ---- シェーダー ----
+// どの素材も MeshLambertMaterial に手を加え、光の当たり方を段に丸める。段は素材の色に明るさを掛けたもの
+const SHADE_DECL = /* glsl */`
+  float extraLight = 0.0;
+`;
+const SHADE_QUANTIZE = /* glsl */`
+  {
+    const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+    float r = dot(outgoingLight, LUMA) / max(dot(diffuseColor.rgb, LUMA), 1e-4) + extraLight;
+    float q = clamp(floor(r * ${glsl(SHADE_STEPS)} + 0.5) / ${glsl(SHADE_STEPS)}, ${glsl(SHADE_MIN)}, ${glsl(SHADE_MAX)});
+    outgoingLight = diffuseColor.rgb * q * mix(${vec3(SHADE_TINT)}, vec3(1.0), smoothstep(${glsl(SHADE_MIN)}, 1.0, q));
+  }
+  #include <opaque_fragment>
+`;
+
+// 窓の光の当たり具合（0..1）。床の上の位置で決め、ふちは WINDOW_SOFT の幅で薄れる。桟の影は 0
+const WINDOW_DECL = /* glsl */`
+  float windowLight(vec2 floorPos) {
+    vec2 p = floorPos / ${LINE_UNIT.toFixed(9)} + 0.125;
+    vec2 period = vec2(${glsl(WINDOW_PERIOD[0])}, ${glsl(WINDOW_PERIOD[1])});
+    vec2 size = vec2(${glsl(WINDOW_SIZE[0])}, ${glsl(WINDOW_SIZE[1])});
+    vec2 u = mod(vec2(p.x + ${glsl(WINDOW_SKEW)} * p.y, p.y) + 0.5 * period, period) - 0.5 * period;
+    vec2 d = abs(u) - 0.5 * size;
+    float bar = max(step(abs(u.x), ${glsl(WINDOW_BAR)}), step(abs(abs(u.y) - size.y / 6.0), ${glsl(WINDOW_BAR)}));
+    return (1.0 - smoothstep(-${glsl(WINDOW_SOFT)}, 0.0, max(d.x, d.y))) * (1.0 - bar);
+  }
+`;
+
+// 床: 板張りとコートの線、窓の光（ふちは網点）
+const FLOOR_VERT_DECL = 'varying vec2 vFloorPos;\n';
+const FLOOR_VERT = '#include <project_vertex>\n  vFloorPos = (modelMatrix * vec4(transformed, 1.0)).xz;\n';
+const FLOOR_FRAG_DECL = /* glsl */`
+  varying vec2 vFloorPos;
+  uniform vec2 uDotOffset;
+  uniform float uLineFade;   // カメラが回っている間に床の線を薄める度合い（0..1）
+  float hash1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+  ${WINDOW_DECL}
+  float bayer4(vec2 p) {
+    const float B[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+    ivec2 i = ivec2(mod(floor(p), 4.0));
+    return (B[i.x + i.y * 4] + 0.5) / 16.0;
+  }
+`;
+const FLOOR_FRAG = /* glsl */`
+  #include <color_fragment>
+  ${SHADE_DECL}
+  {
+    // 模様は線の単位で測る。ドットの中心は線の単位の 1/4 の格子に並ぶので、境目を 1/8 ずらしてドットの中心から離す
+    // （境目がドットの中心に重なると、計算の誤差で線に入るかどうかが毎コマ入れ替わってちらつく）
+    vec2 p = vFloorPos / ${LINE_UNIT.toFixed(9)} + 0.125;
+    float bw = ${glsl(BOARD_WIDTH)};
+    float row = floor(p.y / bw);
+    float off = floor(hash1(row) * ${glsl(BOARD_LENGTH)});
+    float seam = max(step(mod(p.y, bw), 1.0), step(mod(p.x + off, ${glsl(BOARD_LENGTH)}), 1.0));
+    vec3 col = ${vec3(FLOOR_COLOR)} * (0.95 + 0.1 * (1.0 - uLineFade) * hash1(row * 7.13 + floor((p.x + off) / ${glsl(BOARD_LENGTH)})));
+    col = mix(col, ${vec3(SEAM_COLOR)}, seam * (1.0 - ${glsl(TURN_SEAM_FADE)} * uLineFade));
+    col = mix(col, ${vec3(COURT_WHITE)}, step(abs(abs(p.y) - ${glsl(COURT_Z)}), 1.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    col = mix(col, ${vec3(COURT_BLUE)}, step(mod(p.x, ${glsl(COURT_X_PERIOD)}), 2.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    // 色の線と帯の中心の交わる所の円（中を塗る）と、白線から張り出す弧
+    float cx = mod(p.x - 1.0 + ${glsl(COURT_X_PERIOD / 2)}, ${glsl(COURT_X_PERIOD)}) - ${glsl(COURT_X_PERIOD / 2)};
+    float rc = length(vec2(cx, p.y));
+    float ax = mod(p.x, ${glsl(COURT_X_PERIOD)}) - ${glsl(COURT_X_PERIOD / 2)};
+    float ra = length(vec2(ax, ${glsl(COURT_Z)} - abs(p.y)));
+    float curve = max(step(abs(rc - ${glsl(CENTER_CIRCLE)}), 1.0), step(abs(ra - ${glsl(ARC_RADIUS)}), 1.0) * step(abs(p.y), ${glsl(COURT_Z)}));
+    col = mix(col, ${vec3(COURT_BLUE)}, step(rc, ${glsl(CENTER_DOT)}));
+    col = mix(col, ${vec3(COURT_WHITE)}, curve * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    diffuseColor.rgb = col;
+    // 窓の光。ふちは網点で薄れさせる（網点の模様は、画面の位置にカメラの丸めた位置を足して決める）
+    extraLight = ${glsl(WINDOW_LIGHT)} * step(bayer4(gl_FragCoord.xy + uDotOffset), windowLight(vFloorPos));
+  }
+`;
+
+// ドミノ: 倒れると上を向く面（後ろの面）だけ別の色にできる。
+// 窓の光は、光の向きを向いた面に、光の筋に沿って床へ下ろした位置の当たり具合で足す（ドミノには網点を使わない）
+const DOMINO_VERT_DECL = 'attribute vec3 aBack;\nattribute float aIsBack;\nvarying vec3 vBack;\nvarying float vIsBack;\nvarying vec3 vWorld;\nvarying float vFacing;\n';
+const DOMINO_VERT = /* glsl */`
+  #include <project_vertex>
+  vBack = aBack;
+  vIsBack = aIsBack;
+  mat4 instWorld = modelMatrix * instanceMatrix;
+  vWorld = (instWorld * vec4(transformed, 1.0)).xyz;
+  vFacing = dot(normalize(mat3(instWorld) * objectNormal), uSunDir);
+`;
+const DOMINO_FRAG_DECL = `varying vec3 vBack;\nvarying float vIsBack;\nvarying vec3 vWorld;\nvarying float vFacing;\nuniform vec3 uSunDir;\n${WINDOW_DECL}`;
+const DOMINO_FRAG = /* glsl */`
+  #include <color_fragment>
+  diffuseColor.rgb = mix(diffuseColor.rgb, vBack, vIsBack);
+  ${SHADE_DECL}
+  extraLight = ${glsl(WINDOW_LIGHT)} * step(0.05, vFacing) * step(0.5, windowLight(vWorld.xz - uSunDir.xz / uSunDir.y * vWorld.y));
+`;
+
+// 最後の処理: 低い解像度の絵を整数倍に拡大し、奥行きの差の大きい所に輪郭線を引く
+const POST_VERT = /* glsl */`
+  void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+const POST_FRAG = /* glsl */`
+  uniform sampler2D tColor;
+  uniform sampler2D tDepth;
+  uniform vec2 uScreen;     // 画面の大きさ（画素）
+  uniform float uScale;     // 1 ドットの画素数
+  uniform vec2 uTarget;     // 描画先の大きさ（ドット）
+  uniform vec2 uFrac;       // カメラを丸めた端数（ドット）
+  uniform float uDepthRange;   // 奥行きの値（0..1）を長さに直す倍率
+  float depthAt(ivec2 p) { return texelFetch(tDepth, p, 0).r * uDepthRange; }
+  void main() {
+    vec2 dp = (gl_FragCoord.xy - 0.5 * uScreen) / uScale + 0.5 * uTarget + uFrac;
+    ivec2 ip = ivec2(floor(dp));
+    vec3 c = texelFetch(tColor, ip, 0).rgb;
+    float d = depthAt(ip);
+    float far = max(max(depthAt(ip + ivec2(1, 0)), depthAt(ip - ivec2(1, 0))),
+                    max(depthAt(ip + ivec2(0, 1)), depthAt(ip - ivec2(0, 1))));
+    if (far - d > ${glsl(OUTLINE_DEPTH)}) c *= ${glsl(OUTLINE_DARK)};
+    gl_FragColor = vec4(c, 1.0);
+  }
+`;
+
+// ---- three.js 初期化 ----
+// 色は書いた値をそのまま画面に出す（ドット絵の色を変換で崩さない）
+THREE.ColorManagement.enabled = false;
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;   // 影のふちをぼかさない
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(...FLOOR_COLOR);
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, CAM_DISTANCE * 2 + 40);
+
+// 光の強さは π 倍で渡す（three.js の Lambert は光を π で割る）
+scene.add(new THREE.AmbientLight(0xffffff, AMBIENT * Math.PI));
+const sun = new THREE.DirectionalLight(0xffffff, SUN * Math.PI);
+const SUN_DIR = new THREE.Vector3(
+  Math.cos(degToRad(SUN_ELEVATION)) * Math.cos(degToRad(SUN_AZIMUTH)),
+  Math.sin(degToRad(SUN_ELEVATION)),
+  Math.cos(degToRad(SUN_ELEVATION)) * Math.sin(degToRad(SUN_AZIMUTH)));
+sun.castShadow = true;
+sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+
+// 描画先（低い解像度）と最後の処理
+let target = null;
+let dotScale = 1;           // 1 ドットの画素数
+let viewW = 1, viewH = 1;   // 描画先に写る幅・高さ（世界の長さ）
+let visibleRadius = 10;     // カメラが回っても画面に入りうる、床の上の範囲（カメラの中心から）
+const postMaterial = new THREE.ShaderMaterial({
+  vertexShader: POST_VERT,
+  fragmentShader: POST_FRAG,
+  depthTest: false,
+  depthWrite: false,
+  uniforms: {
+    tColor: { value: null },
+    tDepth: { value: null },
+    uScreen: { value: new THREE.Vector2() },
+    uScale: { value: 1 },
+    uTarget: { value: new THREE.Vector2() },
+    uFrac: { value: new THREE.Vector2() },
+    uDepthRange: { value: camera.far - camera.near },
+  },
+});
+const postScene = new THREE.Scene();
+const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMaterial);
+postQuad.frustumCulled = false;
+postScene.add(postQuad);
+const postCamera = new THREE.Camera();
+
+function updateTargetSize() {
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  dotScale = Math.max(1, Math.round(Math.min(size.x, size.y) / SHORT_SIDE_DOTS));
+  // カメラの端数で画面をずらすぶん、縦横 1 ドットずつ大きく描く
+  const w = Math.ceil(size.x / dotScale) + 2, h = Math.ceil(size.y / dotScale) + 2;
+  target?.dispose();
+  target = new THREE.WebGLRenderTarget(w, h, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    depthTexture: new THREE.DepthTexture(w, h),
+  });
+  const u = postMaterial.uniforms;
+  u.uScreen.value.copy(size);
+  u.tColor.value = target.texture;
+  u.tDepth.value = target.depthTexture;
+  u.uScale.value = dotScale;
+  u.uTarget.value.set(w, h);
+  viewW = w * DOT;
+  viewH = h * DOT;
+  camera.left = -viewW / 2; camera.right = viewW / 2;
+  camera.top = viewH / 2; camera.bottom = -viewH / 2;
+  camera.updateProjectionMatrix();
+  // 床は斜めに見下ろすので、画面の縦の方向には 1 / sin(仰角) 倍に伸びて写る
+  visibleRadius = 0.5 * Math.hypot(viewW, viewH / Math.sin(degToRad(CAM_ELEVATION))) + 2;
+  const r = visibleRadius + 2;
+  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 80 });
+  sun.shadow.camera.updateProjectionMatrix();
+}
+
+// 光の当たり方を段に丸める素材
+const dotOffset = { value: new THREE.Vector2() };
+const lineFade = { value: 0 };
+function shadedMaterial(params, patch) {
+  const m = new THREE.MeshLambertMaterial(params);
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uDotOffset = dotOffset;
+    sh.uniforms.uLineFade = lineFade;
+    if (patch) patch(sh);
+    else sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + SHADE_DECL);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', SHADE_QUANTIZE);
+  };
+  // three.js は onBeforeCompile の文字列でプログラムを使い回す。手の加え方ごとに分けないと、ほかの素材が床のシェーダーで描かれる
+  const key = patch ? patch.toString() : 'plain';
+  m.customProgramCacheKey = () => key;
+  return m;
+}
+
+// ---- 状態 ----
+let speed = 1;            // 強度（倒れる波の速さの倍率）
+let simTime = 0;          // 波の時計（秒。強度の倍率で進む）
+let realTime = 0;         // 実際の経過時間（秒。カメラの回転に使う）
+let lastGimmick = -1;     // 前に通った仕掛けの番号
+const live = [];          // 置いてあるドミノと崩れる部品
+const mainChain = [];     // カメラが追う点（{ t: 波が来る時刻, x, z }）。時刻の順
+const camEvents = [];     // カメラを回すきっかけ（{ t, kind: 'turn' | 'orbit' }）。時刻の順
+const pendulums = [];
+const props = [];         // 床に置く物（スラロームのコーン・平均台。{ group, x }）
+let path = null;          // 本線の道筋を作り足す先（{ x, z, h, last, nextGimmickX, nextTurnX, camHold, sideX, colorIndex, colorLeft }。スラロームの間は color も）
+
+// ---- 床 ----
+// 床は細かく分けた板にし、決まった間隔でだけ動かす。大きな三角形のままカメラに合わせて毎コマ動かすと、
+// 影の位置を補間する誤差が毎コマ変わり、GPU によってはドミノの影が出たり消えたりする
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR_SIZE, FLOOR_SIZE, FLOOR_SIZE / 2, FLOOR_SIZE / 2), shadedMaterial({ color: 0xffffff }, (sh) => {
+  sh.vertexShader = FLOOR_VERT_DECL + sh.vertexShader.replace('#include <project_vertex>', FLOOR_VERT);
+  sh.fragmentShader = FLOOR_FRAG_DECL + sh.fragmentShader.replace('#include <color_fragment>', FLOOR_FRAG);
+}));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// ---- ドミノ ----
+const dominoGeometry = new THREE.BoxGeometry(D_W, D_H, D_T);
+{
+  // BoxGeometry の面は +x, -x, +y, -y, +z, -z の順に 4 頂点ずつ。-z（後ろ）の面と +y（頭）の面に印を付ける
+  // （頭の面も塗らないと、もたれて止まったドミノの間に地の色が縞になって見え、倒れて現れる絵が読みにくい）
+  const isBack = new Float32Array(24);
+  isBack.fill(1, 8, 12);
+  isBack.fill(1, 20, 24);
+  dominoGeometry.setAttribute('aIsBack', new THREE.BufferAttribute(isBack, 1));
+}
+const backAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DOMINOES * 3), 3);
+dominoGeometry.setAttribute('aBack', backAttr);
+const dominoMesh = new THREE.InstancedMesh(dominoGeometry, shadedMaterial({ color: 0xffffff }, (sh) => {
+  sh.uniforms.uSunDir = { value: SUN_DIR };
+  sh.vertexShader = DOMINO_VERT_DECL + 'uniform vec3 uSunDir;\n' + sh.vertexShader.replace('#include <project_vertex>', DOMINO_VERT);
+  sh.fragmentShader = DOMINO_FRAG_DECL + sh.fragmentShader.replace('#include <color_fragment>', DOMINO_FRAG);
+}), MAX_DOMINOES);
+dominoMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+dominoMesh.castShadow = dominoMesh.receiveShadow = true;
+dominoMesh.frustumCulled = false;
+dominoMesh.setColorAt(0, new THREE.Color());
+scene.add(dominoMesh);
+const freeSlots = [];
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+
+const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion();
+const _one = new THREE.Vector3(1, 1, 1), _v = new THREE.Vector3(), _scale = new THREE.Vector3();
+
+function allocSlot(body, back) {
+  const i = freeSlots.pop();
+  if (i === undefined) return -1;
+  dominoMesh.setColorAt(i, body);
+  backAttr.setXYZ(i, back.r, back.g, back.b);
+  return i;
+}
+
+function resetDominoes() {
+  freeSlots.length = 0;
+  for (let i = MAX_DOMINOES - 1; i >= 0; i--) {
+    freeSlots.push(i);
+    dominoMesh.setMatrixAt(i, ZERO_MATRIX);
+  }
+  live.length = 0;
+}
+
+// 立ったドミノ。(x, z) は足もとの中心。h は倒れる向き。倒れ方は s（次のドミノまでの間隔）で決まり、次が無ければ伏せる
+// sc は大きさの倍率（大きくなるドミノで使う）
+function addDomino(x, z, h, body, back = body, sc = 1) {
+  const d = {
+    kind: 'domino', slot: allocSlot(body, back), x, y: 0, z, h, yaw: yawOf(h), sc,
+    hit: Infinity, s: SPACING, nextSc: 1, last: true, done: false,
+  };
+  live.push(d);
+  writeRecord(d);
+  return d;
+}
+
+// prev が倒れて d に当たるようにつなぐ。最初につないだものとの間隔で prev の倒れ方が決まる
+function link(prev, d) {
+  if (prev.last) {
+    prev.last = false;
+    prev.s = Math.hypot(d.x - prev.x, d.z - prev.z);
+    prev.nextSc = d.sc;
+  }
+  d.hit = prev.hit + fallTime(prev);
+}
+
+// d を、標準の間隔の次のドミノにもたれて止まるようにする（次を link でつながず、当たる時刻を段や輪ごとに決める面や扇で使う）
+const leanNext = (d) => { d.last = false; d.s = SPACING; };
+
+// 次のドミノに当たる角度
+const hitAngle = (d) => Math.asin(clamp((d.s - D_T * (d.sc + d.nextSc) / 2) / (D_H * d.sc), 0, 1));
+
+// 倒れていく角度（当たってからの時間 tau）。最後の 1 枚は床に伏せ、ほかは次のドミノにもたれて止まる。
+// 次のドミノを押すもの（pushes）は、次のドミノに重ならないよう pushingAngle で求める
+function fallAngle(d, tau) {
+  if (d.pushes) return pushingAngle(d, tau);
+  if (d.last) {
+    const tf = lastFallTime(d.sc);
+    if (tau < tf) return (Math.PI / 2) * (tau / tf) ** 2;
+    d.done = true;
+    return Math.PI / 2;
+  }
+  const tc = fallTime(d);
+  const thetaC = hitAngle(d);
+  const thetaR = Math.acos(clamp(D_T * d.sc / d.s, 0, 1));    // 次のドミノにもたれて止まる角度
+  if (tau < tc) return thetaC * (tau / tc) ** 2;
+  const u = Math.min((tau - tc) / (2.5 * tc), 1);
+  if (u >= 1) d.done = true;
+  return thetaC + (thetaR - thetaC) * (1 - (1 - u) ** 2);
+}
+
+// 次のドミノを押して倒すドミノの角度（大きくなるドミノで使う）。当たるまでは普通に倒れ、当たったあとは、
+// 次のドミノのそのときの角度に対して、重ならない角度で止める。次のドミノが大きいほどゆっくり倒れ始めるので、
+// 押す側も当たったところで傾く速さが落ち、次のドミノに食い込まない
+function pushingAngle(d, tau) {
+  const tc = fallTime(d);
+  const free = Math.min(hitAngle(d) * (tau / tc) ** 2, Math.PI / 2);   // 押すものが無いときの角度（だんだん速く倒れる）
+  if (tau <= tc) return free;
+  const b = d.pushes;
+  const tauB = d.hit + tau - b.hit;   // 次のドミノが当たってからの時間
+  const limit = contactLimit(d, b, tauB > 0 ? fallAngle(b, tauB) : 0);
+  if (b.done && free >= limit) d.done = true;
+  return Math.min(free, limit);
+}
+
+// ドミノ a が、角度 thetaB まで倒れたドミノ b に重ならない、いちばん大きな角度。
+// 列は +x を向いているので、進む向き（x）と高さ（y）の面で考える。どちらも前の下の辺を軸に倒れる。
+// a の前の面（軸から頭の前の角まで）と b の背の面（下の辺から上の辺まで）が交わらないようにする。当たり方は 2 通りある:
+// a の頭の角が b の背の面に当たる（倒れ始め）、b の背の面の端の辺が a の前の面に当たる（b が大きく倒れたあと。a は辺にもたれて少し浮く）
+function contactLimit(a, b, thetaB) {
+  const ha = D_H * a.sc, hb = D_H * b.sc, ta = D_T * a.sc, tb = D_T * b.sc;
+  const pa = a.x + ta / 2, pb = b.x + tb / 2;   // 倒れる軸の x
+  const cb = Math.cos(thetaB), sb = Math.sin(thetaB);
+  const qx = pb - tb * cb, qy = tb * sb;        // b の背の面の下の辺
+  const ex = qx + hb * sb, ey = qy + hb * cb;   // b の背の面の上の辺
+  const clear = (theta) => {
+    const s = Math.sin(theta), c = Math.cos(theta);
+    // a の頭の角が b の背の面の範囲にあれば、背の面より手前（外向き (−cos, sin) の側）にあること
+    const cx = pa + ha * s, cy = ha * c;
+    const along = (cx - qx) * sb + (cy - qy) * cb;
+    if (along >= 0 && along <= hb && (cx - qx) * -cb + (cy - qy) * sb < 0) return false;
+    // b の背の面の端の辺が a の前の面の範囲にあれば、前の面より前（(cos, −sin) の側）にあること
+    for (const [x, y] of [[qx, qy], [ex, ey]]) {
+      const t = (x - pa) * s + y * c;
+      if (t >= 0 && t <= ha && (x - pa) * c - y * s < 0) return false;
+    }
+    return true;
+  };
+  if (clear(Math.PI / 2)) return Math.PI / 2;
+  let lo = 0, hi = Math.PI / 2;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    if (clear(mid)) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
+// 崩れる部品（ウォールの上の段・タワー）。(p0, q0) から、tilt があれば根元を軸に傾き、t1 から (p1, q1) へ落ちる
+function addPiece(p0, q0, p1, q1, t1, dur, body, tilt = null) {
+  const d = { kind: 'piece', slot: allocSlot(body, body), x: p0.x, p0, q0, p1, q1, t1, dur, tilt, done: false };
+  if (tilt) {
+    d.ps = new THREE.Vector3(); d.qs = new THREE.Quaternion();
+    tiltPose(d, tilt.a1, d.ps, d.qs);
+  } else {
+    d.ps = p0; d.qs = q0;
+  }
+  live.push(d);
+  writeRecord(d);
+  return d;
+}
+
+function tiltPose(d, angle, outP, outQ) {
+  const t = d.tilt;
+  _qa.setFromAxisAngle(t.axis, angle);
+  outP.copy(d.p0).sub(t.pivot).applyQuaternion(_qa).add(t.pivot);
+  outQ.copy(_qa).multiply(d.q0);
+}
+
+function writeRecord(d) {
+  if (d.slot < 0) return;
+  if (d.kind === 'domino') {
+    const tau = simTime - d.hit;
+    const theta = tau > 0 ? fallAngle(d, tau) : 0;
+    // 前の下の辺を軸に倒す。箱の中心は軸から (0, D_H / 2, -D_T / 2) の所
+    const sy = Math.sin(d.yaw), cy = Math.cos(d.yaw), st = Math.sin(theta), ct = Math.cos(theta);
+    const H = D_H * d.sc, T = D_T * d.sc;
+    const ly = H / 2 * ct + T / 2 * st, lz = H / 2 * st - T / 2 * ct;
+    _p.set(d.x + sy * (T / 2 + lz), d.y + ly, d.z + cy * (T / 2 + lz));
+    _qa.setFromAxisAngle(UP, d.yaw);
+    _qb.setFromAxisAngle(AXIS_X, theta);
+    _q.multiplyQuaternions(_qa, _qb);
+    _m.compose(_p, _q, _scale.setScalar(d.sc));
+    dominoMesh.setMatrixAt(d.slot, _m);
+    return;
+  } else if (simTime < d.t1) {
+    if (d.tilt && simTime > d.tilt.t0) {
+      const u = Math.min((simTime - d.tilt.t0) / (d.t1 - d.tilt.t0), 1);
+      tiltPose(d, d.tilt.a1 * u * u, _p, _q);
+    } else {
+      _p.copy(d.p0); _q.copy(d.q0);
+    }
+  } else {
+    // 重力で落ちるように、高さは時間の 2 乗で変え、水平には一定の速さで動かす
+    const u = Math.min((simTime - d.t1) / d.dur, 1);
+    if (u >= 1) d.done = true;
+    _p.set(lerp(d.ps.x, d.p1.x, u), lerp(d.ps.y, d.p1.y, u * u), lerp(d.ps.z, d.p1.z, u));
+    _q.slerpQuaternions(d.qs, d.q1, u);
+  }
+  _m.compose(_p, _q, _one);
+  dominoMesh.setMatrixAt(d.slot, _m);
+}
+
+// 動いているものだけ書き直す
+function updateDominoes() {
+  for (const d of live) {
+    if (d.done) continue;
+    const start = d.kind === 'domino' ? d.hit : (d.tilt ? d.tilt.t0 : d.t1);
+    if (simTime < start) continue;
+    writeRecord(d);
+  }
+  dominoMesh.instanceMatrix.needsUpdate = true;
+}
+
+// 画面に入りうる範囲より後ろへ出たものを消す
+function removeBehind(limitX) {
+  let n = 0;
+  for (const d of live) {
+    if (d.x < limitX) {
+      if (d.slot >= 0) { dominoMesh.setMatrixAt(d.slot, ZERO_MATRIX); freeSlots.push(d.slot); }
+    } else {
+      live[n++] = d;
+    }
+  }
+  live.length = n;
+  while (mainChain.length > 2 && mainChain[1].t < simTime - 5) mainChain.shift();
+}
+
+// ---- 道筋 ----
+// cur（{ x, z, h, last, color }）の向きを dh だけ変えて、間隔 s で 1 枚進める。color が無ければ縞の色にする。main ならカメラが追う点も足す
+function step(cur, dh = 0, s = SPACING, main = cur === path) {
+  cur.h += dh;
+  const x = cur.x + s * Math.cos(cur.h), z = cur.z + s * Math.sin(cur.h);
+  const d = addDomino(x, z, cur.h, cur.color ?? stripeColor());
+  if (cur.last) link(cur.last, d);
+  cur.x = x; cur.z = z; cur.last = d;
+  if (main) followPoint(cur, d);
+  return d;
+}
+
+// カメラが追う点を足す。本線の点は帯の中心線の上に置き、カメラは進む向き（x）にだけ動く（列の左右の振れは追わない）。
+// 横の列の点は実際の位置に置き、仕掛けを見せる間だけ横へずれる。横の列の仕掛けを見せている間（path.camHold まで）は、本線の点を足さない
+function followPoint(cur, d) {
+  if (cur === path) {
+    if (d.hit >= path.camHold) mainPoint(d.hit, d.x);
+  } else {
+    mainChain.push({ t: d.hit, x: d.x, z: d.z });
+  }
+}
+const mainPoint = (t, x) => mainChain.push({ t, x, z: 0 });
+
+// 何十枚かごとに色を替える
+function stripeColor() {
+  if (--path.colorLeft <= 0) {
+    path.colorLeft = randIntIn(STRIPE);
+    path.colorIndex = pickOtherIndex(DOMINO_COLORS.length, path.colorIndex);
+  }
+  return colorAfter(0);
+}
+// 本線の今の縞の色から k 色先の色（仕掛けの列に、本線と違う色を付ける）
+const colorAfter = (k) => color(DOMINO_COLORS[(path.colorIndex + k) % DOMINO_COLORS.length]);
+
+// 帯からはみ出しそうなら中心へ向ける
+function steer(cur, dh, rate) {
+  if (Math.abs(cur.z) > BAND - STEER_MARGIN && Math.sign(Math.sin(cur.h)) === Math.sign(cur.z)) return -Math.sign(cur.z) * rate;
+  return dh;
+}
+
+function curveSegment() {
+  let goal = clamp(rand(-0.9, 0.9) - path.z / BAND * 0.8, -1.2, 1.2);
+  if (Math.random() < 0.15) goal = (Math.abs(path.z) > 2 ? -Math.sign(path.z) : randSign()) * Math.PI / 2;
+  const rate = rand(0.15, 0.35);
+  for (let i = 0; i < 30 && Math.abs(goal - path.h) > 0.01; i++) {
+    step(path, steer(path, clamp(goal - path.h, -rate, rate), rate));
+  }
+  const n = randIntIn([3, 10]);
+  for (let i = 0; i < n; i++) step(path, steer(path, 0, 0.3));
+}
+
+// 横の列の仕掛けの脇を通る間: 帯の中心の近くを、ゆるく揺れながら進む
+function calmSegment() {
+  const zt = rand(-SIDE_CALM, SIDE_CALM);
+  for (let i = 0; i < 12; i++) step(path, clamp(Math.atan2(zt - path.z, 3) - path.h, -0.15, 0.15));
+}
+
+// 分かれ目: 前のドミノの斜め前に、横へずらして並べる
+function forkStep(cur, side, main = cur === path) {
+  const nx = -Math.sin(cur.h), nz = Math.cos(cur.h);
+  const fx = cur.x + SPACING * Math.cos(cur.h) + side * 0.32 * nx;
+  const fz = cur.z + SPACING * Math.sin(cur.h) + side * 0.32 * nz;
+  const d = addDomino(fx, fz, cur.h, cur.color ?? stripeColor());
+  link(cur.last, d);
+  cur.x = fx; cur.z = fz; cur.last = d;
+  if (main) followPoint(cur, d);
+  return d;
+}
+
+// 仕掛けの前に、帯の中心へまっすぐ +x を向くよう寄せる
+function approach() {
+  for (let i = 0; i < 60; i++) {
+    if (Math.abs(path.z) < 0.15 && Math.abs(path.h) < 0.03) break;
+    const want = Math.atan2(-path.z, 2.5);
+    step(path, clamp(want - path.h, -0.25, 0.25));
+  }
+  path.h = 0;
+  for (let i = 0; i < 3; i++) step(path, 0);
+}
+
+const MOSAIC_HALF = (MOSAIC_PICTURES[0][0].length - 1) / 2 * MOSAIC_PITCH + D_W / 2;   // モザイクの横の幅の半分
+const GROW_HALF = D_W * GROW_RATIO ** GROW_COUNT / 2;   // いちばん大きなドミノの幅の半分
+const FLOWER_HALF = FLOWER_RADIUS[1] + D_W / 2;   // 花の横の幅の半分（いちばん大きいとき）
+const GIMMICKS = [buildTowers, buildRace, buildPendulum, buildSlalom, buildBeam,
+  () => buildSide(buildWall, WALL_HALF), () => buildSide(buildFlower, FLOWER_HALF),
+  () => buildSide(buildMosaic, MOSAIC_HALF), () => buildSide(buildGrow, GROW_HALF), () => buildSide(buildSpiral, D_W)];
+
+// 本線の道筋を untilX まで作り足す。カメラが横の列の仕掛けを見せている間も本線の波が道筋の端に追いつかないよう、波の先までは必ず作る
+function extendPath(untilX) {
+  while (path.x < untilX || path.last.hit < simTime + 4) {
+    if (path.x >= path.nextGimmickX) {
+      approach();
+      lastGimmick = pickOtherIndex(GIMMICKS.length, lastGimmick);
+      GIMMICKS[lastGimmick]();
+      const gap = randIn(GIMMICK_GAP) * WAVE_SPEED;
+      path.nextGimmickX = path.x + gap;
+      path.nextTurnX = path.x + gap * rand(0.35, 0.65);
+      camEvents.sort((a, b) => a.t - b.t);
+      continue;
+    }
+    if (path.x >= path.nextTurnX) {
+      camEvents.push({ t: path.last.hit, kind: 'turn' });
+      path.nextTurnX = Infinity;
+    }
+    if (path.x < path.sideX) calmSegment();
+    else curveSegment();
+  }
+}
+
+// ---- 仕掛け ----
+const flatQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h)).multiply(new THREE.Quaternion().setFromAxisAngle(AXIS_X, Math.PI / 2));
+const standQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h));
+// 床に伏せて止まる向き（向きはばらつかせ、表裏もどちらか）
+const landQ = (h) => new THREE.Quaternion().setFromAxisAngle(UP, yawOf(h))
+  .multiply(new THREE.Quaternion().setFromAxisAngle(AXIS_X, randSign() * Math.PI / 2));
+const fallDuration = (height) => Math.sqrt(2 * Math.max(height, 0.05) / GRAVITY);
+
+// ウォール（横の列）: いちばん下の段は普通の列。その上に、寝かせたドミノと立てたドミノを交互に重ねる
+function buildWall(cur) {
+  const n = randIntIn(WALL_COLUMNS);
+  const tiers = randIntIn(WALL_TIERS);
+  const x0 = cur.x + SPACING, z0 = cur.z;
+  const tierColors = Array.from({ length: tiers }, (_, j) => colorAfter(j + 1));
+  cur.color = tierColors[0];
+  const first = step(cur, 0, SPACING, true);
+  for (let i = 1; i < n; i++) step(cur, 0, SPACING, true);
+  camEvents.push({ t: first.hit, kind: 'orbit' });
+  const hitAt = (x) => first.hit + Math.max(0, x - x0) / WAVE_SPEED;
+  const tierH = D_H + D_T;
+  const length = (n - 1) * SPACING;
+  const fall = (p0, q0, j, body) => {
+    const side = randSign();
+    const lateral = rand(0.5, 0.8 + 0.35 * j);
+    const p1 = new THREE.Vector3(p0.x + rand(0, 0.8), D_T / 2 + Math.random() * 0.01, z0 + side * lateral);
+    const t1 = hitAt(p0.x) + 0.12 + 0.08 * j + Math.random() * 0.08;
+    addPiece(p0, q0, p1, landQ(rand(-0.8, 0.8)), t1, fallDuration(p0.y), body);
+  };
+  for (let j = 0; j < tiers; j++) {
+    const y = j * tierH;
+    if (j > 0) {
+      for (let i = 0; i < n; i++) fall(new THREE.Vector3(x0 + i * SPACING, y + D_H / 2, z0), standQ(0), j, tierColors[j]);
+    }
+    // 段の上に寝かせたドミノを、端から端までつなげて渡す（段ごとに継ぎ目をずらす）
+    const shift = (j % 2) * 0.5;
+    for (let u = -0.25 + shift; u < length + 0.25; u += D_H + 0.05) {
+      fall(new THREE.Vector3(x0 + u + D_H / 2, y + D_H + D_T / 2, z0), flatQ(0), j + 0.5, tierColors[j]);
+    }
+  }
+  // いちばん上の段が床に落ちきる時刻と、壁の奥の端
+  const t = hitAt(x0 + length + D_H) + 0.12 + 0.08 * tiers + 0.08 + fallDuration(tiers * tierH);
+  return { t, x: x0 + length, z: z0, xMax: x0 + length + 2 };
+}
+
+// タワー: 列の脇に並び、列から分かれた短い枝が根元を倒す
+function buildTowers() {
+  const count = randIntIn(TOWER_COUNT);
+  let side = randSign();
+  for (let k = 0; k < count; k++) {
+    for (let i = 0; i < 4; i++) step(path, 0);
+    const branch = { x: path.x, z: path.z, h: path.h, last: path.last, color: colorAfter(0) };
+    forkStep(path, -side);
+    forkStep(branch, side);
+    step(branch, side * 0.55, SPACING, false);
+    const tip = step(branch, side * 0.55, SPACING, false);
+    const hb = branch.h;
+    const dx = Math.cos(hb), dz = Math.sin(hb);
+    const center = new THREE.Vector3(tip.x + dx * (D_T / 2 + 0.75), 0, tip.z + dz * (D_T / 2 + 0.75));
+    buildTower(center, hb, tip.hit + STD_CONTACT, k === 0);
+    side = -side;
+  }
+  for (let i = 0; i < 4; i++) step(path, 0);
+}
+
+function buildTower(center, hb, t0, orbit) {
+  const layers = randIntIn(TOWER_LAYERS);
+  const dx = Math.cos(hb), dz = Math.sin(hb), nx = -dz, nz = dx;
+  const pivot = new THREE.Vector3(center.x + dx * 0.55, 0, center.z + dz * 0.55);
+  const tilt = { t0, a1: 0.45, pivot, axis: new THREE.Vector3().crossVectors(UP, new THREE.Vector3(dx, 0, dz)).normalize() };
+  const t1 = t0 + 0.45;
+  const c0 = pick(DOMINO_COLORS), c1 = pick(DOMINO_COLORS);
+  for (let l = 0; l < layers; l++) {
+    const y = D_T / 2 + l * D_T;
+    for (const o of [-0.3, 0.3]) {
+      // 井桁: 段ごとに向きを 90° 変える
+      const along = l % 2 === 0;
+      const p0 = along
+        ? new THREE.Vector3(center.x + nx * o, y, center.z + nz * o)
+        : new THREE.Vector3(center.x + dx * o, y, center.z + dz * o);
+      const q0 = flatQ(along ? hb : hb + Math.PI / 2);
+      const reach = y * 1.1 + rand(0.2, 0.7);
+      const lat = rand(-0.6, 0.6);
+      const p1 = new THREE.Vector3(center.x + dx * reach + nx * lat, D_T / 2 + Math.random() * 0.01, center.z + dz * reach + nz * lat);
+      const own = { ...tilt, pivot: tilt.pivot.clone() };   // 座標の付け替えで部品ごとに動かすので、軸の点は分ける
+      addPiece(p0, q0, p1, landQ(hb + rand(-0.6, 0.6)), t1, fallDuration(y + 0.4), color(l % 2 ? c1 : c0), own);
+    }
+  }
+  if (orbit) camEvents.push({ t: t0, kind: 'orbit' });
+}
+
+// 葉: 茎の 1 枚が斜め前の 2 枚を倒して分かれ、短い葉柄の先で葉の形に広がる。倒れると上を向く面が緑で、ふちが濃い
+function buildLeaf(stem, side) {
+  const leaf = { x: stem.x, z: stem.z, h: 0, last: stem.last, color: stem.color };
+  forkStep(leaf, side, false);
+  forkStep(stem, -side, true);
+  for (let i = 0; i < 2; i++) step(leaf, side * LEAF_ANGLE / 2, SPACING, false);
+  const base = leaf.last;
+  leanNext(base);
+  const a = leaf.h, ca = Math.cos(a), sa = Math.sin(a);
+  const body = color(FLOWER_BODY), green = color(LEAF_COLOR), edge = color(LEAF_EDGE);
+  LEAF_ROWS.forEach((n, k) => {
+    for (let j = 0; j < n; j++) {
+      const along = (k + 1) * SPACING, lat = (j - (n - 1) / 2) * MOSAIC_PITCH;
+      const d = addDomino(base.x + along * ca - lat * sa, base.z + along * sa + lat * ca, a, body, j === 0 || j === n - 1 ? edge : green);
+      d.hit = base.hit + (k + 1) * STD_CONTACT;
+      if (k < LEAF_ROWS.length - 1) leanNext(d);
+    }
+  });
+}
+
+// 花（横の列）: 中心から輪になって広がるドミノの面。倒れると上を向く面の色で花の絵が現れる
+function buildFlower(cur) {
+  const R = randIn(FLOWER_RADIUS);
+  const petals = randIntIn(FLOWER_PETALS);
+  const [inner, outer] = pick(FLOWER_COLORS).map(color);
+  const core = R * 0.28;
+  const radius = (a) => R * (0.55 + 0.45 * Math.abs(Math.cos(petals * a / 2)));
+  // 茎: 花の外から中心へ入る列。途中で葉が分かれる（左右交互）
+  const stem = { ...cur, color: color(FLOWER_STEM) };
+  const leaves = randIntIn(LEAF_COUNT);
+  let leafSide = randSign();
+  for (let i = 0; i < leaves; i++) {
+    const at = stem.x + (i === 0 ? SPACING : LEAF_GAP);
+    while (stem.x < at) step(stem, 0, SPACING, true);
+    buildLeaf(stem, leafSide);
+    leafSide = -leafSide;
+  }
+  // 葉の先が花びらに届かないよう、最後の葉から茎を伸ばしてから花を置く
+  const cx = stem.x + STEM_LENGTH + R, cz = stem.z;
+  while (stem.x < cx - 2 * SPACING) step(stem, 0, SPACING, true);
+  leanNext(stem.last);
+  const t0 = stem.last.hit + STD_CONTACT;
+  mainChain.push({ t: t0, x: cx, z: cz });
+  const body = color(FLOWER_BODY);
+  let rings = 0;
+  for (let i = 1; ; i++) {
+    const r = i * SPACING;
+    if (r > R) break;
+    rings = i;
+    const n = Math.max(6, Math.round(TAU * r / 0.62));
+    for (let k = 0; k < n; k++) {
+      const a = TAU * k / n;
+      const rmax = radius(a);
+      if (r > rmax) continue;
+      const x = cx + r * Math.cos(a), z = cz + r * Math.sin(a);
+      if (x < cx && Math.abs(z - cz) < 0.55) continue;   // 茎の通り道
+      const back = r < core ? color(FLOWER_CORE) : inner.clone().lerp(outer, smoothstep(r / rmax, 0.3, 1));
+      const d = addDomino(x, z, a, body, back);
+      d.hit = t0 + (i - 1) * STD_CONTACT;
+      if (r + SPACING <= rmax) leanNext(d);
+    }
+  }
+  // いちばん外の輪が伏せ終わる時刻
+  return { t: t0 + (rings - 1) * STD_CONTACT + lastFallTime(1), x: cx, z: cz, xMax: cx + R + 1 };
+}
+
+// 並走レース: 間隔の違う列が並んで走り、最後に 1 本に合わさる
+function buildRace() {
+  const lanes = Math.random() < 0.5 ? 2 : 3;
+  const offsets = lanes === 2 ? [-1.0, 1.0] : [-1.5, 0, 1.5];
+  const spacings = [...RACE_SPACINGS].sort(() => Math.random() - 0.5).slice(0, lanes);
+  const L = randIn(RACE_LENGTH);
+  const fork = path.last;
+  leanNext(fork);
+  const x0 = path.x, z0 = path.z;
+  const results = [];
+  for (let k = 0; k < lanes; k++) {
+    const off = offsets[k], s = spacings[k];
+    const zAt = (u) => z0 + off * (smoothstep(u, -1.2, 2.5) - smoothstep(u, L - 2.5, L) * (1 - 0.35 / Math.abs(off || 1)));
+    const c = colorAfter(k + 1);
+    const points = [];
+    let prev = null, px = x0, pz = z0;
+    for (let u = 0.02; u <= L; u += 0.02) {
+      const x = x0 + u, z = zAt(u);
+      if (Math.hypot(x - px, z - pz) < s) continue;
+      const h = Math.atan2(zAt(u + 0.05) - zAt(u - 0.05), 0.1);
+      const d = addDomino(x, z, h, c);
+      if (prev) link(prev, d); else d.hit = fork.hit + STD_CONTACT;
+      prev = d; px = x; pz = z;
+      points.push({ t: d.hit, x, z });
+    }
+    prev.s = s;
+    results.push({ last: prev, arrive: prev.hit + contactTime(s), points });
+  }
+  const win = results.reduce((a, b) => (b.arrive < a.arrive ? b : a));
+  for (const r of results) r.last.last = r !== win;
+  for (const p of win.points) mainPoint(p.t, p.x);
+  const merge = addDomino(x0 + L + SPACING, z0, 0, stripeColor());
+  merge.hit = win.arrive;
+  Object.assign(path, { x: merge.x, z: merge.z, h: 0, last: merge });
+  mainPoint(merge.hit, merge.x);
+}
+
+// 横の列の仕掛け: 本線から分かれた列が帯の外の横の列へ出て、その先で仕掛け build(cur) を通る。本線はそのまま進む。
+// カメラは分かれた列を追い、仕掛けが終わるのを見せてから本線の先頭へ戻る。build は終わる時刻と見せる位置を返す
+function buildSide(build, halfWidth) {
+  const side = randSign();
+  const fork = path.last;
+  const lane = side * (SIDE_GAP + halfWidth);
+  const branch = { x: fork.x, z: fork.z, h: 0, last: fork, color: colorAfter(0) };
+  forkStep(branch, side, true);
+  let clearX = Infinity;   // 分かれた列が、本線の揺れる幅の外へ出た所
+  for (let i = 0; i < 80 && !(Math.abs(branch.z - lane) < 0.15 && Math.abs(branch.h) < 0.03); i++) {
+    const want = clamp(Math.atan2(lane - branch.z, 2.5), -1.1, 1.1);
+    step(branch, clamp(want - branch.h, -0.25, 0.25), SPACING, true);
+    if (clearX === Infinity && Math.abs(branch.z) > SIDE_CALM + 1) clearX = branch.x;
+  }
+  branch.h = 0;
+  for (let i = 0; i < 2; i++) step(branch, 0, SPACING, true);
+  const end = build(branch);
+  mainChain.push({ t: end.t + SIDE_HOLD, x: end.x, z: end.z });
+  path.camHold = end.t + SIDE_HOLD + SIDE_RETURN;
+  path.sideX = end.xMax;   // ここまでは、本線は仕掛けに近づかないよう、大きく曲がらず分岐もしない
+  // 本線: 分かれた列が離れるまではまっすぐ進む
+  forkStep(path, -side);
+  while (path.x < clearX) step(path, 0);
+  // 仕掛けに時間がかかり、カメラが戻るまでに本線の先頭が先へ進みすぎるときは、本線を仕掛けから遠い側で大きく九十九折りにし、
+  // 進む向きに進む量を減らす。戻るときの先頭が仕掛けの見せ場の近くに来るよう、U ターンの回数を決める
+  const excess = (path.camHold - path.last.hit) * WAVE_SPEED - (end.x - path.x);   // まっすぐ進んだときに先へ進みすぎる量
+  const r = WEAVE_RADIUS;
+  const reach = (WEAVE_FAR + SIDE_CALM) / 2 - r;                // 振れ幅はいつもいっぱいに取る
+  const zc = -side * (WEAVE_FAR - SIDE_CALM) / 2;
+  // 九十九折りで余分に進む長さは、入って出るまでで (帯の中心から振れの端まで) + reach、U ターン 1 回ごとに 2 reach + (π − 2) r
+  const turns = Math.round((excess - Math.abs(zc) - 2 * reach) / (2 * reach + (Math.PI - 2) * r));
+  if (turns >= 1) switchback(zc, reach, r, -side, (k) => k < turns);
+}
+
+// モザイク: 四角く並べたドミノの面。手前で列が扇形に広がり（段ごとに 1 枚ずつ増え、半枚ずらして並べるので、
+// 1 枚が前の 2 枚を倒す）、面の幅になったところで面の列につながる。倒れると上を向く面の色で絵が現れる
+function buildMosaic(cur) {
+  const pic = pick(MOSAIC_PICTURES);
+  const rows = pic.length, cols = pic[0].length, cc = (cols - 1) / 2;
+  const z0 = cur.z;
+  const entry = cur.last;
+  leanNext(entry);
+  const t0 = entry.hit + STD_CONTACT;
+  const x0 = cur.x + SPACING;
+  // 扇: k 段目は k + 1 枚。最後の段の枚数が面の列の数になる
+  for (let k = 0; k < cols; k++) {
+    for (let j = 0; j <= k; j++) {
+      const d = addDomino(x0 + k * SPACING, z0 + (j - k / 2) * MOSAIC_PITCH, 0, cur.color);
+      d.hit = t0 + k * STD_CONTACT;
+      leanNext(d);
+    }
+  }
+  // 面
+  const x1 = x0 + cols * SPACING, t1 = t0 + cols * STD_CONTACT;
+  const body = color(FLOWER_BODY), ground = color(MOSAIC_GROUND);
+  for (let i = 0; i < rows; i++) {
+    const line = pic[rows - 1 - i];
+    for (let c = 0; c < cols; c++) {
+      const ch = line[c];
+      const d = addDomino(x1 + i * SPACING, z0 + (c - cc) * MOSAIC_PITCH, 0, body, ch === '.' ? ground : color(MOSAIC_COLORS[ch]));
+      d.hit = t1 + i * STD_CONTACT;
+      if (i < rows - 1) leanNext(d);
+    }
+  }
+  const center = { x: x1 + (rows - 1) / 2 * SPACING, z: z0 };
+  mainChain.push({ t: t0, x: x0, z: z0 }, { t: t1, x: x1, z: z0 }, { t: t1 + (rows / 2) * STD_CONTACT, ...center });
+  // 奥の段が伏せ終わる時刻
+  const t = t1 + (rows - 1) * STD_CONTACT + lastFallTime(1);
+  return { t, ...center, xMax: x1 + rows * SPACING + D_H };
+}
+
+// 大きくなるドミノ: 1 枚ごとに GROW_RATIO 倍ずつ大きくなり（大きいほどゆっくり倒れる）、最後のいちばん大きなドミノ（GROW_MAX 倍）が床に伏せる
+function buildGrow(cur) {
+  let prev = cur.last, sc = 1;
+  for (let k = 0; k < GROW_COUNT; k++) {
+    const next = sc * GROW_RATIO;
+    // 倒れる側の高さに対する隙間を、普通の列と同じ割合にする
+    const s = (SPACING - D_T) * sc + D_T * (sc + next) / 2;
+    const d = addDomino(prev.x + s, prev.z, 0, colorAfter(k + 1), undefined, next);
+    link(prev, d);
+    prev.pushes = d;   // 当たったあとは、次のドミノに重ならない角度で止める
+    mainChain.push({ t: d.hit, x: d.x, z: d.z });
+    prev = d; sc = next;
+  }
+  // いちばん大きなドミノが伏せ終わる時刻と、伏せた姿の真ん中
+  const xTop = prev.x + D_T * sc / 2 + D_H * sc;
+  return { t: prev.hit + lastFallTime(sc), x: xTop - D_H * sc / 2, z: prev.z, xMax: xTop + 1 };
+}
+
+// 振り子: 引き寄せた玉がドミノにもたれて止まっている。そのドミノが倒れると玉が放たれ、反対側の列を倒す
+const pendulumMaterials = {
+  frame: shadedMaterial({ color: 0x8a5a34 }),
+  ball: shadedMaterial({ color: 0xc8ccd4 }),
+  string: new THREE.LineBasicMaterial({ color: 0x3a3a3a }),
+};
+const postGeometry = new THREE.BoxGeometry(0.15, PENDULUM_HEIGHT, 0.15);
+const beamGeometry = new THREE.BoxGeometry(0.15, 0.15, 2.3);
+const ballGeometry = new THREE.IcosahedronGeometry(BALL_RADIUS, 2);
+const omega = TAU / PENDULUM_PERIOD;
+const pendulumAngle = (tau, a0) => -a0 * Math.cos(omega * tau) * Math.exp(-PENDULUM_DAMP * tau);
+
+function buildPendulum() {
+  // 列を +z へ曲げ、止め役のドミノを +z へ倒す（玉の揺れる向きの横へ逃げる）
+  for (let i = 0; i < 2; i++) step(path, 0);
+  while (path.h < Math.PI / 2 - 0.01) step(path, Math.min(0.4, Math.PI / 2 - path.h));
+  path.h = Math.PI / 2;
+  for (let i = 0; i < 3; i++) step(path, 0);
+  const holder = step(path, 0);
+  const zG = holder.z;
+  const a0 = degToRad(PENDULUM_ANGLE);
+  const bx = holder.x - D_W / 2 - BALL_RADIUS;
+  const px = bx + PENDULUM_LENGTH * Math.sin(a0);
+  const release = holder.hit + 0.12;
+  // 玉が反対側で次のドミノに当たる角度と時刻（最初の揺れの端の手前）
+  const aMax = a0 * Math.exp(-PENDULUM_DAMP * Math.PI / omega);
+  const aHit = aMax * 0.85;
+  let lo = 0.5 * Math.PI / omega, hi = Math.PI / omega;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (pendulumAngle(mid, a0) < aHit) lo = mid; else hi = mid;
+  }
+  const hitX = px + PENDULUM_LENGTH * Math.sin(aHit) + BALL_RADIUS + D_T / 2;
+  const group = new THREE.Group();
+  for (const s of [-1, 1]) {
+    const post = new THREE.Mesh(postGeometry, pendulumMaterials.frame);
+    post.position.set(px, PENDULUM_HEIGHT / 2, zG + s * 1.1);
+    group.add(post);
+  }
+  const beam = new THREE.Mesh(beamGeometry, pendulumMaterials.frame);
+  beam.position.set(px, PENDULUM_HEIGHT, zG);
+  const ball = new THREE.Mesh(ballGeometry, pendulumMaterials.ball);
+  const stringGeometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const string = new THREE.Line(stringGeometry, pendulumMaterials.string);
+  string.frustumCulled = false;
+  group.add(beam, ball, string);
+  for (const o of group.children) o.castShadow = o.receiveShadow = o.isMesh;
+  scene.add(group);
+  const p = { group, ball, string, x: px, zG, a0, release };
+  pendulums.push(p);
+  updatePendulum(p);
+  // 次の列
+  const first = addDomino(hitX, zG, 0, stripeColor());
+  first.hit = release + lo;
+  mainPoint(release + 0.5 * Math.PI / omega, px);
+  Object.assign(path, { x: first.x, z: first.z, h: 0, last: first });
+  mainPoint(first.hit, first.x);
+}
+
+function updatePendulum(p) {
+  const a = simTime < p.release ? -p.a0 : pendulumAngle(simTime - p.release, p.a0);
+  const bx = p.x + PENDULUM_LENGTH * Math.sin(a), by = PENDULUM_HEIGHT - PENDULUM_LENGTH * Math.cos(a);
+  p.ball.position.set(bx, by, p.zG);
+  const pos = p.string.geometry.attributes.position;
+  pos.setXYZ(0, p.x, PENDULUM_HEIGHT, p.zG);
+  pos.setXYZ(1, bx, by, p.zG);
+  pos.needsUpdate = true;
+}
+
+// スラローム: 山道の九十九折りのように、列が帯を横切っては U ターンを繰り返す。U ターンの中心にコーンを立てる。
+// コーンは帯の左右に交互に並び、進む向きには一定の間隔になる
+const coneMaterials = { body: shadedMaterial({ color: CONE_COLOR }), band: shadedMaterial({ color: CONE_BAND }) };
+const coneGeometry = new THREE.ConeGeometry(CONE_RADIUS, CONE_HEIGHT, 16);
+const coneBandGeometry = new THREE.CylinderGeometry(CONE_RADIUS * 0.5, CONE_RADIUS * 0.68, CONE_HEIGHT * 0.18, 16);
+const coneBaseGeometry = new THREE.BoxGeometry(CONE_RADIUS * 2.4, 0.1, CONE_RADIUS * 2.4);
+
+function addCone(x, z) {
+  const group = new THREE.Group();
+  const base = new THREE.Mesh(coneBaseGeometry, coneMaterials.body);
+  base.position.y = 0.05;
+  const cone = new THREE.Mesh(coneGeometry, coneMaterials.body);
+  cone.position.y = 0.1 + CONE_HEIGHT / 2;
+  const band = new THREE.Mesh(coneBandGeometry, coneMaterials.band);
+  band.position.y = 0.1 + CONE_HEIGHT * 0.45;
+  group.add(base, cone, band);
+  for (const o of group.children) o.castShadow = o.receiveShadow = true;
+  group.position.set(x, 0, z);
+  scene.add(group);
+  props.push({ group, x });
+}
+
+// 九十九折り: 本線が横の位置 zc を中心に、左右 reach の所で半径 r の U ターンを繰り返して進む。最初は side の向きへ曲がる。
+// k 回目の U ターンの前に atTurn(k, U ターンの中心の x, z) を呼び、more(k + 1) が偽になったら抜けて、zc で +x へ向き直る。
+// U ターンはいつも +x へ回り込むので、U ターンの中心は +x の側にあり、1 回ごとに 2r ずつ進む
+function switchback(zc, reach, r, side, more, atTurn = () => {}) {
+  const quarter = Math.max(2, Math.round(Math.PI / 2 * r / SPACING));   // 90° 曲がるのに使う枚数
+  // dir の向きへ count / quarter × 90° 曲がる。曲がり始めと終わりは半分ずつ曲げ、弧を左右対称にする
+  // （U ターンの出口が入口と同じ横の位置に戻る）
+  const turn = (dir, count) => {
+    const a = dir * Math.PI / 2 / quarter;
+    for (let i = 0; i < count; i++) step(path, i === 0 ? a / 2 : a);
+    path.h += a / 2;
+  };
+  // 進む向きのまま、横の位置 zt の手前まで進む（向きが zt から離れていれば進まない）
+  const legTo = (zt) => { while ((zt - path.z) * Math.sin(path.h) > SPACING / 2) step(path, 0); };
+  turn(side, quarter);
+  legTo(zc + side * reach);
+  for (let k = 0; ; k++) {
+    atTurn(k, path.x + r, path.z);
+    turn(-side, 2 * quarter);
+    side = -side;
+    const last = !more(k + 1);
+    legTo(zc + side * (last ? -r : reach));
+    if (last) break;
+  }
+  turn(-side, quarter);
+  path.h = 0;
+}
+
+function buildSlalom() {
+  const n = randIntIn(SLALOM_CONES);
+  path.color = color(SLALOM_COLOR);
+  switchback(path.z, SLALOM_REACH, SLALOM_INTERVAL / 2, randSign(), (k) => k < n, (k, x, z) => addCone(x, z));
+  delete path.color;
+}
+
+// 平均台渡り: 寝かせたドミノを積んだ階段で平均台に上り、台の上を一列で渡って、反対側の階段で下りる
+const beamMaterials = { beam: shadedMaterial({ color: BEAM_COLOR }), leg: shadedMaterial({ color: BEAM_LEG_COLOR }) };
+
+// 高さ y に立てた本線のドミノ
+function stepAt(x, y) {
+  const d = addDomino(x, path.z, 0, stripeColor());
+  d.y = y;
+  writeRecord(d);
+  link(path.last, d);
+  path.x = x; path.last = d;
+  followPoint(path, d);
+}
+
+// 階段の 1 段（上が高さ j × 厚みの、寝かせたドミノの並び）で [xa, xb] を埋める。短ければ、anchor の側に寄せて 1 枚置く
+function stairLayer(xa, xb, j, anchor, body) {
+  const len = xb - xa, y = j * D_T - D_T / 2;
+  const q = flatQ(0);
+  const put = (cx) => { const p = new THREE.Vector3(cx, y, path.z); addPiece(p, q, p, q, Infinity, 1, body); };
+  if (len <= D_H) { put(anchor < 0 ? xa + D_H / 2 : xb - D_H / 2); return; }
+  const n = Math.ceil(len / D_H);
+  for (let i = 0; i < n; i++) put(xa + D_H / 2 + i * (len - D_H) / (n - 1));
+}
+
+function buildBeam() {
+  const m = BEAM_STEPS, top = m * D_T, z0 = path.z;
+  const body = color(STAIR_COLOR);
+  // 上り: k 段目のドミノは高さ k × 厚みの段に立つ
+  const xs = path.x + SPACING;
+  const xb = xs + (m - 1) * SPACING + SPACING / 2;   // 平均台の始まり
+  for (let k = 1; k <= m; k++) stepAt(xs + (k - 1) * SPACING, k * D_T);
+  for (let j = 1; j <= m; j++) stairLayer(xs + (j - 1) * SPACING - SPACING / 2, xb, j, -1, body);
+  // 台の上
+  const nb = randIntIn(BEAM_DOMINOES);
+  for (let i = 0; i < nb; i++) stepAt(xb + SPACING / 2 + i * SPACING, top);
+  const xe = xb + nb * SPACING;   // 平均台の終わり
+  // 下り
+  for (let k = 1; k < m; k++) stepAt(xe + (k - 0.5) * SPACING, (m - k) * D_T);
+  for (let j = 1; j < m; j++) stairLayer(xe, xe + (m - j) * SPACING, j, 1, body);
+  // 平均台と脚
+  const group = new THREE.Group();
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(xe - xb, 0.3, 0.6), beamMaterials.beam);
+  beam.position.set((xb + xe) / 2, top - 0.15, z0);
+  group.add(beam);
+  for (const lx of [xb + 1.2, xe - 1.2]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.2, top - 0.3, 0.3), beamMaterials.leg);
+    leg.position.set(lx, (top - 0.3) / 2, z0);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.1, 1.6), beamMaterials.leg);
+    foot.position.set(lx, 0.05, z0);
+    group.add(leg, foot);
+  }
+  for (const o of group.children) o.castShadow = o.receiveShadow = true;
+  scene.add(group);
+  props.push({ group, x: xe, ownsGeometry: true });
+}
+
+// 渦巻き（横の列）: 列が外から内へ渦を巻いて中心へ入る。中心へ近づくほど 1 周が短くなり、回る速さが上がって見える。
+// 倒れきると、1 周ごとに替えた色の縞で渦が現れる。渦の中心は本線から遠い側に置く
+function buildSpiral(cur) {
+  const s = Math.sign(cur.z) || 1;
+  const R = SPIRAL_RADIUS, b = SPIRAL_PITCH / TAU;
+  const cx = cur.x + SPACING, cz = cur.z + s * R;
+  // φ は入口から回った角度。入口（φ = 0）は渦のいちばん本線側で、+x を向く
+  const at = (phi) => {
+    const r = R - b * phi, a = -Math.PI / 2 + phi;
+    return [cx + r * Math.cos(a), cz + s * r * Math.sin(a)];
+  };
+  const phiEnd = (R - SPIRAL_INNER) / b;
+  mainChain.push({ t: cur.last.hit + STD_CONTACT, x: cx, z: cz });
+  let prev = cur.last, px = cur.x, pz = cur.z;
+  for (let phi = 0.01; phi <= phiEnd; phi += 0.01) {
+    const [x, z] = at(phi);
+    if (Math.hypot(x - px, z - pz) < SPACING) continue;
+    const [x1, z1] = at(phi - 0.01), [x2, z2] = at(phi + 0.01);
+    const c = colorAfter(Math.floor(phi / TAU) + 1);
+    const d = addDomino(x, z, Math.atan2(z2 - z1, x2 - x1), c);
+    link(prev, d);
+    prev = d; px = x; pz = z;
+  }
+  return { t: prev.hit + lastFallTime(1), x: cx, z: cz, xMax: cx + R + 1 };
+}
+
+// 置き物を消す。平均台の形は台ごとに作るので片付ける（コーンの形は使い回すので片付けない）。
+// 形を使い回しにしないのは、three.js が形を作るたびに Math.random で識別子を作るため（作る回数を変えると、ほかの乱数がずれる）
+function removeProp(c) {
+  scene.remove(c.group);
+  if (c.ownsGeometry) for (const o of c.group.children) o.geometry.dispose();
+}
+
+function removePropsBehind(limitX) {
+  for (let i = props.length - 1; i >= 0; i--) {
+    if (props[i].x < limitX) {
+      removeProp(props[i]);
+      props.splice(i, 1);
+    }
+  }
+}
+
+// 振り子を消す。糸の形は振り子ごとに作るので片付ける
+function removePendulum(p) {
+  scene.remove(p.group);
+  p.string.geometry.dispose();
+}
+
+function removePendulumsBehind(limitX) {
+  for (let i = pendulums.length - 1; i >= 0; i--) {
+    if (pendulums[i].x < limitX) {
+      removePendulum(pendulums[i]);
+      pendulums.splice(i, 1);
+    }
+  }
+}
+
+// ---- カメラ ----
+const camPivot = new THREE.Vector3();   // カメラが見る点（先頭をならした位置）
+let yaw = Math.PI / 4;
+let turn = null;                        // 回っている間: { from, delta, start, dur }
+let turnBlend = 0;                      // 回っている間に 1 へ近づく値（床の線を薄める度合い）
+const _off = new THREE.Vector3(), _R = new THREE.Vector3(), _U = new THREE.Vector3(), _front = new THREE.Vector3();
+
+function frontAt(t, out) {
+  let lo = 0, hi = mainChain.length - 1;
+  if (t <= mainChain[0].t) return out.set(mainChain[0].x, 0, mainChain[0].z);
+  if (t >= mainChain[hi].t) return out.set(mainChain[hi].x, 0, mainChain[hi].z);
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (mainChain[mid].t <= t) lo = mid; else hi = mid;
+  }
+  const a = mainChain[lo], b = mainChain[hi];
+  const u = (t - a.t) / Math.max(b.t - a.t, 1e-6);
+  return out.set(lerp(a.x, b.x, u), 0, lerp(a.z, b.z, u));
+}
+
+function leadOffset() {
+  return (viewW < viewH ? LEAD_PORTRAIT : LEAD) * Math.min(viewW, viewH);
+}
+
+function updateCamera(dt) {
+  frontAt(simTime, _front);
+  _front.x += leadOffset();
+  camPivot.lerp(_front, 1 - Math.exp(-dt / FOLLOW_TIME));
+  // 回るきっかけ。回っている間に来たものは見送る
+  while (camEvents.length && camEvents[0].t <= simTime) {
+    const e = camEvents.shift();
+    if (turn) continue;
+    if (e.kind === 'orbit') {
+      turn = { from: yaw, delta: randSign() * Math.PI, start: realTime, dur: ORBIT_SECONDS };
+    } else {
+      const delta = randSign() * (Math.random() < 0.7 ? Math.PI / 2 : Math.PI);
+      turn = { from: yaw, delta, start: realTime, dur: TURN_SECONDS * Math.abs(delta) / (Math.PI / 2) };
+    }
+  }
+  if (turn) {
+    const u = Math.min((realTime - turn.start) / turn.dur, 1);
+    yaw = turn.from + turn.delta * smoother(u);
+    if (u >= 1) { yaw = turn.from + turn.delta; turn = null; }
+  }
+  turnBlend += ((turn ? 1 : 0) - turnBlend) * (1 - Math.exp(-dt / TURN_BLEND_TIME));
+  if (!turn && turnBlend < 0.01) turnBlend = 0;
+  placeCamera();
+}
+
+// カメラを、画面の縦横の軸で見てドットの格子にそろう位置に丸めて置き、端数は最後の処理でずらす
+function placeCamera() {
+  const el = degToRad(CAM_ELEVATION);
+  _off.set(Math.sin(yaw) * Math.cos(el), Math.sin(el), Math.cos(yaw) * Math.cos(el)).multiplyScalar(CAM_DISTANCE);
+  camera.position.copy(camPivot).add(_off);
+  camera.lookAt(camPivot);
+  camera.updateMatrixWorld();
+  _R.setFromMatrixColumn(camera.matrixWorld, 0);
+  _U.setFromMatrixColumn(camera.matrixWorld, 1);
+  const pr = camPivot.dot(_R) / DOT, pu = camPivot.dot(_U) / DOT;
+  const sr = Math.round(pr), su = Math.round(pu);
+  camera.position.addScaledVector(_R, (sr - pr) * DOT).addScaledVector(_U, (su - pu) * DOT);
+  camera.updateMatrixWorld();
+  postMaterial.uniforms.uFrac.value.set(pr - sr, pu - su);
+  dotOffset.value.set(((sr % 4) + 4) % 4, ((su % 4) + 4) % 4);
+  // 影もカメラと同じように、影のドットの格子にそろう位置で追う
+  const texel = (sun.shadow.camera.right - sun.shadow.camera.left) / SHADOW_MAP;
+  sun.position.copy(camPivot).addScaledVector(SUN_DIR, 40);
+  sun.target.position.copy(camPivot);
+  sun.updateMatrixWorld();
+  sun.target.updateMatrixWorld();
+  sun.shadow.camera.position.copy(sun.position);
+  sun.shadow.camera.lookAt(camPivot);
+  sun.shadow.camera.updateMatrixWorld();
+  _R.setFromMatrixColumn(sun.shadow.camera.matrixWorld, 0);
+  _U.setFromMatrixColumn(sun.shadow.camera.matrixWorld, 1);
+  const lr = camPivot.dot(_R) / texel, lu = camPivot.dot(_U) / texel;
+  _v.copy(_R).multiplyScalar((Math.round(lr) - lr) * texel).addScaledVector(_U, (Math.round(lu) - lu) * texel);
+  sun.position.add(_v);
+  sun.target.position.add(_v);
+  floor.position.set(Math.round(camPivot.x / FLOOR_STEP) * FLOOR_STEP, 0, Math.round(camPivot.z / FLOOR_STEP) * FLOOR_STEP);
+}
+
+// ---- 座標の付け替え ----
+// 先頭が遠くへ進んだら、すべてを -x へ戻す。床の模様の周期とドットの格子の周期の倍数だけ戻すので、絵は変わらない
+function rebase() {
+  const s = REBASE_STEP * LINE_UNIT;
+  for (const d of live) {
+    d.x -= s;
+    if (d.kind === 'piece') {
+      d.p0.x -= s; d.p1.x -= s;
+      if (d.ps !== d.p0) d.ps.x -= s;
+      if (d.tilt) d.tilt.pivot.x -= s;
+    }
+    writeRecord(d);
+  }
+  dominoMesh.instanceMatrix.needsUpdate = true;
+  for (const c of mainChain) c.x -= s;
+  for (const p of pendulums) { p.x -= s; p.group.children.forEach((o) => { if (o.isMesh && o !== p.ball) o.position.x -= s; }); updatePendulum(p); }
+  for (const c of props) { c.x -= s; c.group.position.x -= s; }
+  path.x -= s; path.nextGimmickX -= s; path.nextTurnX -= s; path.sideX -= s;
+  camPivot.x -= s;
+}
+
+// ---- 開始の状態 ----
+// 波がしばらく進み、通ったあとが画面の端まで続いている状態から始める
+function startWorld() {
+  resetDominoes();
+  for (const p of pendulums) removePendulum(p);
+  for (const c of props) removeProp(c);
+  pendulums.length = 0; props.length = 0; mainChain.length = 0; camEvents.length = 0;
+  simTime = 0;
+  lastGimmick = -1;
+  turn = null;
+  yaw = Math.PI / 4 + randInt(4) * Math.PI / 2;
+  const startX = -visibleRadius - 4;
+  path = { x: startX, z: 0, h: 0, last: null, colorIndex: randInt(DOMINO_COLORS.length), colorLeft: randIntIn(STRIPE) };
+  path.nextGimmickX = rand(8, 30);
+  path.nextTurnX = Infinity;
+  path.camHold = -Infinity;
+  path.sideX = -Infinity;
+  const first = addDomino(startX, 0, 0, stripeColor());
+  first.hit = 0;
+  path.last = first;
+  mainPoint(0, startX);
+  extendPath(visibleRadius + 8);
+  // 先頭が x = 0 に来る時刻から始める
+  const i = mainChain.findIndex((c) => c.x >= 0);
+  simTime = mainChain[Math.max(i, 0)].t;
+  camEvents.splice(0, camEvents.length, ...camEvents.filter((e) => e.t > simTime));
+  for (const d of live) writeRecord(d);
+  dominoMesh.instanceMatrix.needsUpdate = true;
+  dominoMesh.instanceColor.needsUpdate = true;
+  backAttr.needsUpdate = true;
+  frontAt(simTime, camPivot);
+  camPivot.x += leadOffset();
+  placeCamera();
+}
+
+// ---- 強度 ----
+function setSpeed(value) {
+  speed = clamp(value, MIN_SPEED, MAX_SPEED);
+}
+
+// ---- メインループ ----
+let removeTimer = 0;
+function update(dt) {
+  realTime += dt;
+  simTime += dt * speed;
+  const before = freeSlots.length;
+  extendPath(camPivot.x + visibleRadius + 8);
+  if (freeSlots.length !== before) {
+    dominoMesh.instanceColor.needsUpdate = true;
+    backAttr.needsUpdate = true;
+  }
+  updateDominoes();
+  for (const p of pendulums) updatePendulum(p);
+  updateCamera(dt);
+  removeTimer -= dt;
+  if (removeTimer <= 0) {
+    removeTimer = 0.5;
+    const limit = camPivot.x - visibleRadius - 3;
+    removeBehind(limit);
+    removePendulumsBehind(limit);
+    removePropsBehind(limit);
+  }
+  if (camPivot.x > REBASE_X) rebase();
+}
+
+let last = performance.now();
+let nextDraw = 0;   // 次に描いてよい時刻
+function tick(now) {
+  // MAX_FPS より速くは描かない。描いてよい時刻は一定の間隔で進め、画面の更新の間隔の揺れで 1 回飛ばさないよう少し余裕を持たせる
+  if (now < nextDraw - 2) return;
+  nextDraw = Math.max(nextDraw + 1000 / MAX_FPS, now);
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  update(dt);
+  lineFade.value = turnBlend;
+  renderer.setRenderTarget(target);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCamera);
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  changeScene: null,
+  intensity: {
+    up: () => setSpeed(speed * SPEED_STEP),
+    down: () => setSpeed(speed / SPEED_STEP),
+    level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
+  },
+  onResize() {
+    renderer.setSize(innerWidth, innerHeight);
+    updateTargetSize();
+  },
+});
+
+// ---- 開始 ----
+updateTargetSize();
+startWorld();
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
