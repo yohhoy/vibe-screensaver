@@ -89,7 +89,7 @@ const D_W = 0.5, D_H = 1, D_T = 0.2;   // 幅・高さ・厚み
 const SPACING = 0.6;              // 標準の間隔
 const WAVE_SPEED = 4.8;           // 倒れる波の速さ（標準の間隔のとき、強度 1。1 秒あたりの長さ）
 const MAX_DOMINOES = 6000;
-const DOMINO_COLORS = ['#d8413a', '#2f6fd0', '#f0c23a', '#3fa65a', '#f08a2e', '#8a55c9'];
+const DOMINO_COLORS = ['#ec6258', '#f49242', '#eac449', '#54b25f', '#2485e4', '#6b5ec6', '#b063ca'];   // 虹の 7 色（赤・橙・黄・緑・青・藍・紫）。
 const STRIPE = [20, 40];          // 同じ色が続く枚数
 const LAST_FALL = 1.5;            // 行き止まりのドミノが伏せるまでの時間（標準の間隔で次に当たるまでの時間に対する倍率）
 
@@ -130,7 +130,8 @@ const PENDULUM_ROW = 3;           // 玉が倒した列が、次の振り子へ�
 const SLALOM_CONES = [3, 5];      // スラロームのコーンの数
 const SLALOM_INTERVAL = 3.2;      // コーンの間隔（進む向きに測る。どのスラロームでも同じ。U ターンの半径の 2 倍）
 const SLALOM_REACH = 2.0;         // コーン（U ターンの中心）の、帯の中心からの横の距離
-const SLALOM_COLOR = '#2f6fd0';   // スラロームのドミノの色（コーンのオレンジから色相を離す）
+const SLALOM_SKIP = [0, 1, 2];    // スラロームのドミノに使わない DOMINO_COLORS の番号（赤・橙・黄。橙はコーンのオレンジと見分けるため）
+const SLALOM_COLORS = DOMINO_COLORS.filter((_, i) => !SLALOM_SKIP.includes(i));   // スラロームのドミノの色の候補
 const CONE_HEIGHT = 2.2;
 const CONE_RADIUS = 0.6;
 const CONE_COLOR = '#f07a26';
@@ -1025,8 +1026,9 @@ function buildSide(build, halfWidth) {
   // 全景を画面の中心に見せる仕掛けでは、分かれた列の点は追わず、分かれた所から仕掛けの中心へまっすぐ寄せる
   // （列の先頭を追ってから中心へ切り替えると、カメラの目指す所が後ろへ戻ることがある）
   if (end.lead === 0) mainChain.splice(chainFrom, Infinity, ...mainChain.slice(chainFrom).filter((c) => c.lead === 0));
-  mainChain.push({ t: end.t + SIDE_HOLD, x: end.x, z: end.z, lead: end.lead });
-  path.camHold = end.t + SIDE_HOLD + SIDE_RETURN;
+  const hold = end.hold ?? SIDE_HOLD;   // 仕掛けが終わってから戻り始めるまで（渦巻きは 0）
+  mainChain.push({ t: end.t + hold, x: end.x, z: end.z, lead: end.lead });
+  path.camHold = end.t + hold + SIDE_RETURN;
   path.sideX = end.xMax;   // ここまでは、本線は仕掛けに近づかないよう、大きく曲がらず分岐もしない
   // 本線: 分かれた列が離れるまではまっすぐ進む
   forkStep(path, -side);
@@ -1236,7 +1238,7 @@ function switchback(zc, reach, r, side, more, atTurn = () => {}) {
 
 function buildSlalom() {
   const n = randIntIn(SLALOM_CONES);
-  path.color = color(SLALOM_COLOR);
+  path.color = color(pick(SLALOM_COLORS));
   switchback(path.z, SLALOM_REACH, SLALOM_INTERVAL / 2, randSign(), (k) => k < n, (k, x, z) => addCone(x, z));
   delete path.color;
 }
@@ -1297,7 +1299,7 @@ function buildBeam() {
 }
 
 // 渦巻き（横の列）: 列が外から内へ渦を巻いて中心へ入る。中心へ近づくほど 1 周が短くなり、回る速さが上がって見える。
-// 倒れきると、1 周ごとに替えた色の縞で渦が現れる。渦の中心は本線から遠い側に置く
+// 倒れきると、1 枚ごとに虹の順へ色を替えた渦が現れる。渦の中心は本線から遠い側に置く
 function buildSpiral(cur) {
   const s = Math.sign(cur.z) || 1;
   const R = SPIRAL_RADIUS, b = SPIRAL_PITCH / TAU;
@@ -1309,17 +1311,17 @@ function buildSpiral(cur) {
   };
   const phiEnd = (R - SPIRAL_INNER) / b;
   mainChain.push({ t: cur.last.hit + STD_CONTACT, x: cx, z: cz, lead: 0 });
-  let prev = cur.last, px = cur.x, pz = cur.z;
+  let prev = cur.last, px = cur.x, pz = cur.z, n = 0;
   for (let phi = 0.01; phi <= phiEnd; phi += 0.01) {
     const [x, z] = at(phi);
     if (Math.hypot(x - px, z - pz) < SPACING) continue;
     const [x1, z1] = at(phi - 0.01), [x2, z2] = at(phi + 0.01);
-    const c = colorAfter(Math.floor(phi / TAU) + 1);
+    const c = colorAfter(++n);
     const d = addDomino(x, z, Math.atan2(z2 - z1, x2 - x1), c);
     link(prev, d);
     prev = d; px = x; pz = z;
   }
-  return { t: prev.hit + lastFallTime(1), x: cx, z: cz, lead: 0, xMax: cx + R + 1 };
+  return { t: prev.hit + lastFallTime(1), hold: 0, x: cx, z: cz, lead: 0, xMax: cx + R + 1 };   // 最後の 1 枚が倒れ終わったら、すぐカメラを本線へ戻す
 }
 
 // 置き物を消す。平均台の形は台ごとに作るので片付ける（コーンの形は使い回すので片付けない）。
