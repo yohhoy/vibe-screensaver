@@ -33,6 +33,7 @@ const { TAU, clamp, rand, randIn, randInt, randSign, pick, randomInterval, gray,
 
 // カメラ（焚き火のまわりをゆっくり回る）
 const CAM_DIST = 5.5;             // 焚き火からの距離の基準（横長の画面での値。縦長の画面では fitCameraDist で引く。回っている間は一定）
+const CAM_DIST_MAX = 11;          // 縦長の画面で引く距離の上限（縦横比 約 0.36 まで見切れない）。草むらの内側（BUSH_RING[0]）より手前に収める
 const CAM_HEIGHT = 1.3;           // 地面からの高さ
 const CAM_TARGET_Y = 1.22;        // 見る点の高さ（高いほど、焚き火が画面の下へ寄る。1.1 から 0.12 上げて、画面の高さの約 2.6% 下げた）
 const CAM_FOV = 45;
@@ -210,7 +211,7 @@ const SOIL_COLOR = [0.07, 0.06, 0.05];
 
 // 森
 const TREE_COUNT = 360;
-const FOREST_INNER = 9;           // 木を置く範囲の内側の半径（カメラの通り道より外）
+const FOREST_INNER = 14;          // 木を置く範囲の内側の半径（カメラの通り道より外）
 const FOREST_OUTER = 70;          // 木を置く範囲の外側の半径
 const TREE_HEIGHT = [4, 10];      // 木の高さの範囲（奥ほど大きくする）
 const TREE_COLOR = [0.12, 0.2, 0.13];     // 葉の色
@@ -218,7 +219,7 @@ const TRUNK_COLOR = [0.2, 0.13, 0.08];    // 幹の色
 
 // 草むら（カメラの通り道と森のあいだ）
 const BUSH_COUNT = 140;
-const BUSH_RING = [7.5, 15];      // 草むらを置く範囲の半径
+const BUSH_RING = [12, 20];      // 草むらを置く範囲の半径
 const BUSH_SIZE = [0.9, 1.8];     // 株の大きさの範囲（葉の長さの倍率）
 const BUSH_BLADES = 50;           // 1 株の葉の数
 const BUSH_COLOR = [0.16, 0.26, 0.11];    // 葉の根もとの色
@@ -325,10 +326,12 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(srgb(HORIZON), FOG_DENSITY);
 const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 0.05, SKY_RADIUS * 1.5);
 
-// 焚き火からカメラまでの距離。横長の画面では CAM_DIST のまま。縦長の画面では、止まって投げるリス（焚き火の中心から stopDist の位置、幅は SQUIRREL.size）が見切れない距離まで引く
+// 距離 1 あたりの、画面の左右の半分の幅
+const halfWidthPerDist = () => Math.tan(THREE.MathUtils.degToRad(CAM_FOV) / 2) * camera.aspect;
+
+// 焚き火からカメラまでの距離。横長の画面では CAM_DIST のまま。縦長の画面では、止まって投げるリス（焚き火の中心から stopDist の位置、幅は SQUIRREL.size）が見切れない距離まで引き、CAM_DIST_MAX で止める
 function fitCameraDist() {
-  const halfWidthPerDist = Math.tan(THREE.MathUtils.degToRad(CAM_FOV) / 2) * camera.aspect;   // 距離 1 あたりの、画面の左右の半分の幅
-  return Math.max(CAM_DIST, (SQUIRREL.stopDist + SQUIRREL.size / 2) / halfWidthPerDist);
+  return clamp((SQUIRREL.stopDist + SQUIRREL.size / 2) / halfWidthPerDist(), CAM_DIST, CAM_DIST_MAX);
 }
 let camDist = fitCameraDist();
 
@@ -1210,7 +1213,7 @@ function startSquirrel() {
   // 画面の左右どちらかの外から現れる。横長・縦長の画面に合わせ、画面の端より少し外から
   const side = randSign();
   const [rightX, rightZ] = cameraRight();
-  const edge = camDist * Math.tan(THREE.MathUtils.degToRad(CAM_FOV) / 2) * camera.aspect;
+  const edge = camDist * halfWidthPerDist();
   const start = clamp(edge + SQUIRREL.size, 3, 12);
   squirrel = { phase: 'run', t: 0, dist: start, start, dir: new THREE.Vector3(rightX * side, 0, rightZ * side) };
   showSquirrel(true);
