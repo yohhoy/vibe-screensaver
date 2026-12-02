@@ -97,10 +97,10 @@ const THEME_CODA = `
 const MAX_NOTE = 93;                 // これより高い音は 1 オクターブ下げる（楽器の高さの割り当てで、高くなりすぎないように）
 
 // 音（Web Audio で合成する）
-const MASTER_GAIN = 0.4;
+const MASTER_GAIN = 0.23;
 const REVERB_WET = 0.28;             // 響きの強さ
 const REVERB_SEC = 2.4;              // 響きの長さ（秒）
-const VOLUME_START = 0.40;           // 曲の初めの音の大きさ（終わり（MASTER_GAIN）に対する割合、0..1。長いクレッシェンド）
+const VOLUME_START = 0.70;           // 曲の初めの音の大きさ（終わり（MASTER_GAIN）に対する割合、0..1。緩やかなクレッシェンド）
 const LOOKAHEAD_BARS = 0.6;          // 何小節先までの音を組んでおくか
 const AUDIO_LATENCY = 0.05;          // 組んだ音を鳴らすまでの余裕（秒）
 // 音色。waves: 波形, ratios: 周波数の倍率, mix: 波形ごとの大きさ, cutoff: ローパスの周波数（brass は peak まで開く）,
