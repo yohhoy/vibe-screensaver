@@ -34,7 +34,7 @@
       <circle cx="12" cy="12" r="10.2"/><path d="M7 7l10 10" stroke="#2a2622" stroke-width="4"/><path d="M4.8 4.8l14.4 14.4"/></g>
   </svg>
 </button>
-<!-- 再生を始める前に重ねる、再生のアイコン（画面のどこを押しても、曲を始める） -->
+<!-- 再生を始める前に重ねる、再生のアイコン（押すと曲を始める。右下の音のボタンと M キーでも始める） -->
 <div id="play" style="position: fixed; left: 50%; top: 50%; width: 30vmin; aspect-ratio: 1; transform: translate(-50%, -50%);
   cursor: pointer">
   <svg viewBox="0 0 100 100" width="100%" height="100%" aria-label="再生">
@@ -64,6 +64,7 @@ const LINK_BARS = 2;                 // 旋律と旋律の間の、伴奏だけ�
 const CODA = [['melody', 16], ['mod', 8], ['back', 4], ['collapse', 1], ['final', 1]];
 const END_BARS = 4;                  // 最後の和音のあとの、音の無い間の小節数（終わると前奏から繰り返す）
 const STANDBY_BARS = 2;              // standby の間に、スネアの影が繰り返す小節数（リズムの 1 回り。前奏の前の小節として刻む）
+const FADE_IN_MIN_BARS = 1;          // 押してから前奏の頭まで、スネアの音をフェードインさせる最短の小節数（残りがこれより短いときは、リズムをもう 1 回り刻んでから前奏に入る）
 const LEAD_BARS = 1;                 // 出番の何小節前から幕へ近づき、スポットライトを開くか
 
 // 強度は原曲の中の再生位置。1 回の操作で、前奏・各回の旋律の頭・最後の回の転調の頭へ飛ぶ
@@ -1176,7 +1177,7 @@ const SNARE_RHYTHM = [
 ];
 
 // 小節 bar で inst が打つ拍の一覧 [拍, 手（0: 左, 1: 右）]。打たない楽器は空
-// 前奏の前の小節（負。standby と、押してから前奏までの間）は、スネアだけが前奏と同じに打つ（音は scheduleBar が鳴らさない）。
+// 前奏の前の小節（負。standby と、押してから前奏までの間）は、スネアだけが前奏と同じに打つ（音は、押してから前奏までだけ、scheduleBar がフェードインさせて鳴らす）。
 // 1 巡して前奏に戻ったとき（looped）は、前奏の前を打たない。負の小節も引くので、リズムの小節は bar & 1 で選ぶ
 function hitsInBar(inst, bar) {
   if (bar >= timeline.musicEnd || (bar < timeline.musicStart && (looped || inst.id !== 'snare1'))) return [];
@@ -1484,7 +1485,7 @@ function updatePosition() {
   // standby と、押してから前奏までの間は「standby」と出し、拍と小節は前奏の前の小節で数える（経過時間は 0 のまま）
   const pre = standby || pos < timeline.musicStart;
   const bp = standby ? standbyBar : pos;
-  const s = segAt(pos), u = pre ? bp + STANDBY_BARS : pos - s.start, bars = pre ? STANDBY_BARS : s.bars;
+  const s = segAt(pos), u = pre ? ((bp % STANDBY_BARS) + STANDBY_BARS) % STANDBY_BARS : pos - s.start, bars = pre ? STANDBY_BARS : s.bars;
   const sec = Math.max(pos, 0) * BAR_SEC, total = timeline.total * BAR_SEC;
   const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
   const where = pre ? 'standby' : ['intro', 'end'].includes(s.kind) ? s.kind : `#${s.st + 1} ${s.coda ? 'coda' : STATEMENTS[s.st][0]} ${s.kind}`;
@@ -1539,9 +1540,11 @@ function newBus() {
   audio.filters = {};   // 伴奏の音が共有する、音色ごとのローパス（束ごとに作り直す）
 }
 
-// 音量の包絡（立ち上がって、伸ばして消えるか、弾いて減衰する）。[立ち上がりの秒数, 音が消える時刻] を返す
+// 音量の包絡（立ち上がって、伸ばして消えるか、弾いて減衰する）。[立ち上がりの秒数, 音が消える時刻] を返す。
+// 倍率は初めから 0 にしておく（GainNode の初期値は 1 で、t の手前は 1 のままなので、音の鳴り始めが時刻の誤差で 1 サンプル早いと、そこだけ素通しになってクリック音が出る）
 function envelope(gain, t, dur, peak, tb) {
   const a = Math.min(tb.attack, dur * 0.5);
+  gain.value = 0;
   gain.setValueAtTime(0, t);
   gain.linearRampToValueAtTime(peak, t + a);
   if (tb.decay) {
@@ -1629,6 +1632,7 @@ function playNoise(t, vel, type, freq, q, attack, decay) {
   filt.frequency.value = freq;
   filt.Q.value = q;
   const g = ctx.createGain();
+  g.gain.value = 0;   // 初めから 0 にしておく（envelope と同じ理由）
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(vel, t + attack);
   g.gain.setTargetAtTime(0, t + attack, decay / 3);
@@ -1728,16 +1732,22 @@ function accompInBar(bar) {
 
 // 小節 bar の音を、t0（その小節の頭の時刻）から組む
 function scheduleBar(bar, t0) {
-  if (bar < timeline.musicStart || bar >= timeline.musicEnd) return;
+  if (bar >= timeline.musicEnd) return;
   const s = segAt(bar + 0.5);
   const dyn = dynamicsAt(bar) * 10 ** (STATEMENT_GAIN_DB[s.st] / 20);
   const at = (beat) => t0 + beat * BAR_SEC / 3;
   // スネア（2 台目は加わってから）。8 分音符の頭を少し強く。メインのスネア（snare1）は旋律・伴奏の大きさ（dyn）に従わず、
   // VOLUME_START に MAIN_SNARE_GAIN_DB を掛けて回ごとに上げる。2 台目は旋律・伴奏と同じ大きさ
+  // 前奏の前（押してから前奏の頭まで）は、メインのスネアだけを、押したあとの最初の小節の頭の 0 から前奏の大きさまでフェードインさせる
+  const pre = bar < timeline.musicStart, from = Math.ceil(goBar);
   for (const id of ['snare1', 'snare2']) {
     const level = id === 'snare1' ? VOLUME_START * 10 ** (MAIN_SNARE_GAIN_DB[s.st] / 20) : dyn;
-    for (const [beat] of hitsInBar(INSTRUMENT[id], bar)) DRUMS.snare(at(beat), level * (beat % 0.5 < 0.01 ? 1 : 0.7) * (s.kind === 'final' ? 2 : 1));
+    for (const [beat] of hitsInBar(INSTRUMENT[id], bar)) {
+      const fade = pre ? ((bar + beat / 3 - from) / (timeline.musicStart - from)) ** 2 : 1;
+      DRUMS.snare(at(beat), level * fade * (beat % 0.5 < 0.01 ? 1 : 0.7) * (s.kind === 'final' ? 2 : 1));
+    }
   }
+  if (pre) return;
   // 伴奏
   const unit = BAR_SEC / 36;
   for (const [timbre, p, midi, d, n] of accompInBar(bar)) {
@@ -1793,7 +1803,8 @@ function toggleSound() {
   soundOn = !soundOn;
   if (soundOn) {
     // 待っている間なら、スネアの影が刻んでいた前奏の前の位置から進め、リズムの 2 小節の区切りで前奏に入る
-    if (standby) pos = goBar = standbyBar;
+    // （前奏の頭までが FADE_IN_MIN_BARS より短いときは、もう 1 回り前から進め、スネアの音をフェードインさせる間を取る）
+    if (standby) pos = goBar = standbyBar > -FADE_IN_MIN_BARS ? standbyBar - STANDBY_BARS : standbyBar;
     standby = false;
     playEl.style.display = 'none';
     audio.ctx.resume();
@@ -1915,15 +1926,16 @@ setupControls({
     down: () => seekStatement(-1),
     level: () => progressAt(pos),   // ゲージの位置（0..1）
   },
-  keys: { KeyM: toggleSound },   // 音を出す・止める
+  keys: { KeyM: toggleSound },   // 音を出す・止める（右下のボタンと同じ。押す前なら曲を始める）
   onResize: resize,
 });
 // 右下のボタンは常に出ているので、操作ガイドが隠れている間でもすぐに切り替える。
 // フォーカスを外し（残すと Space でも押される）、ダブルクリックで全画面にしない
 soundEl.addEventListener('click', () => { soundEl.blur(); toggleSound(); });
 soundEl.addEventListener('dblclick', (e) => e.stopPropagation());
-// 再生を始める前は、画面のどこを押しても曲を始める（リンクと、上で扱う右下のボタンを除く）
-addEventListener('click', (e) => { if (playEl.style.display !== 'none' && !soundOn && !e.target.closest('a, #sound')) toggleSound(); });
+// 再生のアイコンを押すと曲を始める（ダブルクリックで全画面にしない）
+playEl.addEventListener('click', toggleSound);
+playEl.addEventListener('dblclick', (e) => e.stopPropagation());
 
 // ---- 開始 ----
 puppetUniforms.uAtlas.value = buildAtlas();
