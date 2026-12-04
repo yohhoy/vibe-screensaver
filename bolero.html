@@ -100,11 +100,12 @@ const MAX_NOTE = 93;                 // これより高い音は 1 オクター�
 const MASTER_GAIN = 0.23;
 const REVERB_WET = 0.28;             // 響きの強さ
 const REVERB_SEC = 2.4;              // 響きの長さ（秒）
-const VOLUME_START = 0.70;           // 曲の初めの音の大きさ（終わり（MASTER_GAIN）に対する割合、0..1。緩やかなクレッシェンド）
-// 回ごとの音量の補正（dB、0 から数える。18 回）。楽器の数や音色で変わる大きさを、1 回目から 18 回目まで直線的に上がるように揃える（docs/bolero-loudness.md の計測から決めた）
+const VOLUME_START = 0.70;           // 曲の初めの音の大きさ（終わり（MASTER_GAIN）に対する割合、0..1。緩やかなクレッシェンド）。メインのスネアの大きさの基準にも使う
+// 旋律・伴奏の回ごとの補正（dB、0 から数える。18 回）。楽器の数や音色で変わる体感の大きさ（LUFS）を、1 回目から 18 回目まで直線的に上がるように揃える（docs/bolero-loudness.md の計測から決めた）
 const STATEMENT_GAIN_DB = [-8.3, -3.7, -0.6, -3.0, -0.9, -4.4, -2.4, -1.9, -4.3, -0.8, 0.2, -6.3, -4.1, -2.9, -2.8, -2.9, -2.1, -3.8];
-// メインのスネア（1 台目）の回ごとの補正（dB、0 から数える。18 回）。回が進むと -8.2 から 1.8 dB までほぼ直線に上げる（旋律・伴奏とほぼ同じ幅の上がり）
+// メインのスネア（1 台目）の回ごとの補正（dB、0 から数える。18 回）。VOLUME_START に掛け、dynamicsAt は使わない。体感の大きさが旋律・伴奏と同じ幅で直線的に上がるようにする（docs/bolero-loudness.md の計測から決めた）
 const MAIN_SNARE_GAIN_DB = [-8.2, -7.6, -7.0, -6.5, -5.9, -5.3, -4.7, -4.1, -3.5, -3.0, -2.4, -1.7, -1.1, -0.5, 0.1, 0.6, 1.3, 1.8];
+const LOUDNESS_RANGE_LU = 9.9;       // 旋律・伴奏の LUFS の、1 回目と最後の回の差（docs/bolero-loudness.md の計測値。右上の再生位置の表示にだけ使う。補正を変えたら測り直して合わせる）
 const LOOKAHEAD_BARS = 0.6;          // 何小節先までの音を組んでおくか
 const AUDIO_LATENCY = 0.05;          // 組んだ音を鳴らすまでの余裕（秒）
 // 音色。waves: 波形, ratios: 周波数の倍率, mix: 波形ごとの大きさ, cutoff: ローパスの周波数（brass は peak まで開く）,
@@ -1134,7 +1135,7 @@ function buildTimeline() {
 
 // 曲の中の進み（前奏の頭が 0、最後の和音の終わりが 1）
 const progressAt = (p) => clamp((p - timeline.musicStart) / (timeline.musicEnd - timeline.musicStart), 0, 1);
-// 曲の中の位置 p での音の大きさ（長いクレッシェンド）
+// 曲の中の位置 p での音の大きさ（緩やかなクレッシェンド。回ごとの補正 STATEMENT_GAIN_DB は scheduleBar で掛ける）
 const dynamicsAt = (p) => lerp(VOLUME_START, 1, Math.pow(progressAt(p), 1.4));
 
 function segAt(p) {
@@ -1476,7 +1477,8 @@ function updateLabels(dt) {
   }
 }
 
-// 右上の再生位置（確かめる用）: 原曲での小節、何回目と区切り、拍、経過時間、最後の音量に対する今の音量
+// 右上の再生位置（確かめる用）: 原曲での小節、何回目と区切り、拍、経過時間、最後の回に対する今の回の体感の大きさ
+// （%。LOUDNESS_RANGE_LU を 1 回目から最後の回まで直線に割り振り、10 LU で半分に聞こえるとして換算する。前奏は 1 回目と同じ）
 const positionEl = document.getElementById('position');
 function updatePosition() {
   // standby と、押してから前奏までの間は「standby」と出し、拍と小節は前奏の前の小節で数える（経過時間は 0 のまま）
@@ -1489,7 +1491,7 @@ function updatePosition() {
   const scoreBar = Math.floor(pos - timeline.musicStart) + 1;
   positionEl.textContent = `bar ${pre ? '-' : scoreBar} / ${timeline.musicEnd - timeline.musicStart}  beat ${Math.floor((bp - Math.floor(bp)) * 3) + 1}\n`
     + `${where}  ${(Math.floor(u) + 1)}/${Math.ceil(bars)}\n`
-    + `${mmss(sec)} / ${mmss(total)}  vol ${pre || s.kind === 'end' ? '-' : Math.round(dynamicsAt(pos) * 100) + '%'}`;
+    + `${mmss(sec)} / ${mmss(total)}  vol ${pre || s.kind === 'end' ? '-' : Math.round(100 * 2 ** (-LOUDNESS_RANGE_LU * (LAST_ST - s.st) / LAST_ST / 10)) + '%'}`;
 }
 
 // ---- 音 ----
@@ -1730,7 +1732,8 @@ function scheduleBar(bar, t0) {
   const s = segAt(bar + 0.5);
   const dyn = dynamicsAt(bar) * 10 ** (STATEMENT_GAIN_DB[s.st] / 20);
   const at = (beat) => t0 + beat * BAR_SEC / 3;
-  // スネア（2 台目は加わってから）。8 分音符の頭を少し強く。メインのスネア（snare1）は曲の初めの大きさから MAIN_SNARE_GAIN_DB で直線に上げる、2 台目は旋律と同じ大きさ
+  // スネア（2 台目は加わってから）。8 分音符の頭を少し強く。メインのスネア（snare1）は旋律・伴奏の大きさ（dyn）に従わず、
+  // VOLUME_START に MAIN_SNARE_GAIN_DB を掛けて回ごとに上げる。2 台目は旋律・伴奏と同じ大きさ
   for (const id of ['snare1', 'snare2']) {
     const level = id === 'snare1' ? VOLUME_START * 10 ** (MAIN_SNARE_GAIN_DB[s.st] / 20) : dyn;
     for (const [beat] of hitsInBar(INSTRUMENT[id], bar)) DRUMS.snare(at(beat), level * (beat % 0.5 < 0.01 ? 1 : 0.7) * (s.kind === 'final' ? 2 : 1));
