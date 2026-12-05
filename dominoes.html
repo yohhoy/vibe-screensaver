@@ -229,8 +229,10 @@ const GRAVITY = 18;               // 崩れる部品の落ち方（加速度）
 // 強度（倒れる波の速さの倍率）
 const MIN_SPEED = 0.5, MAX_SPEED = 2, SPEED_STEP = 2 ** (1 / 3);
 
-const REBASE_X = 1200;            // 先頭がここまで進んだら、座標を原点の近くへ戻す（GPU の float の精度のため）
-const REBASE_STEP = 240 * 49;     // 戻す量（線の単位。床の模様の x の周期の倍数で、ドットの格子の周期の倍数にもなる）
+// 座標の付け替え。ドミノはインスタンスの行列に世界の座標を持つので、GPU の float で引き算するときの誤差が座標の大きさに比例する。
+// 座標が 1000 ほどになると、ドミノのふちのドットが 4 コマに 1 回ほど入れ替わってちらつくので、座標を 100 ほどまでに抑える
+const REBASE_X = 100;             // 先頭がここまで進んだら、座標を原点の近くへ戻す
+const REBASE_STEP = 240 * 4;      // 戻す量（線の単位。床の模様の x の周期の倍数で、ドットの格子の周期の倍数にもなる）
 
 // ---- ユーティリティ ----
 const DOT = D_H * Math.cos(degToRad(CAM_ELEVATION)) / DOMINO_DOTS;   // 1 ドットの、画面の縦横の方向での長さ
@@ -285,8 +287,12 @@ const FLOOR_FRAG_DECL = /* glsl */`
   uniform vec2 uDotOffset;
   uniform float uLineFade;   // カメラが回っている間に床の線を薄める度合い（0..1）
   uniform float uFloorCells; // 座標の付け替えで戻した、コートの区画の数
-  const vec3 COURT_COLORS[3] = vec3[3](${COURT_COLORS.map(vec3).join(', ')});
-  float hash1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+  const vec3 COURT_COLORS[${COURT_COLORS.length}] = vec3[${COURT_COLORS.length}](${COURT_COLORS.map(vec3).join(', ')});
+  // 整数の組 (a, b) から作る乱数（0..1）。sin を使う乱数と違い、足し算の順番や丸めで値が変わらない
+  float hash2(float a, float b) {
+    uvec2 q = uvec2(ivec2(a, b)) * uvec2(1597334673u, 3812015801u);
+    return float(((q.x ^ q.y) * 1597334673u) >> 8) / 16777216.0;
+  }
   ${WINDOW_DECL}
   float bayer4(vec2 p) {
     const float B[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
@@ -305,30 +311,31 @@ const FLOOR_FRAG = /* glsl */`
     vec2 p = (floor(floorPattern(vFloorPos) * 4.0) + 0.5) / 4.0;
     float bw = ${glsl(BOARD_WIDTH)};
     float row = floor(p.y / bw);
-    float off = floor(hash1(row) * ${glsl(BOARD_LENGTH)});
+    float off = floor(hash2(row, -1.0) * ${glsl(BOARD_LENGTH)});
     float seam = max(step(mod(p.y, bw), 1.0), step(mod(p.x + off, ${glsl(BOARD_LENGTH)}), 1.0));
     // 板の色むらと区画の乱数は、番号に座標の付け替えで戻した区画の数（uFloorCells）を足して引き、付け替えの前後で変えない
     float court = ${glsl(COURT_X_PERIOD)};
-    vec3 col = ${vec3(FLOOR_COLOR)} * (0.95 + 0.1 * (1.0 - uLineFade) * hash1(row * 7.13 + floor((p.x + off) / ${glsl(BOARD_LENGTH)}) + uFloorCells * ${glsl(COURT_X_PERIOD / BOARD_LENGTH)}));
+    vec3 col = ${vec3(FLOOR_COLOR)} * (0.95 + 0.1 * (1.0 - uLineFade) * hash2(row, floor((p.x + off) / ${glsl(BOARD_LENGTH)}) + uFloorCells * ${glsl(COURT_X_PERIOD / BOARD_LENGTH)}));
     col = mix(col, ${vec3(SEAM_COLOR)}, seam * (1.0 - ${glsl(TURN_SEAM_FADE)} * uLineFade));
-    col = mix(col, ${vec3(COURT_WHITE)}, step(abs(abs(p.y) - ${glsl(COURT_Z)}), 1.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    float lineAmount = 1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade;   // コートの線の濃さ（カメラが回っている間は薄める）
+    col = mix(col, ${vec3(COURT_WHITE)}, step(abs(abs(p.y) - ${glsl(COURT_Z)}), 1.0) * lineAmount);
     // いちばん近い区画の境目の色の線（位置・色・有無は区画ごと）と、帯の中心と交わる所の円（中を塗る）
     float kb = floor(p.x / court + 0.5);
     float hb = kb + uFloorCells;
-    float cx = p.x - kb * court - floor((hash1(hb) - 0.5) * ${glsl(2 * COURT_JITTER)} + 0.5) - 1.0;
-    float hasLine = step(hash1(hb + 0.41), ${glsl(COURT_LINE_P)});
-    vec3 lineCol = COURT_COLORS[int(hash1(hb + 0.67) * 2.999)];
+    float cx = p.x - kb * court - floor((hash2(hb, 0.0) - 0.5) * ${glsl(2 * COURT_JITTER)} + 0.5) - 1.0;
+    float hasLine = step(hash2(hb, 1.0), ${glsl(COURT_LINE_P)});
+    vec3 lineCol = COURT_COLORS[int(hash2(hb, 2.0) * ${glsl(COURT_COLORS.length - 0.001)})];
     float rc = length(vec2(cx, p.y));
-    col = mix(col, lineCol, hasLine * step(abs(cx), 1.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
-    float hasCircle = hasLine * step(hash1(hb + 0.83), ${glsl(COURT_CIRCLE_P)});
+    col = mix(col, lineCol, hasLine * step(abs(cx), 1.0) * lineAmount);
+    float hasCircle = hasLine * step(hash2(hb, 3.0), ${glsl(COURT_CIRCLE_P)});
     col = mix(col, lineCol, hasCircle * step(rc, ${glsl(CENTER_DOT)}));
     // 区画の中ほどで白線から張り出す弧（有無は区画ごと）
     float ka = floor(p.x / court);
     float ax = p.x - ka * court - court * 0.5;
     float ra = length(vec2(ax, ${glsl(COURT_Z)} - abs(p.y)));
-    float hasArc = step(hash1(ka + uFloorCells + 0.29), ${glsl(COURT_ARC_P)});
+    float hasArc = step(hash2(ka + uFloorCells, 4.0), ${glsl(COURT_ARC_P)});
     float curve = max(hasCircle * step(abs(rc - ${glsl(CENTER_CIRCLE)}), 1.0), hasArc * step(abs(ra - ${glsl(ARC_RADIUS)}), 1.0) * step(abs(p.y), ${glsl(COURT_Z)}));
-    col = mix(col, ${vec3(COURT_WHITE)}, curve * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    col = mix(col, ${vec3(COURT_WHITE)}, curve * lineAmount);
     diffuseColor.rgb = col;
     // 窓の光。ふちは網点で薄れさせる（網点の模様は、画面の位置にカメラの丸めた位置を足して決める）
     extraLight = ${glsl(WINDOW_LIGHT)} * step(bayer4(gl_FragCoord.xy + uDotOffset), windowLight(p));
@@ -406,6 +413,13 @@ sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
 sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.02;
 scene.add(sun, sun.target);
+// 影の描画先の横・縦の軸（光の向きだけで決まる。影を影のドットの格子にそろえるのに使う）
+const SHADOW_R = new THREE.Vector3(), SHADOW_U = new THREE.Vector3();
+{
+  const m = new THREE.Matrix4().lookAt(SUN_DIR, new THREE.Vector3(), UP);
+  SHADOW_R.setFromMatrixColumn(m, 0);
+  SHADOW_U.setFromMatrixColumn(m, 1);
+}
 
 // 描画先（低い解像度）と最後の処理
 let target = null;
@@ -1452,11 +1466,7 @@ function updateCamera(dt) {
   while (camEvents.length && camEvents[0].t <= simTime) {
     const e = camEvents.shift();
     if (turn) continue;
-    if (e.kind === 'orbit') {
-      turn = { from: yaw, delta: randSign() * Math.PI / 2, start: realTime, dur: ORBIT_SECONDS };
-    } else {
-      turn = { from: yaw, delta: randSign() * Math.PI / 2, start: realTime, dur: TURN_SECONDS };
-    }
+    turn = { from: yaw, delta: randSign() * Math.PI / 2, start: realTime, dur: e.kind === 'orbit' ? ORBIT_SECONDS : TURN_SECONDS };
   }
   if (turn) {
     const u = Math.min((realTime - turn.start) / turn.dur, 1);
@@ -1483,26 +1493,20 @@ function placeCamera() {
   camera.updateMatrixWorld();
   postMaterial.uniforms.uFrac.value.set(pr - sr, pu - su);
   dotOffset.value.set(((sr % 4) + 4) % 4, ((su % 4) + 4) % 4);
-  // 影もカメラと同じように、影のドットの格子にそろう位置で追う
+  // 影もカメラと同じように、影のドットの格子にそろう位置で追う。格子は座標の付け替えで戻した量を足した元の座標でそろえる
+  // （戻す量は影のドットの整数倍ではないので、そろえないと付け替えのたびに影のふちがずれる）
   const texel = (sun.shadow.camera.right - sun.shadow.camera.left) / SHADOW_MAP;
-  sun.position.copy(camPivot).addScaledVector(SUN_DIR, 40);
-  sun.target.position.copy(camPivot);
-  sun.updateMatrixWorld();
-  sun.target.updateMatrixWorld();
-  sun.shadow.camera.position.copy(sun.position);
-  sun.shadow.camera.lookAt(camPivot);
-  sun.shadow.camera.updateMatrixWorld();
-  _R.setFromMatrixColumn(sun.shadow.camera.matrixWorld, 0);
-  _U.setFromMatrixColumn(sun.shadow.camera.matrixWorld, 1);
-  const lr = camPivot.dot(_R) / texel, lu = camPivot.dot(_U) / texel;
-  _v.copy(_R).multiplyScalar((Math.round(lr) - lr) * texel).addScaledVector(_U, (Math.round(lu) - lu) * texel);
-  sun.position.add(_v);
-  sun.target.position.add(_v);
+  _off.copy(camPivot).x += floorCells.value * COURT_X_PERIOD * LINE_UNIT;
+  const lr = _off.dot(SHADOW_R) / texel, lu = _off.dot(SHADOW_U) / texel;
+  _v.copy(SHADOW_R).multiplyScalar((Math.round(lr) - lr) * texel).addScaledVector(SHADOW_U, (Math.round(lu) - lu) * texel);
+  sun.target.position.copy(camPivot).add(_v);
+  sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 40);
   floor.position.set(Math.round(camPivot.x / FLOOR_STEP) * FLOOR_STEP, 0, Math.round(camPivot.z / FLOOR_STEP) * FLOOR_STEP);
 }
 
 // ---- 座標の付け替え ----
-// 先頭が遠くへ進んだら、すべてを -x へ戻す。床の模様の周期とドットの格子の周期の倍数だけ戻すので、絵は変わらない
+// 先頭が遠くへ進んだら、すべてを -x へ戻す。床の模様の周期とドットの格子の周期の倍数だけ戻し、床の乱数と影の格子は
+// 戻した量（floorCells）を足して決めるので、絵は変わらない
 function rebase() {
   const s = REBASE_STEP * LINE_UNIT;
   for (const d of live) {
@@ -1521,6 +1525,8 @@ function rebase() {
   path.x -= s; path.nextGimmickX -= s; path.nextTurnX -= s; path.sideX -= s;
   camPivot.x -= s;
   floorCells.value += REBASE_STEP / COURT_X_PERIOD;
+  // このコマのカメラ・光・床の板は付け替えの前に置いたので、置き直す（置き直さないと、1 コマだけ何も無い床が映る）
+  placeCamera();
 }
 
 // ---- 開始の状態 ----
