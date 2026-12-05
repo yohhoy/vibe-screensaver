@@ -494,6 +494,9 @@ const dominoMesh = new THREE.InstancedMesh(dominoGeometry, shadedMaterial({ colo
 }), MAX_DOMINOES);
 dominoMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 dominoMesh.castShadow = dominoMesh.receiveShadow = true;
+// 影の深度の素材を専用にする。three.js が全物体で共用する素材のままだと、振り子の枠などの普通の Mesh と交互に描くたびに
+// インスタンス用かどうかが入れ替わり、毎フレームシェーダーのキーを作り直してゴミを出す
+dominoMesh.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
 dominoMesh.frustumCulled = false;
 dominoMesh.setColorAt(0, new THREE.Color());
 scene.add(dominoMesh);
@@ -576,8 +579,10 @@ function fallAngle(d, tau) {
 
 // 次のドミノを押して倒すドミノの角度（大きくなるドミノと、平均台の階段で使う）。当たるまでは普通に倒れ、当たったあとは、
 // 次のドミノのそのときの角度に対して、重ならない角度で止める。次のドミノが大きいほどゆっくり倒れ始めるので、
-// 押す側も当たったところで傾く速さが落ち、次のドミノに食い込まない
+// 押す側も当たったところで傾く速さが落ち、次のドミノに食い込まない。
+// 列の手前のドミノから先のドミノの角度を順にたどるので、同じ時刻の角度は控えて使い回す
 function pushingAngle(d, tau) {
+  if (d.memoTime === simTime) return d.memoAngle;
   const tc = fallTime(d);
   const free = Math.min(hitAngle(d) * (tau / tc) ** 2, Math.PI / 2);   // 押すものが無いときの角度（だんだん速く倒れる）
   if (tau <= tc) return free;
@@ -585,13 +590,17 @@ function pushingAngle(d, tau) {
   const tauB = d.hit + tau - b.hit;   // 次のドミノが当たってからの時間
   const limit = contactLimit(d, b, tauB > 0 ? fallAngle(b, tauB) : 0);
   if (b.done && free >= limit) d.done = true;
-  return Math.min(free, limit);
+  d.memoTime = simTime;
+  return d.memoAngle = Math.min(free, limit);
 }
 
 // ドミノ a が、角度 thetaB まで倒れたドミノ b に重ならない、いちばん大きな角度。
 // 列は +x を向いているので、進む向き（x）と高さ（a の軸からの y）の面で考える。どちらも前の下の辺を軸に倒れる。
 // a の前の面（軸から頭の前の角まで）と b の背の面（下の辺から上の辺まで）が交わらないようにする。当たり方は 2 通りある:
 // a の頭の角が b の背の面に当たる（倒れ始め）、b の背の面の端の辺が a の前の面に当たる（b が大きく倒れたあと。a は辺にもたれて少し浮く）
+// 辺の点 (x, y)（a の倒れる軸から）が、角度 (sin s, cos c)・長さ h の a の前の面より前にあるか、面の範囲の外にあるか。
+// 配列で 2 点を回すと毎回ゴミが出るので、関数にして 2 回呼ぶ
+const edgeClear = (x, y, s, c, h) => { const t = x * s + y * c; return !(t >= 0 && t <= h && x * c - y * s < 0); };
 function contactLimit(a, b, thetaB) {
   const ha = D_H * a.sc, hb = D_H * b.sc, ta = D_T * a.sc, tb = D_T * b.sc;
   const pa = a.x + ta / 2, pb = b.x + tb / 2;   // 倒れる軸の x
@@ -605,11 +614,7 @@ function contactLimit(a, b, thetaB) {
     const along = (cx - qx) * sb + (cy - qy) * cb;
     if (along >= 0 && along <= hb && (cx - qx) * -cb + (cy - qy) * sb < 0) return false;
     // b の背の面の端の辺が a の前の面の範囲にあれば、前の面より前（(cos, −sin) の側）にあること
-    for (const [x, y] of [[qx, qy], [ex, ey]]) {
-      const t = (x - pa) * s + y * c;
-      if (t >= 0 && t <= ha && (x - pa) * c - y * s < 0) return false;
-    }
-    return true;
+    return edgeClear(qx - pa, qy, s, c, ha) && edgeClear(ex - pa, ey, s, c, ha);
   };
   if (clear(Math.PI / 2)) return Math.PI / 2;
   let lo = 0, hi = Math.PI / 2;
