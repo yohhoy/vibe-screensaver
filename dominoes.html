@@ -21,7 +21,7 @@
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, pick, pickOtherIndex, IS_TOUCH, setupControls, logPosition } = Common;
+const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, pick, pickOtherIndex, seededRandom, IS_TOUCH, setupControls, logPosition } = Common;
 const { smoothstep, lerp, degToRad } = THREE.MathUtils;
 
 // ---- 設定 ----
@@ -67,15 +67,19 @@ const FLOOR_STEP = 8;             // 床の板をカメラに合わせて動か�
 const FLOOR_COLOR = [0.80, 0.60, 0.37];
 const SEAM_COLOR = [0.62, 0.44, 0.27];
 const COURT_WHITE = [0.95, 0.94, 0.90];
-const COURT_BLUE = [0.22, 0.46, 0.80];
+const COURT_COLORS = [[0.22, 0.46, 0.80], [0.25, 0.58, 0.36], [0.82, 0.32, 0.26]];   // 色の線と円の色（区画ごとにどれか）
 // 床の模様の長さは、線の単位（方位 45° で線がちょうど 1 ドットの太さになる幅）の整数倍で決める
 const BOARD_WIDTH = 6;            // 床板の幅（線の単位）
 const BOARD_LENGTH = 40;          // 床板の長さ（線の単位）
 const COURT_Z = 74;               // 白線の位置（列の帯の中心からの横の距離。線の単位）
-const COURT_X_PERIOD = 240;       // 色の線（列を横切る）の間隔（線の単位）
+const COURT_X_PERIOD = 240;       // 色の線（列を横切る）を置く区画の長さ（線の単位）。線・円・弧は区画ごとに乱数で変え、同じ形を繰り返さない
+const COURT_JITTER = 40;          // 色の線の位置を区画の境目からずらす最大の量（線の単位。±）
+const COURT_LINE_P = 0.75;        // 区画の境目に色の線を引く割合
+const COURT_CIRCLE_P = 0.5;       // 色の線に円を描く割合
+const COURT_ARC_P = 0.45;         // 区画の中ほどに白線から弧を張り出す割合
 const CENTER_CIRCLE = 36;         // 色の線と帯の中心の交わる所に描く円の半径（線の単位）
 const CENTER_DOT = 12;            // その中を塗る円の半径（線の単位）
-const ARC_RADIUS = 54;            // 白線から帯の中心の側へ張り出す弧の半径（線の単位。色の線と色の線の中ほどに描く）
+const ARC_RADIUS = 54;            // 白線から帯の中心の側へ張り出す弧の半径（線の単位。区画の中ほどに描く）
 // 窓の光: 縦長の窓が並んだ形。列を横切る向きに長く伸び、桟の影で 2 × 3 枚に分かれる
 const WINDOW_PERIOD = [120, 300]; // 窓の光の並びの間隔（x, z。線の単位。x は REBASE_STEP を割り切る値にする）
 const WINDOW_SIZE = [48, 150];    // 窓の光の大きさ（x, z。線の単位）
@@ -89,6 +93,17 @@ const D_W = 0.5, D_H = 1, D_T = 0.2;   // 幅・高さ・厚み
 const SPACING = 0.6;              // 標準の間隔
 const WAVE_SPEED = 4.8;           // 倒れる波の速さ（標準の間隔のとき、強度 1。1 秒あたりの長さ）
 const MAX_DOMINOES = 6000;
+// 使わなかったドミノ: 仕掛けの合間に、白線の外へときどき置く（積んだ山・並べかけの短い列・散らばった数枚）
+const SPARE_COUNT = [3, 6];       // 仕掛けの合間 1 つに置く所の数
+const SPARE_Z = [8.4, 10];        // 置く所（帯の中心からの横の距離）
+const SPARE_CLEAR = 4;            // 仕掛けの終わりから、これだけ先までは置かない（崩れた部品と重ねない）
+const SPARE_ROW_P = 0.35;         // 並べかけの短い列にする割合（残りは寝かせたドミノ）
+const SPARE_ROW = [3, 6];         // 並べかけの短い列の枚数
+const SPARE_FLAT = [2, 4];        // 寝かせたドミノの枚数
+const SPARE_FLAT_GAP = 1.1;       // 床に散らばらせるときの、寝かせたドミノの間隔（積んだ山では 0）
+const SPARE_SHIFT = 0.3;          // 寝かせたドミノの 1 枚ずつの位置のずれ（幅。±半分）
+const SPARE_TURN = 1.2;           // 寝かせたドミノの 1 枚ずつの向きのずれ（ラジアンの幅。±半分）
+const SPARE_SEED = 7;             // 置き方を決める専用の乱数の種
 const DOMINO_COLORS = ['#ec6258', '#f49242', '#eac449', '#54b25f', '#2485e4', '#6b5ec6', '#b063ca'];   // 虹の 7 色（赤・橙・黄・緑・青・藍・紫）。
 const STRIPE = [20, 40];          // 同じ色が続く枚数
 const LAST_FALL = 1.5;            // 行き止まりのドミノが伏せるまでの時間（標準の間隔で次に当たるまでの時間に対する倍率）
@@ -269,6 +284,8 @@ const FLOOR_FRAG_DECL = /* glsl */`
   varying vec2 vFloorPos;
   uniform vec2 uDotOffset;
   uniform float uLineFade;   // カメラが回っている間に床の線を薄める度合い（0..1）
+  uniform float uFloorCells; // 座標の付け替えで戻した、コートの区画の数
+  const vec3 COURT_COLORS[3] = vec3[3](${COURT_COLORS.map(vec3).join(', ')});
   float hash1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
   ${WINDOW_DECL}
   float bayer4(vec2 p) {
@@ -290,17 +307,27 @@ const FLOOR_FRAG = /* glsl */`
     float row = floor(p.y / bw);
     float off = floor(hash1(row) * ${glsl(BOARD_LENGTH)});
     float seam = max(step(mod(p.y, bw), 1.0), step(mod(p.x + off, ${glsl(BOARD_LENGTH)}), 1.0));
-    vec3 col = ${vec3(FLOOR_COLOR)} * (0.95 + 0.1 * (1.0 - uLineFade) * hash1(row * 7.13 + floor((p.x + off) / ${glsl(BOARD_LENGTH)})));
+    // 板の色むらと区画の乱数は、番号に座標の付け替えで戻した区画の数（uFloorCells）を足して引き、付け替えの前後で変えない
+    float court = ${glsl(COURT_X_PERIOD)};
+    vec3 col = ${vec3(FLOOR_COLOR)} * (0.95 + 0.1 * (1.0 - uLineFade) * hash1(row * 7.13 + floor((p.x + off) / ${glsl(BOARD_LENGTH)}) + uFloorCells * ${glsl(COURT_X_PERIOD / BOARD_LENGTH)}));
     col = mix(col, ${vec3(SEAM_COLOR)}, seam * (1.0 - ${glsl(TURN_SEAM_FADE)} * uLineFade));
     col = mix(col, ${vec3(COURT_WHITE)}, step(abs(abs(p.y) - ${glsl(COURT_Z)}), 1.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
-    col = mix(col, ${vec3(COURT_BLUE)}, step(mod(p.x, ${glsl(COURT_X_PERIOD)}), 2.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
-    // 色の線と帯の中心の交わる所の円（中を塗る）と、白線から張り出す弧
-    float cx = mod(p.x - 1.0 + ${glsl(COURT_X_PERIOD / 2)}, ${glsl(COURT_X_PERIOD)}) - ${glsl(COURT_X_PERIOD / 2)};
+    // いちばん近い区画の境目の色の線（位置・色・有無は区画ごと）と、帯の中心と交わる所の円（中を塗る）
+    float kb = floor(p.x / court + 0.5);
+    float hb = kb + uFloorCells;
+    float cx = p.x - kb * court - floor((hash1(hb) - 0.5) * ${glsl(2 * COURT_JITTER)} + 0.5) - 1.0;
+    float hasLine = step(hash1(hb + 0.41), ${glsl(COURT_LINE_P)});
+    vec3 lineCol = COURT_COLORS[int(hash1(hb + 0.67) * 2.999)];
     float rc = length(vec2(cx, p.y));
-    float ax = mod(p.x, ${glsl(COURT_X_PERIOD)}) - ${glsl(COURT_X_PERIOD / 2)};
+    col = mix(col, lineCol, hasLine * step(abs(cx), 1.0) * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
+    float hasCircle = hasLine * step(hash1(hb + 0.83), ${glsl(COURT_CIRCLE_P)});
+    col = mix(col, lineCol, hasCircle * step(rc, ${glsl(CENTER_DOT)}));
+    // 区画の中ほどで白線から張り出す弧（有無は区画ごと）
+    float ka = floor(p.x / court);
+    float ax = p.x - ka * court - court * 0.5;
     float ra = length(vec2(ax, ${glsl(COURT_Z)} - abs(p.y)));
-    float curve = max(step(abs(rc - ${glsl(CENTER_CIRCLE)}), 1.0), step(abs(ra - ${glsl(ARC_RADIUS)}), 1.0) * step(abs(p.y), ${glsl(COURT_Z)}));
-    col = mix(col, ${vec3(COURT_BLUE)}, step(rc, ${glsl(CENTER_DOT)}));
+    float hasArc = step(hash1(ka + uFloorCells + 0.29), ${glsl(COURT_ARC_P)});
+    float curve = max(hasCircle * step(abs(rc - ${glsl(CENTER_CIRCLE)}), 1.0), hasArc * step(abs(ra - ${glsl(ARC_RADIUS)}), 1.0) * step(abs(p.y), ${glsl(COURT_Z)}));
     col = mix(col, ${vec3(COURT_WHITE)}, curve * (1.0 - ${glsl(TURN_LINE_FADE)} * uLineFade));
     diffuseColor.rgb = col;
     // 窓の光。ふちは網点で薄れさせる（網点の模様は、画面の位置にカメラの丸めた位置を足して決める）
@@ -437,11 +464,13 @@ function updateTargetSize() {
 // 光の当たり方を段に丸める素材
 const dotOffset = { value: new THREE.Vector2() };
 const lineFade = { value: 0 };
+const floorCells = { value: 0 };
 function shadedMaterial(params, patch) {
   const m = new THREE.MeshLambertMaterial(params);
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uDotOffset = dotOffset;
     sh.uniforms.uLineFade = lineFade;
+    sh.uniforms.uFloorCells = floorCells;
     if (patch) patch(sh);
     else sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + SHADE_DECL);
     sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', SHADE_QUANTIZE);
@@ -756,6 +785,35 @@ function curveSegment() {
   for (let i = 0; i < n; i++) step(path, steer(path, 0, 0.3));
 }
 
+// 使わなかったドミノを、本線の x0..x1 の脇の白線の外に、範囲を等分して何か所か置く。専用の乱数を使い、ジオメトリや素材も
+// 作らない（ドミノの枠を割り当てるだけ）ので、Math.random を引く回数は変わらない
+const spareRandom = seededRandom(SPARE_SEED);
+const spareIntIn = ([a, b]) => a + Math.floor(spareRandom() * (b - a + 1));
+// 初めから床に伏せて止まっている部品
+const restPiece = (p, q, body) => addPiece(p, q, p.clone(), q, -Infinity, 1, body);
+function placeSpares(x0, x1) {
+  const r = spareRandom;
+  const count = spareIntIn(SPARE_COUNT);
+  for (let k = 0; k < count && x1 > x0; k++) {
+    const x = lerp(x0, x1, (k + r()) / count), z = (r() < 0.5 ? -1 : 1) * lerp(SPARE_Z[0], SPARE_Z[1], r());
+    const body = color(DOMINO_COLORS[Math.floor(r() * DOMINO_COLORS.length)]);
+    if (r() < SPARE_ROW_P) {
+      // 並べかけの短い列（帯の中心へ伸びないよう、進む向きに沿わせる）
+      const h = (r() < 0.5 ? 0 : Math.PI) + (r() - 0.5) * 0.8, n = spareIntIn(SPARE_ROW);
+      for (let i = 0; i < n; i++) addDomino(x + i * SPACING * Math.cos(h), z + i * SPACING * Math.sin(h), h, body);
+    } else {
+      // 寝かせたドミノ。半分は積んだ山、半分は床に横並びに散らばらせる（重ならないよう間を空ける）。
+      // 1 枚ずつ向きと位置を大きくずらし、山では段ごとのふちが見えるようにする
+      const h = r() * TAU, m = spareIntIn(SPARE_FLAT), gap = r() < 0.5 ? 0 : SPARE_FLAT_GAP;
+      for (let i = 0; i < m; i++) {
+        const o = (i - (m - 1) / 2) * gap;
+        restPiece(new THREE.Vector3(x - o * Math.sin(h) + (r() - 0.5) * SPARE_SHIFT, gap ? D_T / 2 : D_T * (i + 0.5), z + o * Math.cos(h) + (r() - 0.5) * SPARE_SHIFT),
+          flatQ(h + (r() - 0.5) * SPARE_TURN), body);
+      }
+    }
+  }
+}
+
 // 横の列の仕掛けの脇を通る間: 帯の中心の近くを、ゆるく揺れながら進む
 function calmSegment() {
   const zt = rand(-SIDE_CALM, SIDE_CALM);
@@ -801,6 +859,7 @@ function extendPath(untilX) {
       GIMMICKS[lastGimmick]();
       const gap = randIn(GIMMICK_GAP) * WAVE_SPEED;
       path.nextGimmickX = path.x + gap;
+      placeSpares(Math.max(path.x, path.sideX) + SPARE_CLEAR, path.nextGimmickX);
       const turnX = path.x + gap * rand(0.35, 0.65);
       path.nextTurnX = ++path.gaps % TURN_EVERY ? Infinity : turnX;
       camEvents.sort((a, b) => a.t - b.t);
@@ -1461,6 +1520,7 @@ function rebase() {
   for (const c of props) { c.x -= s; c.group.position.x -= s; }
   path.x -= s; path.nextGimmickX -= s; path.nextTurnX -= s; path.sideX -= s;
   camPivot.x -= s;
+  floorCells.value += REBASE_STEP / COURT_X_PERIOD;
 }
 
 // ---- 開始の状態 ----
