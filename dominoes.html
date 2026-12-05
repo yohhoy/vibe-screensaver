@@ -822,7 +822,7 @@ const fallDuration = (height) => Math.sqrt(2 * Math.max(height, 0.05) / GRAVITY)
 
 // ウォール（横の列）: いちばん下の段は普通の列。その上に、寝かせたドミノと立てたドミノを交互に重ねる
 function buildWall(cur) {
-  const n = randIntIn(WALL_COLUMNS);
+  const n = randIntIn(WALL_COLUMNS) & ~1;   // 上の段の板を柱 2 本ごとに渡すので偶数にする
   const tiers = randIntIn(WALL_TIERS);
   const x0 = cur.x + SPACING, z0 = cur.z;
   const tierColors = Array.from({ length: tiers }, (_, j) => colorAfter(j + 1));
@@ -845,10 +845,11 @@ function buildWall(cur) {
     if (j > 0) {
       for (let i = 0; i < n; i++) fall(new THREE.Vector3(x0 + i * SPACING, y + D_H / 2, z0), standQ(0), j, tierColors[j]);
     }
-    // 段の上に寝かせたドミノを、端から端までつなげて渡す（段ごとに継ぎ目をずらす）
-    const shift = (j % 2) * 0.5;
-    for (let u = -0.25 + shift; u < length + 0.25; u += D_H + 0.05) {
-      fall(new THREE.Vector3(x0 + u + D_H / 2, y + D_H + D_T / 2, z0), flatQ(0), j + 0.5, tierColors[j]);
+    // 段の上に寝かせたドミノを、柱 2 本ごとに 1 枚ずつ渡す（どの板も 2 本の柱に載り、片側だけで浮いて見えない）。
+    // 段ごとに板を ±0.15 ずらして継ぎ目をずらす（両端の板の、端の柱からのはみ出しは 0.05 と 0.35 が段ごとに入れ替わる）
+    const off = j % 2 ? -0.15 : 0.15;
+    for (let k = 0; k < n / 2; k++) {
+      fall(new THREE.Vector3(x0 + (2 * k + 0.5) * SPACING + off, y + D_H + D_T / 2, z0), flatQ(0), j + 0.5, tierColors[j]);
     }
   }
   // いちばん上の段が床に落ちきる時刻と、壁の奥の端
