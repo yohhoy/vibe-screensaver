@@ -9,7 +9,7 @@
 
 ## 大きなファイルの読み方
 
-- 作品の HTML は大きい（1000〜2000 行を超える）ので全文を読まない。`grep -n '^// ----' <file>.html` で節の行番号を出し、`Read` の offset・limit で関係する節だけを読む。節が長いときは `grep -n '^function\|^const [A-Z_]* =' <file>.html` で関数・定数の位置を出し、要る関数だけを読む。数百行をまとめて読まない。
+- 作品の HTML は大きいので全文を読まない。`grep -n '^// ----' <file>.html` で節の行番号を出し、`Read` の offset・limit で関係する節だけを読む。節が長いときは `grep -n '^function\|^const [A-Z_]* =' <file>.html` で関数・定数の位置を出し、要る関数だけを読む。数百行をまとめて読まない。
 - 作品の HTML は `sed -n` や `cat` で読まず、`Read` で読む（`Read` でないと `.claude/rules/` の案内が出ない）。
 - 作品の仕様（`docs/specs/*.md`）も全文を読まない。冒頭の概要と `grep -n '^#'` の見出しを見て、関係する節だけを読む。見た目の調整だけなら「描き方」は読まなくてよい。
 - ツールの出力やログは全文を見ず、`grep -E 'Uncaught|Error'` などで要るところに絞って見る。tools のスクリプトは失敗すると `Error:` で始まる行を出すので、絞るパターンに `Error` を必ず入れる。
@@ -22,7 +22,6 @@
 ## ツール
 
 - 動画・静止画の書き出し（video-export.mjs）、変更前後の比較（video-compare.mjs）、画像の切り出し・並べ・明るさ（img.mjs）、音の書き出しと聴き比べ・音付きの動画（audio-export.mjs）の使い方は [docs/video.md](docs/video.md) にある。スキルにコマンドが書いてあるときはそのまま使い、docs/video.md は読まない。スキルに無い使い方をするとき・引数を変えるとき・失敗したときだけ、`grep -n '^#' docs/video.md` で見出しを出し、関係する節を読む。画像の加工に ffmpeg のフィルタや PIL を手で組まない。
-- 音を変えたときにユーザに聴き比べてもらうには、`node tools/audio-export.mjs bolero --statements <回> --base <版> --out <scratchpad>/cmp.wav --open` で前後をつないだ WAV を作って開く。音を手で録音したり、変更前の HTML を作業ツリーに書き出したりしない。
 - GPU の負荷と JS の時間（bench.mjs）は、指示があったときだけ測る。測るときは先に [docs/performance.md](docs/performance.md) を読む。
 
 ## 画像の確かめ方
