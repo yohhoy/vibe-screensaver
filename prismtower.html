@@ -20,7 +20,7 @@
 </div>
 <script type="module">
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 // 共通の入力・UI と小さな関数（common.js）
 const { TAU, clamp, rand, randIntIn, pick, pickOtherIndex, randSign, randomInterval, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls, compactHdrFormat } = Common;
@@ -42,9 +42,16 @@ const POLY_R = { tri: 0.62, pent: 0.55, hex: 0.53 };   // 角柱の外接円の�
 const BEVEL = 0.025;              // 面取りの半径
 const DEVICE_GAP = [3, 6];        // プリズムの階とレンズの階の間にはさむ階の数
 const MIRROR_GAP = [8, 15];       // 鏡の階の間隔（階）
-const ARM_X = 3.1;                // 鏡の階の腕木の先の鏡の位置（塔の軸から）
+const ARM_X = 3.1;                // 鏡の階の外の鏡の位置（塔の軸から）
+const MIRROR_SIZE = [0.72, 1];    // 鏡の板の長さ（光が折れる面の中）・幅（虹色の 7 本が並ぶ z の向き。にじみと光の玉まで受け止める）
+const MIRROR_RAINBOW_SPOT_SIZE = 0.4;   // 虹色の光が鏡で折れ返るところの、7 本それぞれの色の玉の大きさ
+const MIRROR_SPOT_SIZE = 0.8;     // 鏡で光が折れ返るところの光の玉の大きさ（筋の折れ目のつなぎ目を隠す。鏡の表の側だけに出す）
 const MIRROR_Y = [0.3, 0.72];     // 鏡の階で光が外へ出る高さと戻る高さ（階の高さに対する割合）
-const DEVICE_Y = 0.45;            // プリズム・レンズの高さ（階の高さに対する割合）
+const PRISM = { y: 0.43, r: 0.6, len: 1 };   // プリズム（三角柱）の中心の高さ（階の高さに対する割合）・断面の外接円の半径・長さ
+const PRISM_ROUND = [0.03, 0.02];  // プリズムの角を丸める半径（3 本の長い角・両端の縁。輪郭が光ってはっきり見えるように）
+const DEVICE_THICK = 0.2;         // プリズム・レンズの屈折・色の濃さに使う厚み（実際より薄くし、中を通る光の芯が屈折でずれて段のように重なって見えないように）
+const LENS_R = 0.42;              // レンズ（球）の半径
+const LENS_Y = 0.45;              // レンズの中心の高さ（階の高さに対する割合）
 const PRESET_FLOORS = [20, 40];   // 配色が移る間隔（階）
 
 // 積む動き
@@ -58,9 +65,9 @@ const KEEP_FLOORS = 26;           // 完成した階を残す数（それより�
 const REBASE_FLOORS = 60;         // 座標の原点を付け替える間隔（階）
 
 // 強度（1 分に積む階の数）
-const BASE_RATE = 12;
-const MIN_RATE = 6;
-const MAX_RATE = 48;
+const BASE_RATE = 30;
+const MIN_RATE = 12;
+const MAX_RATE = 76;
 const RATE_STEP = 1.26;           // ↑↓ 1 回あたりの倍率
 
 // レーザー
@@ -70,20 +77,30 @@ const CORE_EDGE = 0.45;           // 芯の縁をぼかし始める所（芯の�
 const GLOW_R = 0.16;              // にじみの太さ（半径。ここでほぼ消える）
 const GLOW_OPACITY = 0.9;         // にじみの中心の不透明度
 const GLOW_FALLOFF = 2.5;         // にじみの薄れ方（断面のガウス分布 exp(-k x²) の k。x は中心 0・縁 1。大きいほど中心に寄る）
-const INNER_HALF = 0.28;          // 光がプリズム・レンズの中を通る区間の半分の長さ
 const INNER_R = 0.24;             // 光がプリズム・レンズの中で散って広がる太さ（半径）
 const INNER_OPACITY = 0.75;
 const INNER_COLOR = [1, 0.86, 0.6];   // プリズム・レンズの中で散る光の色
-const BEAM_GAP = 0.05;            // 虹色の 6 本の間隔（広がりきったとき）
+const INSIDE_R = 0.09;            // プリズム・レンズの中を通る光の筋の太さ（半径。中では芯を描かず、この太さのぼけた筋 1 層にする）
+const INSIDE_OPACITY = 0.45;      // プリズム・レンズの中を通る光の筋の不透明度（中で起きることなので淡く）
+const INSIDE_FAN = 0.4;           // プリズム・レンズの中の扇の不透明度（外の扇に対する倍率）
+const RAINBOW_OPACITY = 0.55;     // 空中を通る虹色の光（芯・にじみ・扇）の不透明度（白い光に対する倍率。1 本の光が分かれて弱まった見た目）
+const FACE_OPACITY = 0;           // プリズムから出る面・レンズへ入る面での、外の虹色の光の不透明度（倍率。面から離れるほど RAINBOW_OPACITY へ戻し、7 本の端の段を隠す）
+const MAX_INSIDE = 800;           // プリズム・レンズの中を通る光の筋を描く数の上限
+const BEAM_GAP = 0.067;           // 虹色の 7 本の間隔（広がりきったとき）
 const LASER_WHITE = [1, 0.98, 0.93];      // 白い区間の芯の色
-const LASER_WHITE_GLOW = [1, 0.62, 0.12];   // 白い区間のにじみの色（琥珀。白い芯を明るい空から浮かせる縁取り。白い区間の光の点・床板の光・先端の玉もこの色）
-const RAINBOW = [[1, 0.1, 0.1], [1, 0.5, 0], [1, 0.88, 0], [0.1, 0.8, 0.2], [0.1, 0.35, 1], [0.55, 0.15, 0.95]];
+const LASER_WHITE_GLOW = [1, 0.9, 0.58];   // 白い区間のにじみの色（クリーム。白い芯を明るい空から浮かせる縁取り。白い区間の光の点・床板の光・先端の玉もこの色）
+const RAINBOW = [[1, 0.1, 0.1], [1, 0.5, 0], [1, 0.88, 0], [0.1, 0.8, 0.2], [0.1, 0.45, 1], [0.25, 0.2, 0.85], [0.6, 0.15, 0.95]];   // 赤・橙・黄・緑・青・藍・紫
+const BEAM_MID = (RAINBOW.length - 1) / 2;   // 虹色の筋の真ん中の番号（z の 0）
+const RAINBOW_GLOW_R = 0.08;      // 虹色の筋のにじみの太さ（半径。白い光の GLOW_R より細くし、色の帯のにじみを弱める）
 const MAX_BEAMS = 3000;           // 描く光の筋の数の上限
 const MAX_INNER = 64;             // プリズム・レンズの中で散る光を描く数の上限
-const FAN_OPACITY = 0.35;         // 虹色の 6 本の間を埋める、色が連続して変わる帯（扇）の不透明度
+const MIX_SPREAD = 0.45;          // 7 本の広がりがこれより狭いと、色が重なって白へ混ざっていく（0〜1。広がり 0 で白）
+const MIX_STEPS = 12;             // 広がりが変わる区間を、混ざり方を変えながら描く分割数
+const FAN_OPACITY = 0.35;         // 虹色の 7 本の間を埋める、色が連続して変わる帯（扇）の不透明度
 const MAX_FAN = 200;              // 扇を描く区間の数の上限
 const SPOT_SIZE = 0.5;            // 光が積み木を通るところの光の点の大きさ
 const TIP_SIZE = 0.8;             // 先端の光の玉の大きさ
+const TIP_FADE = 0.4;             // 光の先端から下へ、この高さの間で筋・にじみ・扇を薄れさせる（平らに切れた端が塊に見えないように）
 const TIP_RAINBOW = [1, 0.96, 0.9];   // 虹色の区間の先端の玉と光の点の色（白い区間は LASER_WHITE_GLOW）
 
 // カメラ
@@ -93,19 +110,19 @@ const TOWER_VIEW_W = 4.8;         // 塔の見かけの幅（斜めから見た�
 const SIDE_SHIFT = { landscape: 0.06, portrait: 0.03 };      // 塔を中心から寄せる量（画面の幅に対する割合）
 const CAM_RISE = 0.16;            // カメラの高さ（積んでいる階から上へ。距離に対する割合）
 const LAND_SCREEN_Y = { landscape: 0.3, portrait: 0.4 };       // 積み木が収まる画面上の高さ（画面の中心が 0、上端が 1）
-const ORBIT_SEC = 110;            // 最初の強度で 1 周する秒数
+const ORBIT_SEC = 87;             // 最初の強度で 1 周する秒数
 const ORBIT_RATE_EXP = 0.25;      // 回る速さを積む速さにどれだけ合わせるか（0: 合わせない、1: 比例）
 
 // 空・もや・日差し
-const SKY_ZENITH = 0x6f9fd8;
-const SKY_HORIZON = 0xdde9f6;
-const HAZE = 0xe6eef8;            // もやと、地平より下の色
+const SKY_ZENITH = 0x5389d4;
+const SKY_HORIZON = 0xbfd6f2;
+const HAZE = 0xcbdef4;            // もやと、地平より下の色
 const FOG_NEAR_RATIO = 0.8;       // もやが始まる距離（カメラの距離に対する割合）
 const FOG_DEPTH = 22;             // もやが始まってから見えなくなるまでの距離
 const SUN_DIR = new THREE.Vector3(0.45, 1.3, 0.35).normalize();   // 太陽の向き（固定）
 // 見下ろした先の雲海（画面の大半は地平より下なので、屈折で柱越しにずれて見える模様と明暗を置く）
-const SEA_LIT = 0xf7faff;         // 雲海の日の当たる所
-const SEA_SHADE = 0xa9c4e6;       // 雲海のすき間（青い影）
+const SEA_LIT = 0xe3eefc;         // 雲海の日の当たる所
+const SEA_SHADE = 0x8bb0e0;       // 雲海のすき間（青い影）
 const SEA_SCALE = 1.6;            // 雲海の模様の細かさ（大きいほど細かい）
 const SEA_FADE = 0.35;            // 雲海が地平の近くでもやに溶ける範囲（見下ろす角の正弦）
 const SUN_SIDE = 0.4;             // 太陽の側を暖かく明るく、反対側を青く深くする強さ（0〜1）
@@ -233,12 +250,13 @@ function patchAcrylic(shader) {
     }`);
 }
 
-// 形に acryl（切り口の度合い・厚み）を付ける。切り口は、法線が軸に沿わない面（面取りの面）
-function setAcrylic(g, thick, cut) {
+// 形に acryl（切り口の度合い・厚み）を付ける。切り口は、法線が平らな面の法線 flats のどれにも沿わない面（面取り・丸めた角）
+const AXES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+function setAcrylic(g, thick, flats) {
   const nrm = g.attributes.normal, a = new Float32Array(nrm.count * 2);
   for (let i = 0; i < nrm.count; i++) {
-    const axis = Math.max(Math.abs(nrm.getX(i)), Math.abs(nrm.getY(i)), Math.abs(nrm.getZ(i)));
-    a[i * 2] = cut ? clamp((1 - axis) * 5, 0, 1) : 0;
+    const along = flats ? Math.max(...flats.map(([x, y, z]) => nrm.getX(i) * x + nrm.getY(i) * y + nrm.getZ(i) * z)) : 1;
+    a[i * 2] = clamp((1 - along) * 5, 0, 1);
     a[i * 2 + 1] = thick;
   }
   g.setAttribute('acryl', new THREE.BufferAttribute(a, 2));
@@ -260,27 +278,39 @@ function patchDichroic(shader) {
     }`);
 }
 
+// 光の先端の高さ（ワールド座標の y）。ここから TIP_FADE 下までで、光の筋と扇を薄れさせる
+const tipY = { value: 1e9 };
+const TIP_FADE_GLSL = `clamp((tipY - vWorld.y) / ${TIP_FADE.toFixed(3)}, 0.0, 1.0)`;
 // レーザーの筋: カメラの方を向いた細長い板に広げ、断面の不透明度を profile（vAcross: 中心 0・縁 ±1 の式）で薄れさせる（ぼけた光の近似）。
-// 形は幅 1・高さ 1 の板で、インスタンスの行列は y を筋の向きと長さ、x の長さを半径にする
-function ribbonMaterial(opacity, profile, depthWrite) {
+// 形は幅 1・高さ 1 の板で、インスタンスの行列は y を筋の向きと長さ、x の長さを半径にする。
+// fade を付けると、インスタンスごとの fade 属性（始めと終わりの不透明度の倍率）で長さ方向にも薄れさせ、
+// clipA・clipB 属性（ワールド座標の平面 n·p + d。始めと終わりの鏡の面）の裏側を切り捨てる（鏡の裏へ光がもれないように）
+function ribbonMaterial(opacity, profile, depthWrite, fade = false) {
   const mat = new THREE.MeshBasicMaterial({ transparent: true, opacity, depthWrite, side: THREE.DoubleSide });
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tipY = tipY;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vAcross;')
+      .replace('#include <common>', `#include <common>\nvarying float vAcross;\nvarying float vFade;\nvarying vec3 vWorld;\nvarying vec4 vClipA, vClipB;${fade ? '\nattribute vec2 fade;\nattribute vec4 clipA, clipB;' : ''}`)
       .replace('#include <project_vertex>', `
+      vFade = ${fade ? 'mix(fade.x, fade.y, position.y + 0.5)' : '1.0'};
+      vClipA = ${fade ? 'clipA' : 'vec4(0.0)'};
+      vClipB = ${fade ? 'clipB' : 'vec4(0.0)'};
       vec3 center = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
       vec3 axis = (modelMatrix * instanceMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
       float radius = length((instanceMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
-      vec3 side = normalize(cross(axis, cameraPosition - center)) * radius;
+      // 幅の向きは頂点の高さで決める（筋の中心で決めると、つないだ筋の境目で向きがずれ、細い線が見える）
+      vec3 side = normalize(cross(axis, cameraPosition - (center + axis * position.y))) * radius;
       vAcross = position.x * 2.0;
-      vec4 mvPosition = viewMatrix * vec4(center + axis * position.y + side * vAcross, 1.0);
+      vWorld = center + axis * position.y + side * vAcross;
+      vec4 mvPosition = viewMatrix * vec4(vWorld, 1.0);
       gl_Position = projectionMatrix * mvPosition;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vAcross;')
+      .replace('#include <common>', '#include <common>\nvarying float vAcross;\nvarying float vFade;\nvarying vec3 vWorld;\nvarying vec4 vClipA, vClipB;\nuniform float tipY;')
       .replace('#include <alphamap_fragment>', `#include <alphamap_fragment>
-      diffuseColor.a *= ${profile};`);
+      if (dot(vClipA.xyz, vWorld) + vClipA.w < 0.0 || dot(vClipB.xyz, vWorld) + vClipB.w < 0.0) discard;
+      diffuseColor.a *= (${profile}) * vFade * ${TIP_FADE_GLSL};`);
   };
-  mat.customProgramCacheKey = () => profile;
+  mat.customProgramCacheKey = () => profile + fade;
   return mat;
 }
 const GLOW_PROFILE = `exp(${(-GLOW_FALLOFF).toFixed(2)} * vAcross * vAcross)`;
@@ -355,7 +385,8 @@ const MATERIALS = { glass: glassMat, dichroic: dichroicMat, mirror: mirrorMat };
 // 描き分ける層（描く順番は tick）。0 は空・雲・鏡
 // GLASS: 透明な積み木と床板。屈折用の後ろの景色（behindTarget）は、この層を除いて描く
 // BEAM: レーザーの芯・光の点・先端の玉。透明な積み木より先に描いて積み木越しに透かし、積み木より手前の所だけを最後に描き直す
-// DEVICE: プリズム・レンズ。中を通る光を覆わないよう、奥行きを書かずに印だけを付ける（ほかは GLASS と同じ）
+// DEVICE: プリズム・レンズ。中を通る光を覆わないよう、奥の面の奥行きだけを書いて印を付ける（ほかは GLASS と同じ。
+//   中と手前の光は描き直してはっきり見せ、向こう側の光は描き直さず、積み木越しにぼけて見せる）
 // GLOW: レーザーのにじみ・プリズム・レンズの中の光・扇。屈折用の後ろの景色には写さない（写すと、積み木より手前のにじみが
 //   積み木に屈折して写り込み、積み木の範囲だけ濃くなって境目が見えるため）。ほかは BEAM と同じ
 const GLASS_LAYER = 1, BEAM_LAYER = 2, DEVICE_LAYER = 3, GLOW_LAYER = 4;
@@ -365,7 +396,7 @@ const beamMats = [];   // BEAM・GLOW の層の素材（描き直すときにス
 const glassDepthMat = new THREE.MeshBasicMaterial({
   colorWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
 });
-const deviceMarkMat = Object.assign(glassDepthMat.clone(), { depthWrite: false });
+const deviceMarkMat = Object.assign(glassDepthMat.clone(), { side: THREE.BackSide });
 const behindTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, ...compactHdrFormat(renderer) });
 acrylUniforms.behindTex.value = behindTarget.texture;
 function fitBehindTarget() {
@@ -383,33 +414,11 @@ function boardGeometry(axis, side, layer) {
     .translate(axis ? off : 0, COL_H + BOARD_T * (layer + 0.5), axis ? 0 : off).toNonIndexed();
   const pos = g.attributes.position, uv = g.attributes.uv;
   for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + h) / (2 * h), (h - pos.getZ(i)) / (2 * h));
-  return setAcrylic(g, BOARD_T, true);
+  return setAcrylic(g, BOARD_T, AXES);
 }
 const BOARD_GEOS = [0, 1].map((axis) => [-1, 1].map((side) => [0, 1].map((layer) => boardGeometry(axis, side, layer))));
 // 完成した階の床板（下の段の向きごとに 4 枚をまとめた形）
 const PLATE_GEOS = [0, 1].map((lower) => mergeGeometries([0, 1].flatMap((side) => [BOARD_GEOS[lower][side][0], BOARD_GEOS[1 - lower][side][1]])));
-
-// プリズムの上の床板に映る虹の帯（x に沿う 2 枚の板の上だけ。真ん中は吹き抜けの穴）
-const bandMat = (() => {
-  const c = document.createElement('canvas');
-  c.width = 64; c.height = 128;
-  const ctx = c.getContext('2d');
-  const board = 128 * CORNER_W / (2 * TOWER_HALF);   // 板の幅（画素）
-  RAINBOW.forEach((col, i) => {
-    ctx.fillStyle = cssRgba(col, 0.55);
-    ctx.fillRect(0, board * (i + 1) / 8, 64, board / 8);
-    ctx.fillRect(0, 128 - board * (i + 2) / 8, 64, board / 8);
-  });
-  ctx.globalCompositeOperation = 'destination-in';
-  const g = ctx.createLinearGradient(0, 0, 64, 0);
-  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.5, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 64, 128);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
-})();
-const bandGeo = new THREE.PlaneGeometry(1.1, 2 * TOWER_HALF).rotateX(-Math.PI / 2).translate(0, FLOOR_H + 0.004, 0);
 
 // やわらかい光の点の模様（光の点・先端の玉・雲で使う）
 function softTexture(w, h, draw) {
@@ -438,55 +447,80 @@ const cloudTex = softTexture(128, 64, (ctx) => {
 
 // レーザー（芯とにじみ）。幅 1・高さ 1 の板を、筋ごとに伸ばして向け、シェーダーでカメラの方へ向ける（ribbonMaterial）
 const beamGeo = new THREE.PlaneGeometry(1, 1);
-// 芯はにじみの後に描く（にじみの色が芯に重なって、白い芯が琥珀に染まらないように）
-const coreMesh = new THREE.InstancedMesh(beamGeo, ribbonMaterial(1, `1.0 - smoothstep(${CORE_EDGE.toFixed(2)}, 1.0, abs(vAcross))`, true), MAX_BEAMS);
-const glowMesh = new THREE.InstancedMesh(beamGeo, ribbonMaterial(GLOW_OPACITY, GLOW_PROFILE, false), MAX_BEAMS);
+// 芯とにじみは長さ方向にも薄れさせ、鏡の面で切る（同じ番号に同じ筋を置くので、fade・clipA・clipB 属性を共有する）
+const beamFade = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BEAMS * 2), 2).setUsage(THREE.DynamicDrawUsage);
+const beamClips = [0, 1].map(() => new THREE.InstancedBufferAttribute(new Float32Array(MAX_BEAMS * 4), 4).setUsage(THREE.DynamicDrawUsage));
+const fadeBeamGeo = beamGeo.clone().setAttribute('fade', beamFade).setAttribute('clipA', beamClips[0]).setAttribute('clipB', beamClips[1]);
+// 芯はにじみの後に描く（にじみの色が芯に重なって、白い芯がクリーム色に染まらないように）。芯の奥行きは、芯を全部描いてから
+// coreDepthMesh でまとめて書く（芯ごとに書くと、プリズム・レンズの中で寄り合った芯どうしが奥行きを取り合い、段々に欠ける）。
+// 奥行きは、長さ方向に薄れた所（プリズム・レンズの面の近く）には書かない（書くと、後ろの積み木がその形に欠ける）
+const coreMesh = new THREE.InstancedMesh(fadeBeamGeo, ribbonMaterial(1, `1.0 - smoothstep(${CORE_EDGE.toFixed(2)}, 1.0, abs(vAcross))`, false, true), MAX_BEAMS);
+const coreDepthMesh = new THREE.InstancedMesh(fadeBeamGeo, Object.assign(ribbonMaterial(1, '1.0', true, true), { colorWrite: false, alphaTest: 0.3 }), MAX_BEAMS);
+coreDepthMesh.instanceMatrix = coreMesh.instanceMatrix;
+const glowMesh = new THREE.InstancedMesh(fadeBeamGeo, ribbonMaterial(GLOW_OPACITY, GLOW_PROFILE, false, true), MAX_BEAMS);
 // プリズム・レンズの中で散って広がる光（アクリルの中では光の筋が太く明るく見える）
 const innerMesh = new THREE.InstancedMesh(beamGeo, ribbonMaterial(INNER_OPACITY, GLOW_PROFILE, false), MAX_INNER);
-for (const m of [coreMesh, glowMesh, innerMesh]) {
+// プリズム・レンズの中を通る光の筋（淡くぼけた 1 層）
+const insideMesh = new THREE.InstancedMesh(beamGeo, ribbonMaterial(INSIDE_OPACITY, GLOW_PROFILE, false), MAX_INSIDE);
+for (const m of [coreMesh, coreDepthMesh, glowMesh, innerMesh, insideMesh]) {
   m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  m.setColorAt(0, new THREE.Color());
+  if (m !== coreDepthMesh) m.setColorAt(0, new THREE.Color());
   m.frustumCulled = false;
-  m.layers.set(m === coreMesh ? BEAM_LAYER : GLOW_LAYER);
+  m.layers.set(m === coreMesh || m === coreDepthMesh ? BEAM_LAYER : GLOW_LAYER);
   beamMats.push(m.material);
   scene.add(m);
 }
 // 雲より後、透明な積み木より先に描く
-glowMesh.renderOrder = innerMesh.renderOrder = -1e7;
+glowMesh.renderOrder = innerMesh.renderOrder = insideMesh.renderOrder = -1e7;
 coreMesh.renderOrder = -1e7 + 0.5;
+coreDepthMesh.renderOrder = -1e7 + 0.75;
 
-// 虹色の区間の扇: 6 本の間を、色が連続して変わる帯で埋める（分かれていく光をスペクトルに見せる）。
-// 区間ごとに、z の位置の 8 列（外の縁 2 列は透明）の間を 7 本の帯にする。色は全部の区間で同じなので最初に 1 回だけ入れ、毎コマは位置だけを書く
-const FAN_COLS = [-3, -2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3];   // 列の z（6 本の間隔に対する倍率）
+// 虹色の区間の扇: 7 本の間を、色が連続して変わる帯で埋める（分かれていく光をスペクトルに見せる）。
+// 区間ごとに、z の位置の列（外の縁 2 列は透明）の間を帯にする。広がりが狭い所ほど白へ混ぜる
+const FAN_COLS = [-BEAM_MID - 0.5, ...RAINBOW.map((_, i) => i - BEAM_MID), BEAM_MID + 0.5];   // 列の z（筋の間隔に対する倍率。外の縁 2 列と、筋ごとの列）
 const FAN_VERTS = (FAN_COLS.length - 1) * 6;                 // 1 区間の頂点の数
 const FAN_CORNERS = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]];   // 帯の 2 つの三角形（[列の左右, 区間の始め・終わり]）
 const fanPos = new Float32Array(MAX_FAN * FAN_VERTS * 3);
 const fanGeo = new THREE.BufferGeometry();
+const fanCol = new Float32Array(MAX_FAN * FAN_VERTS * 4);
 fanGeo.setAttribute('position', new THREE.BufferAttribute(fanPos, 3).setUsage(THREE.DynamicDrawUsage));
-{
-  const col = new Float32Array(MAX_FAN * FAN_VERTS * 4);
-  for (let q = 0, p = 0; q < MAX_FAN; q++) {
-    for (let k = 0; k < FAN_COLS.length - 1; k++) {
-      for (const [dk] of FAN_CORNERS) {
-        const j = k + dk, c = srgb(RAINBOW[clamp(j - 1, 0, RAINBOW.length - 1)]);
-        col.set([c.r, c.g, c.b, j === 0 || j === FAN_COLS.length - 1 ? 0 : FAN_OPACITY], 4 * p++);
-      }
-    }
-  }
-  fanGeo.setAttribute('color', new THREE.BufferAttribute(col, 4));
-}
+fanGeo.setAttribute('color', new THREE.BufferAttribute(fanCol, 4).setUsage(THREE.DynamicDrawUsage));
+const FAN_RGB = FAN_COLS.map((_, j) => RAINBOW[clamp(j - 1, 0, RAINBOW.length - 1)]);   // 列ごとの色（sRGB）
 const fanMesh = new THREE.Mesh(fanGeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+fanMesh.material.onBeforeCompile = (shader) => {   // 光の先端の近くで薄れさせる（筋と同じ）
+  shader.uniforms.tipY = tipY;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = (modelMatrix * vec4(position, 1.0)).xyz;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;\nuniform float tipY;')
+    .replace('#include <alphamap_fragment>', `#include <alphamap_fragment>\ndiffuseColor.a *= ${TIP_FADE_GLSL};`);
+};
 fanMesh.frustumCulled = false;
 fanMesh.renderOrder = -1e7 - 0.5;   // にじみ・芯より先に
 fanMesh.layers.set(GLOW_LAYER);
 beamMats.push(fanMesh.material);
 scene.add(fanMesh);
 
-// 光の点と先端の玉（数が少ないので Sprite を使い回す）
+// 光の点と先端の玉（数が少ないので Sprite を使い回す）。素材ごとの clip（ワールド座標の平面 n·p + d）の裏側を切り捨てる
+// （鏡の光の玉を、鏡の裏へもらさないように。平面が 0 なら切らない）
+function patchSpriteClip(mat) {
+  mat.userData.clip = { value: new THREE.Vector4(0, 0, 0, 0) };
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.clipPlane = mat.userData.clip;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;')
+      .replace('#include <logdepthbuf_vertex>', 'vWorld = transpose(mat3(viewMatrix)) * (mvPosition.xyz - viewMatrix[3].xyz);\n#include <logdepthbuf_vertex>');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;\nuniform vec4 clipPlane;')
+      .replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\nif (dot(clipPlane.xyz, vWorld) + clipPlane.w < 0.0) discard;');
+  };
+  return mat;
+}
 const spritePool = [];
 function spriteAt(i) {
   if (!spritePool[i]) {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false }));
+    const s = new THREE.Sprite(patchSpriteClip(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false })));
     s.renderOrder = -1e7 + 1;
     s.layers.set(BEAM_LAYER);
     beamMats.push(s.material);
@@ -564,16 +598,13 @@ function planFloor(f) {
     else blocks.push({ kind: shape, x: sx * c, y: COL_H / 2, z: sz * c, w: CORNER_W, h: COL_H, rot: Math.atan2(-sx, -sz), mat, color });
   }
   // 仕掛け
-  const yd = FLOOR_H * DEVICE_Y;
-  if (type === 'prism') blocks.push({ kind: 'prism', x: 0, y: yd, z: 0, r: 0.3, len: 0.8, mat: 'glass', color: [0.95, 0.98, 1, 0.45] });
-  if (type === 'lens') blocks.push({ kind: 'sphere', x: 0, y: yd, z: 0, r: 0.32, mat: 'glass', color: [0.95, 0.98, 1, 0.4] });
+  // プリズムは +z（底の側）へ外接円の半径の 1/4 ずらし、光が斜めの 2 面のちょうど中央を通るようにする
+  if (type === 'prism') blocks.push({ kind: 'prism', x: 0, y: FLOOR_H * PRISM.y, z: PRISM.r / 4, r: PRISM.r, len: PRISM.len, mat: 'glass', color: [0.95, 0.98, 1, 0.45] });
+  if (type === 'lens') blocks.push({ kind: 'sphere', x: 0, y: FLOOR_H * LENS_Y, z: 0, r: LENS_R, mat: 'glass', color: [0.95, 0.98, 1, 0.4] });
   if (type === 'mirror') {
     const [y1, y2] = MIRROR_Y.map((k) => k * FLOOR_H);
     const ax = armDir * ARM_X;
-    // 腕木（下の梁と先の柱）
-    box(armDir * (TOWER_HALF + ARM_X + 0.2) / 2, y1 - 0.22, 0.32, ARM_X + 0.2 - TOWER_HALF, 0.1, 0.16, 'glass', glass);
-    box(ax + armDir * 0.3, 0, 0, 0.12, y2 + 0.3, 0.12, 'glass', glass);
-    // 鏡（上向き → 外向き → 上向き → 内向き → 上向き の潜望鏡）
+    // 鏡（上向き → 外向き → 上向き → 内向き → 上向き の潜望鏡）。支えは置かず、宙に浮かせる
     const t = (Math.PI / 4) * armDir;
     for (const [x, y, rot] of [[0, y1, t], [ax, y1, t], [ax, y2, -t], [0, y2, -t]]) {
       blocks.push({ kind: 'mirror', x, y, z: 0, rot, mat: 'mirror', color: [1, 1, 1, 1] });
@@ -591,49 +622,97 @@ function planFloor(f) {
   return { f, type, preset, lowerAxis, blocks, path: laserPath(type, spreadIn, armDir) };
 }
 
-// レーザーの通り道（階の中の座標）。segs: 筋の区間（s0・s1 は端の広がり。0: 白い 1 本、1: 虹色の 6 本が開ききった）、
-// marks: 光が積み木を通るところ（at: 通り道の長さでの位置）
+// レーザーの通り道（階の中の座標）。segs: 筋の区間。s0・s1 は端の広がり（0: 白い 1 本、1: 虹色の 7 本が開ききった）、
+// f0・f1 は端の面の形 [傾き, 曲がり]（7 本の端は、軸からの z に応じて y が 傾き·z + 曲がり·z² ずれる）、
+// c0・c1 は端の鏡の面（n: 表の向き、m: 面の上の点）、o0・o1 は端での虹色の光の不透明度の倍率、inside はプリズム・レンズの中を通る区間か。
+// marks: 光が積み木を通るところ（at: 通り道の長さでの位置、spot: 光の点を付けるか、clip: 鏡の面）。プリズム・レンズでは marks[0]・marks[1] が入る面と出る面。
+// プリズムの入る面には光の点を付けない（白い光が玉のように溜まって見えないよう、レンズから出る所と同じく、筋だけで面を通す）
 function laserPath(type, s, armDir) {
   const V = (x, y) => new THREE.Vector3(x, y, 0);
-  const yd = FLOOR_H * DEVICE_Y;
-  let pts, spreads, marks = [];
-  if (type === 'prism') { pts = [V(0, 0), V(0, yd), V(0, FLOOR_H)]; spreads = [[0, 0], [0, 1]]; marks = [1]; }
-  else if (type === 'lens') { pts = [V(0, 0), V(0, yd), V(0, FLOOR_H)]; spreads = [[1, 0], [0, 0]]; marks = [1]; }
-  else if (type === 'mirror') {
+  // inside: プリズム・レンズの中を通る区間の番号、opac: 外の虹色の区間の端の不透明度の倍率（省くと RAINBOW_OPACITY）
+  let pts, spreads, faces = [], opac = [], marks = [], mirrors = [], noSpot = -1, inside = -1;
+  if (type === 'prism') {
+    // 下の斜めの面の 1 点で分かれ始め、中で開き、上の斜めの面で折れて真上へ平行に上る
+    const y = FLOOR_H * PRISM.y, h = (PRISM.r * Math.sqrt(3)) / 4;   // h: 軸の上での、中心から面の中央までの高さ
+    const top = [1 / Math.sqrt(3), 0];                         // 上の面（尖った角の -z へ 30° 下がる）
+    pts = [V(0, 0), V(0, y - h), V(0, y + h), V(0, FLOOR_H)];
+    spreads = [[0, 0], [0, 1], [1, 1]];
+    faces = [[null, null], [null, top], [top, null]];
+    marks = [1, 2];
+    noSpot = 1;
+    inside = 1;
+    opac[2] = [FACE_OPACITY, RAINBOW_OPACITY];
+  } else if (type === 'lens') {
+    // 球レンズ（屈折率 2）: 下の球面で折れ、上の面にある焦点でちょうど 1 本に集まる
+    const y = FLOOR_H * LENS_Y, r = LENS_R;
+    const bottom = [0, 1 / (2 * r)];                           // 下の球面（軸から離れるほど上がる。2 次の近似）
+    pts = [V(0, 0), V(0, y - r), V(0, y + r), V(0, FLOOR_H)];
+    spreads = [[1, 1], [1, 0], [0, 0]];
+    faces = [[null, bottom], [bottom, null], [null, null]];
+    marks = [1, 2];
+    inside = 1;
+    opac[0] = [RAINBOW_OPACITY, FACE_OPACITY];
+  } else if (type === 'mirror') {
     const [y1, y2] = MIRROR_Y.map((k) => k * FLOOR_H), ax = armDir * ARM_X;
     pts = [V(0, 0), V(0, y1), V(ax, y1), V(ax, y2), V(0, y2), V(0, FLOOR_H)];
     spreads = Array(5).fill([s, s]);
     marks = [1, 2, 3, 4];
+    // 鏡の面（表の向き n は、出ていく向きと入ってくる向きの差。光は表の側だけにある）
+    for (const i of marks) {
+      const n = new THREE.Vector3().subVectors(pts[i + 1], pts[i]).normalize().sub(_d.subVectors(pts[i], pts[i - 1]).normalize()).normalize();
+      mirrors[i] = { n, m: pts[i] };
+    }
   } else { pts = [V(0, 0), V(0, FLOOR_H)]; spreads = [[s, s]]; }
   const segs = [];
   let at = 0;
   const atOf = [0];
   for (let i = 0; i < pts.length - 1; i++) {
     const len = pts[i].distanceTo(pts[i + 1]);
-    segs.push({ a: pts[i], b: pts[i + 1], s0: spreads[i][0], s1: spreads[i][1], at, len });
+    segs.push({ a: pts[i], b: pts[i + 1], s0: spreads[i][0], s1: spreads[i][1], f0: faces[i]?.[0], f1: faces[i]?.[1], c0: mirrors[i], c1: mirrors[i + 1], inside: i === inside, at, len,
+      o0: opac[i]?.[0] ?? RAINBOW_OPACITY, o1: opac[i]?.[1] ?? RAINBOW_OPACITY });
     at += len;
     atOf.push(at);
   }
-  return { segs, total: at, marks: marks.map((i) => ({ at: atOf[i], pos: pts[i] })) };
+  return { segs, total: at, marks: marks.map((i) => ({ at: atOf[i], pos: pts[i],
+    spot: i !== noSpot, size: mirrors[i] ? MIRROR_SPOT_SIZE : SPOT_SIZE, clip: mirrors[i] })) };
 }
 
 // ---- 積み木 ----
+// 角を丸めた三角柱（軸は x、角の 1 つを -z へ向ける。平らな面の位置は丸めない三角柱と同じ）。
+// 断面は、小さな三角形の各角に半径 rc の弧を置いて囲んだ形。両端の縁は押し出しの面取りで丸める
+const PRISM_FLATS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, Math.sqrt(3) / 2, -0.5], [0, -Math.sqrt(3) / 2, -0.5]];
+function roundedPrismGeometry(r, len) {
+  const [rc, re] = PRISM_ROUND, ri = r - 2 * (rc + re);   // ri: 弧の中心の三角形の外接円の半径（面は外へ rc + re ずれる）
+  const shape = new THREE.Shape();
+  for (let k = 0; k < 3; k++) {
+    const t = (k * 2 * Math.PI) / 3;
+    shape.absarc(ri * Math.cos(t), ri * Math.sin(t), rc, t - Math.PI / 3, t + Math.PI / 3, false);
+  }
+  let g = new THREE.ExtrudeGeometry(shape, { depth: len - 2 * re, bevelThickness: re, bevelSize: re, bevelSegments: 3, curveSegments: 8 });
+  g.translate(0, 0, -(len - 2 * re) / 2).rotateY(Math.PI / 2);   // 断面の x（角の向き）が -z へ
+  g.deleteAttribute('uv');
+  g.deleteAttribute('normal');
+  g = mergeVertices(g);
+  g.computeVertexNormals();   // 丸めた角はなめらかに
+  return g;
+}
+
 // 積み木の形（階の中の座標に置いた、頂点の色付き・インデックス無し）
 function blockGeometry(b) {
   let g;
   switch (b.kind) {
     case 'box': g = new RoundedBoxGeometry(b.w, b.h, b.d, 2, Math.min(BEVEL, Math.min(b.w, b.h, b.d) / 2.5)); break;
-    case 'prism': g = new THREE.CylinderGeometry(b.r, b.r, b.len, 3, 1).rotateZ(Math.PI / 2).rotateX(Math.PI / 2); break;
+    case 'prism': g = roundedPrismGeometry(b.r, b.len); break;   // 角の 1 つを -z へ向け、光を斜めの 2 面に通す
     case 'tri': case 'pent': case 'hex': g = new THREE.CylinderGeometry(b.w * POLY_R[b.kind], b.w * POLY_R[b.kind], b.h, POLY_SIDES[b.kind], 1).rotateY(b.rot); break;
     case 'round': g = new THREE.CylinderGeometry(b.w / 2, b.w / 2, b.h, 28, 1); break;
     case 'sphere': g = new THREE.SphereGeometry(b.r, 24, 14); break;
-    case 'mirror': g = new THREE.BoxGeometry(0.62, 0.035, 0.5).rotateZ(b.rot); break;
+    case 'mirror': g = new THREE.BoxGeometry(MIRROR_SIZE[0], 0.035, MIRROR_SIZE[1]).rotateZ(b.rot); break;
   }
   g = g.toNonIndexed();
-  if (b.kind === 'prism' || POLY_SIDES[b.kind]) g.computeVertexNormals();   // 面ごとに平らに
-  g.deleteAttribute('uv');
-  const thick = { box: Math.min(b.w, b.h, b.d), prism: b.r * 1.5, tri: b.w, pent: b.w, hex: b.w, round: b.w, sphere: b.r * 2, mirror: 0.035 }[b.kind];
-  setAcrylic(g, thick, b.kind === 'box');
+  if (POLY_SIDES[b.kind]) g.computeVertexNormals();   // 面ごとに平らに
+  if (g.attributes.uv) g.deleteAttribute('uv');
+  const thick = { box: Math.min(b.w, b.h, b.d), prism: DEVICE_THICK, tri: b.w, pent: b.w, hex: b.w, round: b.w, sphere: DEVICE_THICK, mirror: 0.035 }[b.kind];
+  setAcrylic(g, thick, b.kind === 'box' ? AXES : b.kind === 'prism' ? PRISM_FLATS : null);
   g.translate(b.x, b.y, b.z);
   const lin = srgb(b.color), a = b.color[3];
   const col = new Float32Array(g.attributes.position.count * 4);
@@ -661,13 +740,7 @@ function createFloor(f) {
   const plateMat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.1 });
   plateMat.onBeforeCompile = patchAcrylic;
   plateMat.userData.glow = glowUniforms();
-  const floor = { f, plan, group, ctx, tex, plateMat, band: null };
-  if (plan.type === 'prism') {
-    floor.band = new THREE.Mesh(bandGeo, bandMat);
-    floor.band.visible = false;
-    floor.band.renderOrder = f * 4 + 3.5;
-    group.add(floor.band);
-  }
+  const floor = { f, plan, group, ctx, tex, plateMat };
   floors.set(f, floor);
   return floor;
 }
@@ -800,75 +873,151 @@ function rebase(shift) {
 // ---- レーザー ----
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _c = new THREE.Color();
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _d = new THREE.Vector3(), _p = new THREE.Vector3();
-let beamCount = 0, spriteCount = 0, innerCount = 0, fanCount = 0;
+let beamCount = 0, spriteCount = 0, innerCount = 0, fanCount = 0, insideCount = 0;
+const _mix = [0, 0, 0], _core = [0, 0, 0], _glow = [0, 0, 0];
 
-// 扇を 1 区間足す。a・b は区間の軸上の端（z = 0）、sa・sb はそこでの広がり
-function addFan(a, b, sa, sb) {
+// 7 本の広がり s で、色がどれだけスペクトルのまま残るか（0: 重なって白に混ざる、1: 分かれたまま）
+const spectrumAmount = (s) => THREE.MathUtils.smoothstep(s, 0, MIX_SPREAD);
+// 白 w とスペクトルの色 c を t で混ぜて out（sRGB の配列）に入れる
+function mixColor(out, w, c, t) {
+  for (let k = 0; k < 3; k++) out[k] = lerp(w[k], c[k], t);
+  return out;
+}
+
+// 区間の中の点。m: 列（z の 7 本の間隔に対する倍率）、u: 区間の中の位置（0〜1）。各列は端の面の上の点を結ぶ直線
+const faceY = (f, z) => (f ? f[0] * z + f[1] * z * z : 0);
+function segPoint(out, seg, m, u, baseY) {
+  const z0 = m * BEAM_GAP * seg.s0, z1 = m * BEAM_GAP * seg.s1;
+  const y0 = seg.a.y + faceY(seg.f0, z0), y1 = seg.b.y + faceY(seg.f1, z1);
+  return out.set(lerp(seg.a.x, seg.b.x, u), lerp(y0, y1, u) + baseY, lerp(z0, z1, u));
+}
+
+// 扇を、区間の u0 から u1 まで 1 つ足す
+function addFan(seg, u0, u1, baseY) {
   if (fanCount >= MAX_FAN) return;
-  let i = fanCount++ * FAN_VERTS * 3;
+  const opacity = FAN_OPACITY * (seg.inside ? INSIDE_FAN : 1), oa = seg.inside ? 1 : lerp(seg.o0, seg.o1, u0), ob = seg.inside ? 1 : lerp(seg.o0, seg.o1, u1);
+  let i = fanCount * FAN_VERTS * 3, ic = fanCount++ * FAN_VERTS * 4;
+  const ta = spectrumAmount(lerp(seg.s0, seg.s1, u0)), tb = spectrumAmount(lerp(seg.s0, seg.s1, u1));
   for (let k = 0; k < FAN_COLS.length - 1; k++) {
     for (const [dk, end] of FAN_CORNERS) {
-      const v = end ? b : a;
-      fanPos[i++] = v.x;
-      fanPos[i++] = v.y;
-      fanPos[i++] = FAN_COLS[k + dk] * BEAM_GAP * (end ? sb : sa);
+      const j = k + dk;
+      segPoint(_p, seg, FAN_COLS[j], end ? u1 : u0, baseY);
+      fanPos[i++] = _p.x;
+      fanPos[i++] = _p.y;
+      fanPos[i++] = _p.z;
+      _c.setRGB(...mixColor(_mix, LASER_WHITE, FAN_RGB[j], end ? tb : ta), THREE.SRGBColorSpace);
+      fanCol.set([_c.r, _c.g, _c.b, j === 0 || j === FAN_COLS.length - 1 ? 0 : opacity * (end ? ob : oa)], ic);
+      ic += 4;
     }
   }
 }
 
-function addBeam(a, b, color, glowColor) {
-  if (beamCount >= MAX_BEAMS) return;
+// 筋の板を a から b へ、半径 r で mesh の i 番目に置く（短すぎるときは置かずに false）
+function placeRibbon(mesh, i, a, b, r, color) {
   _d.subVectors(b, a);
   const len = _d.length();
-  if (len < 1e-4) return;
+  if (len < 1e-4) return false;
   _q.setFromUnitVectors(UP, _d.divideScalar(len));
   _p.addVectors(a, b).multiplyScalar(0.5);
-  _m.compose(_p, _q, _s.set(CORE_R, len, CORE_R));
-  coreMesh.setMatrixAt(beamCount, _m);
-  coreMesh.setColorAt(beamCount, _c.setRGB(...color, THREE.SRGBColorSpace));
-  _m.compose(_p, _q, _s.set(GLOW_R, len, GLOW_R));
-  glowMesh.setMatrixAt(beamCount, _m);
-  glowMesh.setColorAt(beamCount, _c.setRGB(...glowColor, THREE.SRGBColorSpace));
-  beamCount++;
+  mesh.setMatrixAt(i, _m.compose(_p, _q, _s.set(r, len, r)));
+  mesh.setColorAt(i, _c.setRGB(...color, THREE.SRGBColorSpace));
+  return true;
 }
 
-// プリズム・レンズの中を通る区間（中心 pos の上下 INNER_HALF）を、光が来た所（y ≤ top）まで太く明るく描く
-function addInner(pos, baseY, top) {
-  const y0 = pos.y - INNER_HALF, y1 = Math.min(pos.y + INNER_HALF, top);
+// 鏡の面 c（階の中の座標。無ければ切らない）を、高さ baseY の階のワールド座標の平面 [n, d]（n·p + d）にする
+const NO_CLIP = [0, 0, 0, 0], _clip = [0, 0, 0, 0];
+function clipPlane(c, baseY) {
+  if (!c) return NO_CLIP;
+  _clip[0] = c.n.x;
+  _clip[1] = c.n.y;
+  _clip[3] = -(c.n.x * c.m.x + c.n.y * (c.m.y + baseY));
+  return _clip;
+}
+
+// 芯とにじみを足す。f0・f1: 始めと終わりの不透明度の倍率。seg の端に鏡があれば、その面の裏側を切り捨てる
+function addBeam(seg, baseY, a, b, color, glowColor, f0 = 1, f1 = 1, glowR = GLOW_R) {
+  if (beamCount >= MAX_BEAMS || !placeRibbon(coreMesh, beamCount, a, b, CORE_R, color)) return;
+  beamFade.setXY(beamCount, f0, f1);
+  beamClips[0].setXYZW(beamCount, ...clipPlane(seg.c0, baseY));
+  beamClips[1].setXYZW(beamCount, ...clipPlane(seg.c1, baseY));
+  placeRibbon(glowMesh, beamCount++, a, b, glowR, glowColor);
+}
+
+// プリズム・レンズの中を通る光の筋
+function addInside(a, b, color) {
+  if (insideCount < MAX_INSIDE && placeRibbon(insideMesh, insideCount, a, b, INSIDE_R, color)) insideCount++;
+}
+
+// プリズム・レンズの中を通る区間（入る面 a から出る面 b まで）を、光が来た所（y ≤ top）まで太く明るく描く
+function addInner(a, b, baseY, top) {
+  const y0 = a.y, y1 = Math.min(b.y, top);
   if (y1 <= y0 || innerCount >= MAX_INNER) return;
-  _m.compose(_p.set(pos.x, baseY + (y0 + y1) / 2, pos.z), _q.identity(), _s.set(INNER_R, y1 - y0, INNER_R));
+  _m.compose(_p.set(a.x, baseY + (y0 + y1) / 2, a.z), _q.identity(), _s.set(INNER_R, y1 - y0, INNER_R));
   innerMesh.setMatrixAt(innerCount, _m);
   innerMesh.setColorAt(innerCount++, _c.setRGB(...INNER_COLOR, THREE.SRGBColorSpace));
 }
 
-function addSprite(pos, color, size) {
+// 光の点・玉を足す。clip: 鏡の面（{ n, m }。階の中の座標）。baseY: 階の高さ
+function addSprite(pos, color, size, clip = null, baseY = 0, opacity = 1) {
   const s = spriteAt(spriteCount++);
+  s.material.userData.clip.value.set(...clipPlane(clip, baseY));
   s.visible = true;
   s.position.copy(pos);
   s.scale.setScalar(size);
   s.material.color.setRGB(...color, THREE.SRGBColorSpace);
+  s.material.opacity = opacity;
 }
 
-// 区間を、通り道の長さ upTo まで描く（6 本は z へずらす）
+// 区間を、通り道の長さ upTo まで描く（7 本は z へずらす）。広がりが変わる区間は MIX_STEPS に分け、
+// 狭い所ほど 7 本の色を白（芯）・クリーム色（にじみ）へ混ぜる（重なった光が混ざって白に戻るように）
 function drawSegment(seg, baseY, upTo) {
   const u = Math.min(1, (upTo - seg.at) / seg.len);
   if (u <= 0) return;
-  const s1 = lerp(seg.s0, seg.s1, u);
-  _a.copy(seg.a);
-  _a.y += baseY;
-  _b.lerpVectors(seg.a, seg.b, u);
-  _b.y += baseY;
   if (seg.s0 === 0 && seg.s1 === 0) {
-    addBeam(_a, _b, LASER_WHITE, LASER_WHITE_GLOW);
+    addBeam(seg, baseY, segPoint(_a, seg, 0, 0, baseY), segPoint(_b, seg, 0, u, baseY), LASER_WHITE, LASER_WHITE_GLOW);
     return;
   }
-  addFan(_a, _b, seg.s0, s1);
+  const n = seg.s0 === seg.s1 ? 1 : MIX_STEPS;
+  for (let k = 0; k < n; k++) addFan(seg, (u * k) / n, (u * (k + 1)) / n, baseY);
+  // 7 本は 1 本ずつ通して描く（区切りごとに 7 本を順に描くと、重なりの順が区切りごとに入れ替わって段々に見える）。
+  // プリズム・レンズの中は、芯を描かずに淡くぼけた筋 1 層にする
   RAINBOW.forEach((col, i) => {
-    const off = (i - 2.5) * BEAM_GAP;
-    _a.z = off * seg.s0;
-    _b.z = off * s1;
-    addBeam(_a, _b, col, col);
+    for (let k = 0; k < n; k++) {
+      const u0 = (u * k) / n, u1 = (u * (k + 1)) / n;
+      const t = spectrumAmount(lerp(seg.s0, seg.s1, (u0 + u1) / 2));
+      segPoint(_a, seg, i - BEAM_MID, u0, baseY);
+      segPoint(_b, seg, i - BEAM_MID, u1, baseY);
+      if (seg.inside) addInside(_a, _b, mixColor(_core, LASER_WHITE, col, t));
+      else addBeam(seg, baseY, _a, _b, mixColor(_core, LASER_WHITE, col, t), mixColor(_glow, LASER_WHITE_GLOW, col, t), lerp(seg.o0, seg.o1, u0), lerp(seg.o0, seg.o1, u1), lerp(GLOW_R, RAINBOW_GLOW_R, t));
+    }
   });
+}
+
+// 塔の軸をまっすぐ上る区間（広がり・不透明度が変わらず、鏡・面に接しない）は、階をまたいで 1 本にまとめて描く
+// （階ごとに描くと、つないだ板が境目で 1 画素ほど重なり、半透明のにじみが濃い横線に見えるため）
+let run = null;
+function drawRun(seg, baseY, upTo) {
+  const u = Math.min(1, (upTo - seg.at) / seg.len);
+  if (u <= 0) return;
+  const straight = seg.a.x === 0 && seg.b.x === 0 && seg.s0 === seg.s1 && seg.o0 === seg.o1 && !seg.inside && !seg.c0 && !seg.c1 && !seg.f0 && !seg.f1;
+  if (!straight) {
+    flushRun();
+    drawSegment(seg, baseY, upTo);
+    return;
+  }
+  const y0 = seg.a.y + baseY, y1 = lerp(seg.a.y, seg.b.y, u) + baseY;
+  if (run && run.s0 === seg.s0 && run.o0 === seg.o0 && Math.abs(run.b.y - y0) < 1e-5) {
+    run.b.y = y1;
+    return;
+  }
+  flushRun();
+  run = { a: new THREE.Vector3(0, y0, 0), b: new THREE.Vector3(0, y1, 0), s0: seg.s0, s1: seg.s1, o0: seg.o0, o1: seg.o1, at: 0 };
+}
+function flushRun() {
+  if (!run) return;
+  run.len = run.b.y - run.a.y;
+  drawSegment(run, 0, run.len);
+  run = null;
 }
 
 function updateLaser() {
@@ -878,6 +1027,7 @@ function updateLaser() {
   spriteCount = 0;
   innerCount = 0;
   fanCount = 0;
+  insideCount = 0;
   const lowest = completed - KEEP_FLOORS;
   for (let f = Math.max(lowest, 0); f < Math.ceil(laserTip); f++) {
     const floor = floors.get(f);
@@ -885,16 +1035,21 @@ function updateLaser() {
     const { path } = floor.plan;
     const baseY = (f - originFloor) * FLOOR_H;
     const upTo = Math.min(1, laserTip - f) * path.total;
-    for (const seg of path.segs) drawSegment(seg, baseY, upTo);
+    for (const seg of path.segs) drawRun(seg, baseY, upTo);
     // プリズム・レンズの階は、通り道がまっすぐ上なので、通り道の長さがそのまま高さ
-    if (floor.plan.type === 'prism' || floor.plan.type === 'lens') addInner(path.marks[0].pos, baseY, upTo);
-    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間なら琥珀）
+    if (floor.plan.type === 'prism' || floor.plan.type === 'lens') addInner(path.marks[0].pos, path.marks[1].pos, baseY, upTo);
+    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間ならクリーム色）
     for (const mk of path.marks) {
-      if (mk.at > upTo) continue;
+      if (mk.at > upTo || !mk.spot) continue;
       const seg = path.segs.find((sg) => sg.at + sg.len >= mk.at);
-      addSprite(_p.copy(mk.pos).setY(mk.pos.y + baseY), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, SPOT_SIZE);
+      // 虹色の光が鏡で折れ返るところは、7 本それぞれの折れ目にその色の玉を置く（白い光の玉と同じく、つなぎ目を隠す）
+      if (mk.clip && seg.s1 > 0) {
+        RAINBOW.forEach((col, i) => addSprite(_p.copy(mk.pos).setY(mk.pos.y + baseY).setZ((i - BEAM_MID) * BEAM_GAP * seg.s1),
+          col, MIRROR_RAINBOW_SPOT_SIZE, mk.clip, baseY, RAINBOW_OPACITY));
+        continue;
+      }
+      addSprite(_p.copy(mk.pos).setY(mk.pos.y + baseY), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, mk.size, mk.clip, baseY);
     }
-    if (floor.band) floor.band.visible = laserTip >= f + 1;
     // 光が通った階の床板が光る（光の色は、その階の上端での光の色）
     const glow = floor.plateMat.userData.glow;
     glow.glowAmount.value = PLATE_GLOW * clamp((laserTip - f - 1) / PLATE_GLOW_RISE, 0, 1);
@@ -904,14 +1059,20 @@ function updateLaser() {
       const seg = path.segs.find((sg) => upTo <= sg.at + sg.len) ?? path.segs[path.segs.length - 1];
       _p.lerpVectors(seg.a, seg.b, clamp((upTo - seg.at) / seg.len, 0, 1));
       _p.y += baseY;
+      tipY.value = _p.y;
       addSprite(_p, seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, TIP_SIZE);
     }
   }
-  coreMesh.count = glowMesh.count = beamCount;
+  flushRun();
+  coreMesh.count = coreDepthMesh.count = glowMesh.count = beamCount;
   innerMesh.count = innerCount;
+  insideMesh.count = insideCount;
   fanGeo.setDrawRange(0, fanCount * FAN_VERTS);
   fanGeo.attributes.position.needsUpdate = true;
-  for (const m of [coreMesh, glowMesh, innerMesh]) {
+  fanGeo.attributes.color.needsUpdate = true;
+  beamFade.needsUpdate = true;
+  for (const c of beamClips) c.needsUpdate = true;
+  for (const m of [coreMesh, glowMesh, innerMesh, insideMesh]) {
     m.instanceMatrix.needsUpdate = true;
     m.instanceColor.needsUpdate = true;
   }
