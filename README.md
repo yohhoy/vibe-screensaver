@@ -285,6 +285,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 シーン切替: なし / 強度: 曲の前・次の回へ / M: 音を出す・止める
 
+## [ドミノ倒し](https://yohhoy.github.io/vibe-screensaver/dominoes.html)
+
+[<img src="docs/images/dominoes.jpg" width="480" alt="ドミノ倒し">](https://yohhoy.github.io/vibe-screensaver/dominoes.html)
+
+床に並べたドミノが端から次々に倒れていきます。列は曲がったり分かれたりしながら、様々な仕掛けを通り抜けます。
+
+シーン切替: なし / 強度: 倒れる速さ
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどきドミノの並べ忘れで波が止まり、Claude Code のマスコットが歩いてきて、続きを押して倒します。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
