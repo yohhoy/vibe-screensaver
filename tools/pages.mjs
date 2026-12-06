@@ -2,7 +2,7 @@
 // 作品を足したときは、ここだけを直す。
 
 // 作品名（index.html の並びの順）
-export const PAGES = ['pipes', 'tube', 'drone', 'ripple', 'campfire', 'jellyfish', 'aurora', 'waterfall', 'lavalamp', 'penguins', 'diamond', 'sandpicture', 'infcastle', 'teapot', 'bubbles', 'orrery', 'pixelcity', 'marbles', 'flume', 'hexnet', 'bolero', 'dominoes'];
+export const PAGES = ['pipes', 'tube', 'drone', 'ripple', 'campfire', 'jellyfish', 'aurora', 'waterfall', 'lavalamp', 'penguins', 'diamond', 'sandpicture', 'infcastle', 'teapot', 'bubbles', 'orrery', 'pixelcity', 'marbles', 'flume', 'hexnet', 'bolero', 'dominoes', 'prismtower'];
 
 // 作品ごとの場面の選び方。シーン（scenes）と配色（presets）は別々に選べ、両方を持つ作品は同時に指定できる。
 // ここに無い作品・無い種類は選べない。
@@ -26,6 +26,7 @@ export const CHOICES = {
   lavalamp: { presets: PRESETS },
   sandpicture: { presets: { ...PRESETS, select: 'startPicture(i)' } },   // 配色を替えて、新しい絵から始める
   pixelcity: { presets: { ...PRESETS, select: 'newLand(i)' } },   // 季節を替えて、新しい土地から始める
+  prismtower: { presets: { ...PRESETS, select: 'resetTower(i)' } },   // 配色を替えて、新しい塔から始める
 };
 
 // 隠し要素を持つ作品の、呼び出す関数名。作品のトップレベルの function で、隠しキー（C）と、待ち時間が切れたときの自然な出現の
