@@ -21,7 +21,7 @@
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, pick, pickOtherIndex, seededRandom, IS_TOUCH, setupControls, logPosition } = Common;
+const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, pick, pickOtherIndex, seededRandom, sideRandom, randomInterval, isFading, IS_TOUCH, setupControls, logPosition } = Common;
 const { smoothstep, lerp, degToRad } = THREE.MathUtils;
 
 // ---- 設定 ----
@@ -225,6 +225,25 @@ const SIDE_RETURN = 2.5;          // カメラが本線の先頭へ戻るのに�
 const WEAVE_RADIUS = 1.2;         // 横の列の仕掛けの間に本線が九十九折りにするときの、U ターンの半径
 const WEAVE_FAR = 5.5;            // そのときの本線の、仕掛けから遠い側の端（帯の中心からの横の距離。近い側の端は SIDE_CALM）
 const GRAVITY = 18;               // 崩れる部品の落ち方（加速度）
+
+// 隠し要素（止まった列）: 本線に抜けを作って波を止め、2D のマスコットが画面の横から歩いてきて、抜けの先のドミノを横から押す
+const STALL_INTERVAL = [600, 300, 1200];   // 現れる間隔（秒。平均・最短・最長）
+const STALL_SKIP = 5;             // 抜けにする（並べ忘れた）ドミノの枚数（マスコットが入る幅）
+const STALL_RUN = 2;              // 抜けの手前と先に、画面の横向きにまっすぐ並べる枚数
+const STALL_RATE = 0.3;           // 列を画面の横向きへ曲げるときの曲がり方（1 枚あたりのラジアン）
+const STALL_COLOR_SKIP = [0, 1];  // 抜けの前後のドミノに使わない DOMINO_COLORS の番号（赤・橙。マスコットの色と紛れる）
+const STALL_SETTLE = 0.3;         // 抜けの手前のドミノが伏せ終わってから、波が止まるまで（波の時計の秒）
+const STALL_PAUSE = 1.8;          // 波が止まってから、マスコットが歩き出すまで（秒）
+const MASCOT_COLOR = [0xd9, 0x77, 0x57];   // 体の色（RGB。輪郭線は、これを OUTLINE_DARK 倍に暗くした色）
+const MASCOT_EYE_COLOR = [0x1e, 0x14, 0x10];
+const MASCOT_SCALE = 2;           // ドット絵の 1 マスのドット数（縦横）
+const MASCOT_WALK = 40;           // 歩く速さ（ドット / 秒）
+const MASCOT_STEP = 0.1;          // 足の位置を変える間隔（秒）
+const MASCOT_ARM = 1;             // 腕の長さ（マス）
+const MASCOT_PUSH_ARM = 3;        // 押すときの、押す側の腕の長さ（マス）
+const MASCOT_WAVE = 0.3;          // 見送るときに、ばんざいと下ろした腕を切り替える間隔（秒）
+const MASCOT_FRONT = 8;           // 歩いてくるときに、列より手前（画面の下）にずらすドット数（列の上を歩いて見えないように）
+const MASCOT_STEP_IN = 16;        // 抜けに入るとき、列の手前から斜めに上がっていく横の長さ（ドット）
 
 // 強度（倒れる波の速さの倍率）
 const MIN_SPEED = 0.5, MAX_SPEED = 2, SPEED_STEP = 2 ** (1 / 3);
@@ -505,7 +524,7 @@ const mainChain = [];     // カメラが追う点（{ t: 波が来る時刻, x,
 const camEvents = [];     // カメラを回すきっかけ（{ t, kind: 'turn' | 'orbit' }）。時刻の順
 const pendulums = [];
 const props = [];         // 床に置く物（スラロームのコーン・平均台。{ group, x }）
-let path = null;          // 本線の道筋を作り足す先（{ x, z, h, last, nextGimmickX, nextTurnX, gaps, camHold, sideX, colorIndex, colorLeft }。スラロームの間は color も）
+let path = null;          // 本線の道筋を作り足す先（{ x, z, h, last, nextGimmickX, nextTurnX, gaps, camHold, sideX, clearX, colorIndex, colorLeft }。スラロームの間は color も）
 
 // ---- 床 ----
 // 床は細かく分けた板にし、決まった間隔でだけ動かす。大きな三角形のままカメラに合わせて毎コマ動かすと、
@@ -734,29 +753,36 @@ function updateDominoes() {
   dominoMesh.instanceMatrix.needsUpdate = true;
 }
 
-// 画面に入りうる範囲より後ろへ出たものを消す
-function removeBehind(limitX) {
+// 画面に入りうる範囲の外のドミノ・部品・振り子・置き物を消す（limitX より後ろ。ahead なら limitX より先）
+function removeOutside(limitX, ahead = false) {
+  const out = (o) => (o.x < limitX) !== ahead;
   let n = 0;
   for (const d of live) {
-    if (d.x < limitX) {
+    if (out(d)) {
       if (d.slot >= 0) { dominoMesh.setMatrixAt(d.slot, ZERO_MATRIX); freeSlots.push(d.slot); }
     } else {
       live[n++] = d;
     }
   }
   live.length = n;
-  while (mainChain.length > 2 && mainChain[1].t < simTime - 5) mainChain.shift();
+  for (const [list, remove] of [[pendulums, removePendulum], [props, removeProp]]) {
+    for (let i = list.length - 1; i >= 0; i--) if (out(list[i])) { remove(list[i]); list.splice(i, 1); }
+  }
 }
 
 // ---- 道筋 ----
-// cur（{ x, z, h, last, color }）の向きを dh だけ変えて、間隔 s で 1 枚進める。color が無ければ縞の色にする。main ならカメラが追う点も足す
+// cur（{ x, z, h, last, color }）の向きを dh だけ変えて、間隔 s で 1 枚進める。color が無ければ縞の色にする。
+// main なら本線の印（d.main。隠し要素の止まった列で道筋を巻き戻すのに使う）を付け、カメラが追う点も足す
 function step(cur, dh = 0, s = SPACING, main = cur === path) {
   cur.h += dh;
   const x = cur.x + s * Math.cos(cur.h), z = cur.z + s * Math.sin(cur.h);
   const d = addDomino(x, z, cur.h, cur.color ?? stripeColor());
   if (cur.last) link(cur.last, d);
   cur.x = x; cur.z = z; cur.last = d;
-  if (main) followPoint(cur, d);
+  if (main) {
+    d.main = true;
+    followPoint(cur, d);
+  }
   return d;
 }
 
@@ -806,24 +832,30 @@ const spareIntIn = ([a, b]) => a + Math.floor(spareRandom() * (b - a + 1));
 // 初めから床に伏せて止まっている部品
 const restPiece = (p, q, body) => addPiece(p, q, p.clone(), q, -Infinity, 1, body);
 function placeSpares(x0, x1) {
-  const r = spareRandom;
   const count = spareIntIn(SPARE_COUNT);
-  for (let k = 0; k < count && x1 > x0; k++) {
-    const x = lerp(x0, x1, (k + r()) / count), z = (r() < 0.5 ? -1 : 1) * lerp(SPARE_Z[0], SPARE_Z[1], r());
-    const body = color(DOMINO_COLORS[Math.floor(r() * DOMINO_COLORS.length)]);
-    if (r() < SPARE_ROW_P) {
-      // 並べかけの短い列（帯の中心へ伸びないよう、進む向きに沿わせる）
-      const h = (r() < 0.5 ? 0 : Math.PI) + (r() - 0.5) * 0.8, n = spareIntIn(SPARE_ROW);
-      for (let i = 0; i < n; i++) addDomino(x + i * SPACING * Math.cos(h), z + i * SPACING * Math.sin(h), h, body);
-    } else {
-      // 寝かせたドミノ。半分は積んだ山、半分は床に横並びに散らばらせる（重ならないよう間を空ける）。
-      // 1 枚ずつ向きと位置を大きくずらし、山では段ごとのふちが見えるようにする
-      const h = r() * TAU, m = spareIntIn(SPARE_FLAT), gap = r() < 0.5 ? 0 : SPARE_FLAT_GAP;
-      for (let i = 0; i < m; i++) {
-        const o = (i - (m - 1) / 2) * gap;
-        restPiece(new THREE.Vector3(x - o * Math.sin(h) + (r() - 0.5) * SPARE_SHIFT, gap ? D_T / 2 : D_T * (i + 0.5), z + o * Math.cos(h) + (r() - 0.5) * SPARE_SHIFT),
-          flatQ(h + (r() - 0.5) * SPARE_TURN), body);
-      }
+  for (let k = 0; k < count && x1 > x0; k++) placeSpare(lerp(x0, x1, (k + spareRandom()) / count));
+}
+
+// 使わなかったドミノを、x の脇の白線の外の 1 か所に置く。枚数 n と色 body は、省けば選ぶ
+function placeSpare(x, n, body) {
+  const r = spareRandom;
+  const z = (r() < 0.5 ? -1 : 1) * lerp(SPARE_Z[0], SPARE_Z[1], r());
+  body ??= color(DOMINO_COLORS[Math.floor(r() * DOMINO_COLORS.length)]);
+  if (r() < SPARE_ROW_P) {
+    // 並べかけの短い列（帯の中心へ伸びないよう、進む向きに沿わせる）
+    const h = (r() < 0.5 ? 0 : Math.PI) + (r() - 0.5) * 0.8;
+    n ??= spareIntIn(SPARE_ROW);
+    for (let i = 0; i < n; i++) addDomino(x + i * SPACING * Math.cos(h), z + i * SPACING * Math.sin(h), h, body);
+  } else {
+    // 寝かせたドミノ。半分は積んだ山、半分は床に横並びに散らばらせる（重ならないよう間を空ける）。
+    // 1 枚ずつ向きと位置を大きくずらし、山では段ごとのふちが見えるようにする
+    const h = r() * TAU;
+    n ??= spareIntIn(SPARE_FLAT);
+    const gap = r() < 0.5 ? 0 : SPARE_FLAT_GAP;
+    for (let i = 0; i < n; i++) {
+      const o = (i - (n - 1) / 2) * gap;
+      restPiece(new THREE.Vector3(x - o * Math.sin(h) + (r() - 0.5) * SPARE_SHIFT, gap ? D_T / 2 : D_T * (i + 0.5), z + o * Math.cos(h) + (r() - 0.5) * SPARE_SHIFT),
+        flatQ(h + (r() - 0.5) * SPARE_TURN), body);
     }
   }
 }
@@ -866,6 +898,9 @@ const GIMMICKS = [buildTowers, buildRace, buildPendulum, buildSlalom, buildBeam,
 
 // 本線の道筋を untilX まで作り足す。カメラが横の列の仕掛けを見せている間も本線の波が道筋の端に追いつかないよう、波の先までは必ず作る
 function extendPath(untilX) {
+  // 隠し要素の止まった列は、画面の外の道筋を巻き戻し、そこに仕掛けのように作る（C キーで呼んでからすぐ出るように）。
+  // 抜けまでにカメラが回ると列が画面の横向きでなくなるので、カメラが回っていないときだけ作り、まだ始まっていない周回・回転は取り消す
+  if (stall?.phase === 'pending' && !turn && rewindPath()) buildStall();
   while (path.x < untilX || path.last.hit < simTime + 4) {
     if (path.x >= path.nextGimmickX) {
       approach();
@@ -873,7 +908,8 @@ function extendPath(untilX) {
       GIMMICKS[lastGimmick]();
       const gap = randIn(GIMMICK_GAP) * WAVE_SPEED;
       path.nextGimmickX = path.x + gap;
-      placeSpares(Math.max(path.x, path.sideX) + SPARE_CLEAR, path.nextGimmickX);
+      path.clearX = Math.max(path.x, path.sideX);
+      placeSpares(path.clearX + SPARE_CLEAR, path.nextGimmickX);
       const turnX = path.x + gap * rand(0.35, 0.65);
       path.nextTurnX = ++path.gaps % TURN_EVERY ? Infinity : turnX;
       camEvents.sort((a, b) => a.t - b.t);
@@ -1410,28 +1446,10 @@ function removeProp(c) {
   if (c.ownsGeometry) for (const o of c.group.children) o.geometry.dispose();
 }
 
-function removePropsBehind(limitX) {
-  for (let i = props.length - 1; i >= 0; i--) {
-    if (props[i].x < limitX) {
-      removeProp(props[i]);
-      props.splice(i, 1);
-    }
-  }
-}
-
 // 振り子を消す。糸の形は振り子ごとに作るので片付ける
 function removePendulum(p) {
   scene.remove(p.group);
   p.string.geometry.dispose();
-}
-
-function removePendulumsBehind(limitX) {
-  for (let i = pendulums.length - 1; i >= 0; i--) {
-    if (pendulums[i].x < limitX) {
-      removePendulum(pendulums[i]);
-      pendulums.splice(i, 1);
-    }
-  }
 }
 
 // ---- カメラ ----
@@ -1504,6 +1522,212 @@ function placeCamera() {
   floor.position.set(Math.round(camPivot.x / FLOOR_STEP) * FLOOR_STEP, 0, Math.round(camPivot.z / FLOOR_STEP) * FLOOR_STEP);
 }
 
+// ---- 隠し要素（止まった列） ----
+// 本線の先の画面の外で、列を画面の横向きに曲げてまっすぐ並べ、その途中に抜け（並べ忘れ）を作る。抜けの先のドミノは画面の真横から
+// 見た形になり、横から押されて画面の横へ倒れる。抜けの手前のドミノは次につながず、床に伏せる。抜けの先のドミノは、手前のドミノが
+// 伏せ終わって少し経った時刻に倒れ始めるようにし、波の時計をその時刻で止めておく（カメラも先頭を追うので止まる）。
+// マスコットが押したら、波の時計を進め直す。止めるのは波の時計だけなので、先に作った道筋の時刻はずらさなくてよい。
+// マスコットは 3D にせず、ドット絵を、最後の処理を済ませた画面のいちばん手前に不透明で描く（ほかの物に隠れず、下の物の輪郭線も透けない）。
+// 乱数は Math.random と別にする（DEVELOPMENT.md: 既存の乱数を引く順番を変えない）。現れたときは、種を Math.random から取り直す。
+// three.js も物を作るときに Math.random を引くので、マスコットの絵と板は最初に現れるときに作る
+const stallRandom = sideRandom();
+const stallInterval = () => randomInterval(STALL_INTERVAL, stallRandom);
+// マスコットのドット絵（Claude Code のマスコット: 胴体 横 8 × 縦 6 マス・足 4 本・腕 2 本・目 2 つ）。1 マスを MASCOT_SCALE ドット四方にする。
+// 押す側の腕を MASCOT_PUSH_ARM マスまで伸ばせるよう、絵の幅に余白を取る。x は胴体の左端から、y は下（足の先）から、マスで数える
+const SPRITE_X0 = MASCOT_ARM;     // 胴体の左端の、絵の左端からのマス数
+// 絵の大きさ（ドット）。まわりに 1 ドットの輪郭線を描くぶん、上下左右に 1 ドットずつ広げる
+const SPRITE_W = (MASCOT_ARM + 8 + MASCOT_PUSH_ARM) * MASCOT_SCALE + 2, SPRITE_H = 8 * MASCOT_SCALE + 2;
+const SPRITE_TIP = (SPRITE_X0 + 8 + MASCOT_ARM) * MASCOT_SCALE + 1;   // 押す側の腕の先（伸ばさないとき）の、絵の左端からのドット数（右へ押すとき）
+const MASCOT_REACH = (MASCOT_PUSH_ARM - MASCOT_ARM) * MASCOT_SCALE;   // 押すときに腕の先が前へ出るドット数
+let stall = null;   // 出ている間: { phase, t, holdT, fall, goal, k }。phase は pending（抜けを作れる所を待つ）→ armed（波が抜けに来るのを待つ）
+                    // → walk（止まった後の間を含む）→ push → cheer。fall は押す向き（画面の右が 1）、goal は抜けの先のドミノの背の床の点、
+                    // k は押す位置から画面の横へ離れている量（ドット）
+let stallWait = stallInterval();   // 次に現れるまでの秒数
+let mascot = null;
+
+function startStall() {
+  if (stall || isFading()) return;
+  stallRandom.reseed();
+  stall = { phase: 'pending', t: 0, holdT: Infinity };
+  stallWait = stallInterval();
+}
+
+// 抜けを作る所まで道筋をそろえる（そろえられたら true）。抜けを作るのは、画面に入りうる範囲の外で、前の仕掛けから離れた所
+// （波が止まったときに、崩れる部品や振り子が止まって見えないように。止まった画面には抜けの後ろが半分ほどしか写らない）。
+// 道筋がそこより先まであれば巻き戻す（最後の仕掛けより先は、曲がりながら +x へ進む本線と白線の外のドミノだけなので、x で切れる）。
+// 手前までしかなければ普通の列を作り足す（次の仕掛けが手前にあれば待つ）
+function rewindPath() {
+  const limit = Math.max(camPivot.x + visibleRadius, path.clearX + visibleRadius / 2);
+  while (path.x <= limit && path.x < path.nextGimmickX) path.x < path.sideX ? calmSegment() : curveSegment();
+  const cut = live.findLast((d) => d.main && d.x <= limit);
+  if (path.x <= limit || !cut || cut.hit < path.camHold + 2) return false;
+  removeOutside(limit, true);
+  while (mainChain.at(-1).t > cut.hit) mainChain.pop();
+  camEvents.length = 0;   // 抜けまでにカメラが回らないよう、まだ始まっていない周回・回転も取り消す
+  Object.assign(path, { x: cut.x, z: cut.z, h: cut.h, last: cut });
+  cut.last = true;   // 次のドミノにつなぎ直す（link は、まだつないでいないものだけ倒れ方を決める）
+  return true;
+}
+
+// 抜けを作る。列を帯の中心へ戻してから画面の横向き（左右のうち帯の進む向き +x に近いほう）へ曲げ、少しまっすぐ並べて抜けを作る。
+// 抜けの位置は狙って決めない（止まったときのカメラは、先頭より少し +x へ進んだ帯の中心線を見るので、抜けは画面の中央あたりに見える）
+function buildStall() {
+  const fall = Math.cos(yaw) > 0 ? 1 : -1;   // 押す向き（画面の右が 1）。マスコットは反対側の端から来る
+  const hs = Math.atan2(-fall * Math.sin(yaw), fall * Math.cos(yaw));   // 抜けの前後の列の向き（画面の横の、押す向き）
+  const dx = Math.cos(hs), dz = Math.sin(hs), s = (STALL_SKIP + 1) * SPACING;
+  // 縞の色がマスコットの色に近ければ選び直し、抜けの先まで同じ色が続くようにする
+  if (STALL_COLOR_SKIP.includes(path.colorIndex)) {
+    const ok = DOMINO_COLORS.map((_, i) => i).filter((i) => !STALL_COLOR_SKIP.includes(i));
+    path.colorIndex = ok[Math.floor(stallRandom() * ok.length)];
+  }
+  path.colorLeft = Math.max(path.colorLeft, 60);
+  // 並べ忘れたドミノ（抜けと同じ枚数・色）を、曲がる手前の脇の白線の外に置いておく（縦長の画面でも、波が抜けへ向かう間に見える）
+  placeSpare(path.x, STALL_SKIP, colorAfter(0));
+  approach();
+  for (let i = 0; i < 20 && Math.abs(hs - path.h) > 0.01; i++) step(path, clamp(hs - path.h, -STALL_RATE, STALL_RATE));
+  for (let i = 0; i < STALL_RUN; i++) step(path, 0);
+  const a = path.last;
+  path.x += s * dx; path.z += s * dz;
+  const b = addDomino(path.x, path.z, hs, stripeColor());
+  b.hit = a.hit + lastFallTime(1) + STALL_SETTLE;
+  path.last = b;
+  followPoint(path, b);
+  for (let i = 0; i < STALL_RUN; i++) step(path, 0);
+  // 巻き戻して消した数と足した数が同じだと、update() が色の書き直しに気づかないので、ここで書き直す
+  dominoMesh.instanceColor.needsUpdate = backAttr.needsUpdate = true;
+  Object.assign(stall, { phase: 'armed', holdT: b.hit, fall, goal: new THREE.Vector3(b.x - D_T / 2 * dx, 0, b.z - D_T / 2 * dz) });
+}
+
+// 絵を canvas に描く。pose: 'walk0'〜'walk3'（歩く）・'push'（押す側の腕を伸ばす）・'cheer'（ばんざい）。
+// 歩くときは、足を 1 本おきに左右へ 1 ドットずつずらし、ずらす向きを入れ替える（持ち上げる足踏みにはしない）。
+// 絵は押す向きが右のときの形で描く（左へ押すときは板を左右に返す）。輪郭線は、形を上下左右に 1 ドットずつずらして暗い色で塗ってから、
+// 形を体の色で塗って描く（ドミノと同じく、体の色を暗くした色）
+const LEG_SHIFT = { walk1: 1, walk3: -1 };
+const rgb = (c, k = 1) => `rgb(${c.map((v) => Math.round(v * k))})`;
+function paintMascot(ctx, pose) {
+  const S = MASCOT_SCALE, shift = LEG_SHIFT[pose] ?? 0;
+  let ox = 0, oy = 0;
+  // マスの範囲 x0..x1・y0..y1 を塗る。dx は横へずらすドット数（輪郭線のぶん、絵の端から 1 ドット内側に描く）
+  const rect = (x0, x1, y0, y1, dx = 0) =>
+    ctx.fillRect((SPRITE_X0 + x0) * S + 1 + dx + ox, SPRITE_H - 1 - (y1 + 1) * S - oy, (x1 - x0 + 1) * S, (y1 - y0 + 1) * S);
+  const shape = () => {
+    rect(0, 7, 2, 7);                                    // 胴体
+    [0, 2, 5, 7].forEach((x, i) => rect(x, x, 0, 1, i % 2 ? -shift : shift));   // 足
+    if (pose === 'cheer') {
+      rect(-MASCOT_ARM, -1, 5, 7); rect(8, 7 + MASCOT_ARM, 5, 7);   // ばんざい（腕を胴体の上の端まで上げる）
+    } else {
+      rect(-MASCOT_ARM, -1, 4, 5); rect(8, 7 + (pose === 'push' ? MASCOT_PUSH_ARM : MASCOT_ARM), 4, 5);
+    }
+  };
+  ctx.clearRect(0, 0, SPRITE_W, SPRITE_H);
+  ctx.fillStyle = rgb(MASCOT_COLOR, OUTLINE_DARK);
+  for ([ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) shape();
+  ox = oy = 0;
+  ctx.fillStyle = rgb(MASCOT_COLOR);
+  shape();
+  ctx.fillStyle = rgb(MASCOT_EYE_COLOR);
+  rect(1, 1, 6, 6); rect(6, 6, 6, 6);                  // 目
+}
+
+// 描画先のドットを単位にした板。最後の処理を済ませた画面に、奥行きを使わずに描く
+function createMascot() {
+  const canvas = Object.assign(document.createElement('canvas'), { width: SPRITE_W, height: SPRITE_H });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = texture.minFilter = THREE.NearestFilter;
+  const sprite = new THREE.Mesh(new THREE.PlaneGeometry(SPRITE_W, SPRITE_H),
+    new THREE.MeshBasicMaterial({ map: texture, alphaTest: 0.5, depthTest: false, depthWrite: false }));
+  const scene = new THREE.Scene();
+  scene.add(sprite);
+  return { ctx: canvas.getContext('2d'), texture, sprite, scene, camera: new THREE.OrthographicCamera(0, 1, 1, 0, 0, 1), pose: null };
+}
+
+// 世界の点の、描画先のドットの位置（左下が原点）
+function dotOf(p, out) {
+  _v.copy(p).project(camera);
+  return out.set((_v.x + 1) / 2 * target.width, (_v.y + 1) / 2 * target.height);
+}
+const _dot = new THREE.Vector2();
+
+// マスコットを置く。押す向きの腕の先（腕を伸ばしていないとき）が、抜けの先のドミノの背から k ドット手前に来る所。
+// 足もとは列から dy ドット上（負なら列より手前）
+function placeMascot(pose, k, dy = 0) {
+  const s = stall, m = mascot;
+  dotOf(s.goal, _dot);
+  const left = s.fall > 0 ? Math.round(_dot.x - k) - SPRITE_TIP : Math.round(_dot.x + k) - (SPRITE_W - SPRITE_TIP);
+  // 足の先（輪郭線の 1 ドット上）を床の点に合わせる
+  m.sprite.position.set(left + SPRITE_W / 2, Math.floor(_dot.y) + Math.round(dy) - 1 + SPRITE_H / 2, -0.5);
+  m.sprite.scale.x = s.fall;
+  m.sprite.visible = true;
+  if (m.pose !== pose) {
+    m.pose = pose;
+    paintMascot(m.ctx, pose);
+    m.texture.needsUpdate = true;
+  }
+  return left;
+}
+
+function updateStall(dt) {
+  if (!stall) {
+    stallWait -= dt;
+    if (stallWait <= 0) startStall();   // 暗転している間は出さない（startStall が何もせず、次のコマにまた試す）
+    return;
+  }
+  const s = stall;
+  s.t += dt;
+  const next = (phase) => { s.phase = phase; s.t = 0; };
+  const stepPose = () => `walk${Math.floor((s.t - STALL_PAUSE) / MASCOT_STEP) % 4}`;
+  switch (s.phase) {
+    case 'armed':
+      if (simTime >= s.holdT) next('walk');
+      return;
+    case 'walk':
+      // 止まったまま少し間をおいてから、画面の外（押す向きの反対側の端の外）から歩いてくる
+      if (s.t < STALL_PAUSE) return;
+      if (s.k === undefined) {
+        mascot ??= createMascot();
+        dotOf(s.goal, _dot);
+        s.k = (s.fall > 0 ? _dot.x : target.width - _dot.x) + 2;
+      }
+      s.k -= MASCOT_WALK * dt;
+      if (s.k <= MASCOT_REACH) {
+        s.k = MASCOT_REACH;
+        next('push');
+      }
+      // 列の手前を歩いてきて、抜けの近くで斜めに上がって抜けに入る
+      placeMascot(s.phase === 'walk' ? stepPose() : 'walk0', s.k, -MASCOT_FRONT * clamp((s.k - MASCOT_REACH) / MASCOT_STEP_IN, 0, 1));
+      return;
+    case 'push':
+      // 腕を伸ばして押し、少し間をおいて波を進め直す
+      placeMascot('push', s.k);
+      if (s.t >= 0.1) s.holdT = Infinity;
+      if (s.t >= 0.6) next('cheer');
+      return;
+    case 'cheer': {
+      // ばんざいして見送る。カメラが波を追って進み、画面の外へ出たら消す
+      const left = placeMascot(Math.floor(s.t / MASCOT_WAVE) % 2 ? 'walk0' : 'cheer', s.k);
+      if (left + SPRITE_W < -2 || left > target.width + 2) {
+        mascot.sprite.visible = false;
+        stall = null;
+      }
+      return;
+    }
+  }
+}
+
+// マスコットを、最後の処理を済ませた画面に重ねて描く。カメラは描画先のドットを単位にし、最後の処理と同じく
+// 画面の中心を描画先の中心からカメラの端数だけずらした所に合わせる（マスコットが床や列と同じドットの格子に乗る）
+function drawMascot() {
+  if (!mascot?.sprite.visible) return;
+  const cam = mascot.camera, u = postMaterial.uniforms;
+  const w = u.uScreen.value.x / dotScale, h = u.uScreen.value.y / dotScale;
+  cam.left = target.width / 2 + u.uFrac.value.x - w / 2; cam.right = cam.left + w;
+  cam.bottom = target.height / 2 + u.uFrac.value.y - h / 2; cam.top = cam.bottom + h;
+  cam.updateProjectionMatrix();
+  renderer.autoClear = false;
+  renderer.render(mascot.scene, cam);
+  renderer.autoClear = true;
+}
+
 // ---- 座標の付け替え ----
 // 先頭が遠くへ進んだら、すべてを -x へ戻す。床の模様の周期とドットの格子の周期の倍数だけ戻し、床の乱数と影の格子は
 // 戻した量（floorCells）を足して決めるので、絵は変わらない
@@ -1522,7 +1746,8 @@ function rebase() {
   for (const c of mainChain) c.x -= s;
   for (const p of pendulums) { p.x -= s; p.group.children.forEach((o) => { if (o.isMesh && o !== p.ball) o.position.x -= s; }); updatePendulum(p); }
   for (const c of props) { c.x -= s; c.group.position.x -= s; }
-  path.x -= s; path.nextGimmickX -= s; path.nextTurnX -= s; path.sideX -= s;
+  path.x -= s; path.nextGimmickX -= s; path.nextTurnX -= s; path.sideX -= s; path.clearX -= s;
+  if (stall?.goal) stall.goal.x -= s;
   camPivot.x -= s;
   floorCells.value += REBASE_STEP / COURT_X_PERIOD;
   // このコマのカメラ・光・床の板は付け替えの前に置いたので、置き直す（置き直さないと、1 コマだけ何も無い床が映る）
@@ -1547,6 +1772,7 @@ function startWorld() {
   path.gaps = 0;
   path.camHold = -Infinity;
   path.sideX = -Infinity;
+  path.clearX = -Infinity;
   const first = addDomino(startX, 0, 0, stripeColor());
   first.hit = 0;
   path.last = first;
@@ -1573,7 +1799,7 @@ function setSpeed(value) {
 let removeTimer = 0;
 function update(dt) {
   realTime += dt;
-  simTime += dt * speed;
+  simTime = Math.min(simTime + dt * speed, stall?.holdT ?? Infinity);   // 隠し要素の止まった列の間は、波の時計を止める
   const before = freeSlots.length;
   extendPath(camPivot.x + visibleRadius + 8);
   if (freeSlots.length !== before) {
@@ -1583,13 +1809,12 @@ function update(dt) {
   updateDominoes();
   for (const p of pendulums) updatePendulum(p);
   updateCamera(dt);
+  updateStall(dt);
   removeTimer -= dt;
   if (removeTimer <= 0) {
     removeTimer = 0.5;
-    const limit = camPivot.x - visibleRadius - 3;
-    removeBehind(limit);
-    removePendulumsBehind(limit);
-    removePropsBehind(limit);
+    removeOutside(camPivot.x - visibleRadius - 3);
+    while (mainChain.length > 2 && mainChain[1].t < simTime - 5) mainChain.shift();
   }
   if (camPivot.x > REBASE_X) rebase();
 }
@@ -1609,6 +1834,7 @@ function tick(now) {
   renderer.render(scene, camera);
   renderer.setRenderTarget(null);
   renderer.render(postScene, postCamera);
+  drawMascot();
 }
 
 // ---- 入力・UI ----
@@ -1620,6 +1846,7 @@ setupControls({
     down: () => setSpeed(speed / SPEED_STEP),
     level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
   },
+  keys: { KeyC: startStall },   // 隠し要素の止まった列（操作ガイドには表示しない）
   onResize() {
     renderer.setSize(innerWidth, innerHeight);
     updateTargetSize();
