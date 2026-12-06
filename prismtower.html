@@ -492,13 +492,12 @@ const cloudTex = softTexture(128, 64, (ctx) => {
 
 // レーザー（芯とにじみ）。幅 1・高さ 1 の板を、筋ごとに伸ばして向け、シェーダーでカメラの方へ向ける（ribbonMaterial）
 const beamGeo = new THREE.PlaneGeometry(1, 1);
-// 芯とにじみは長さ方向にも薄れさせ、鏡の面で切る（同じ番号に同じ筋を置くので、fade・clipA・clipB 属性を共有する）
-// 筋ごとの、始めと終わりから光の先端までの通り道の長さ（ribbonMaterial の tip 属性）
-const tipAttr = (n) => new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage);
-const beamTip = tipAttr(MAX_BEAMS), innerTip = tipAttr(MAX_INNER), insideTip = tipAttr(MAX_INSIDE);
-const beamFade = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BEAMS * 2), 2).setUsage(THREE.DynamicDrawUsage);
-const beamClips = [0, 1].map(() => new THREE.InstancedBufferAttribute(new Float32Array(MAX_BEAMS * 4), 4).setUsage(THREE.DynamicDrawUsage));
-const fadeBeamGeo = beamGeo.clone().setAttribute('tip', beamTip).setAttribute('fade', beamFade).setAttribute('clipA', beamClips[0]).setAttribute('clipB', beamClips[1]);
+// 筋ごとの属性（n 本分。毎コマ書き換える）。どの筋にも、始めと終わりから光の先端までの通り道の長さ（ribbonMaterial の tip 属性）を持たせる
+const ribbonAttr = (n, size) => new THREE.InstancedBufferAttribute(new Float32Array(n * size), size).setUsage(THREE.DynamicDrawUsage);
+const ribbonGeo = (n) => beamGeo.clone().setAttribute('tip', ribbonAttr(n, 2));
+// 芯とにじみは長さ方向にも薄れさせ、鏡の面で切る（同じ番号に同じ筋を置くので、形と属性を共有する）
+const beamFade = ribbonAttr(MAX_BEAMS, 2), beamClips = [ribbonAttr(MAX_BEAMS, 4), ribbonAttr(MAX_BEAMS, 4)];
+const fadeBeamGeo = ribbonGeo(MAX_BEAMS).setAttribute('fade', beamFade).setAttribute('clipA', beamClips[0]).setAttribute('clipB', beamClips[1]);
 // 芯はにじみの後に描く（にじみの色が芯に重なって、白い芯がクリーム色に染まらないように）。芯の奥行きは、芯を全部描いてから
 // coreDepthMesh でまとめて書く（芯ごとに書くと、プリズム・レンズの中で寄り合った芯どうしが奥行きを取り合い、段々に欠ける）。
 // 奥行きは、長さ方向に薄れた所（プリズム・レンズの面の近く）には書かない（書くと、後ろの積み木がその形に欠ける）
@@ -507,9 +506,9 @@ const coreDepthMesh = new THREE.InstancedMesh(fadeBeamGeo, Object.assign(ribbonM
 coreDepthMesh.instanceMatrix = coreMesh.instanceMatrix;
 const glowMesh = new THREE.InstancedMesh(fadeBeamGeo, ribbonMaterial(GLOW_OPACITY, GLOW_PROFILE, false, true), MAX_BEAMS);
 // プリズム・レンズの中で散って広がる光（アクリルの中では光の筋が太く明るく見える）
-const innerMesh = new THREE.InstancedMesh(beamGeo.clone().setAttribute('tip', innerTip), ribbonMaterial(INNER_OPACITY, GLOW_PROFILE, false), MAX_INNER);
+const innerMesh = new THREE.InstancedMesh(ribbonGeo(MAX_INNER), ribbonMaterial(INNER_OPACITY, GLOW_PROFILE, false), MAX_INNER);
 // プリズム・レンズの中を通る光の筋（淡くぼけた 1 層）
-const insideMesh = new THREE.InstancedMesh(beamGeo.clone().setAttribute('tip', insideTip), ribbonMaterial(INSIDE_OPACITY, GLOW_PROFILE, false), MAX_INSIDE);
+const insideMesh = new THREE.InstancedMesh(ribbonGeo(MAX_INSIDE), ribbonMaterial(INSIDE_OPACITY, GLOW_PROFILE, false), MAX_INSIDE);
 for (const m of [coreMesh, coreDepthMesh, glowMesh, innerMesh, insideMesh]) {
   m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   if (m !== coreDepthMesh) m.setColorAt(0, new THREE.Color());
@@ -1021,7 +1020,7 @@ function rebase(shift) {
 // ---- レーザー ----
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _c = new THREE.Color();
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _d = new THREE.Vector3(), _p = new THREE.Vector3();
-let beamCount = 0, spriteCount = 0, innerCount = 0, fanCount = 0, insideCount = 0;
+let spriteCount = 0, fanCount = 0;
 const _mix = [0, 0, 0], _core = [0, 0, 0], _glow = [0, 0, 0];
 
 // 7 本の広がり s で、色がどれだけスペクトルのまま残るか（0: 重なって白に混ざる、1: 分かれたまま）
@@ -1043,32 +1042,50 @@ function beamEnd(out, seg, p, o, f, c) {
   return out;
 }
 const _w = new THREE.Vector3();
-function segPoint(out, seg, m, u, baseY) {
+function segPoint(out, seg, m, u) {
   // 7 本が回る区間（端は平らで鏡も無い）は、回した並びの向きへずらす
   if (seg.turn) {
     _w.copy(seg.w).applyAxisAngle(seg.d, seg.turn * u);
-    out.lerpVectors(seg.a, seg.b, u).addScaledVector(_w, m * BEAM_GAP * lerp(seg.s0, seg.s1, u));
-    out.y += baseY;
-    return out;
+    return out.lerpVectors(seg.a, seg.b, u).addScaledVector(_w, m * BEAM_GAP * lerp(seg.s0, seg.s1, u));
   }
   beamEnd(_e0, seg, seg.a, m * BEAM_GAP * seg.s0, seg.f0, seg.c0);
   beamEnd(_e1, seg, seg.b, m * BEAM_GAP * seg.s1, seg.f1, seg.c1);
-  out.lerpVectors(_e0, _e1, u);
-  out.y += baseY;
-  return out;
+  return out.lerpVectors(_e0, _e1, u);
 }
 
-// 扇を、区間の u0 から u1 まで 1 つ足す
-function addFan(seg, u0, u1, baseY) {
+// 階 floor の光の通り道を塔の座標にし、光の点の置き方を決めておく（座標の原点が変わるまで使い回す）。
+// 区間の at は階の始まりからの通り道の長さのまま。光の点の at は、その点までの長さ
+function worldPath(floor) {
+  if (floor.world?.origin === originFloor) return floor.world;
+  const { path } = floor.plan, baseY = (floor.f - originFloor) * FLOOR_H;
+  const up = (v) => v.clone().setY(v.y + baseY);
+  const mirror = (c) => c && { n: c.n, m: up(c.m) };
+  const segs = path.segs.map((s) => ({ ...s, a: up(s.a), b: up(s.b), c0: mirror(s.c0), c1: mirror(s.c1) }));
+  const spots = [];
+  for (const mk of path.marks) {
+    if (!mk.spot) continue;
+    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間ならクリーム色）
+    const i = path.segs.findIndex((sg) => sg.at + sg.len >= mk.at), seg = segs[i], clip = mirror(mk.clip);
+    // 虹色の光が鏡で折れ返るところは、7 本それぞれの折れ目にその色の玉を置く（白い光の玉と同じく、つなぎ目を隠す）
+    if (mk.clip && seg.s1 > 0) {
+      RAINBOW.forEach((col, k) => spots.push({ at: mk.at, pos: segPoint(new THREE.Vector3(), seg, k - BEAM_MID, 1), color: col, size: MIRROR_RAINBOW_SPOT_SIZE, clip, opacity: RAINBOW_OPACITY }));
+    } else spots.push({ at: mk.at, pos: up(mk.pos), color: seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, size: mk.size, clip, opacity: 1 });
+  }
+  const inners = path.inners.map(({ seg, from, to }) => ({ seg: segs[path.segs.indexOf(seg)], from, to }));
+  return (floor.world = { origin: originFloor, segs, spots, inners });
+}
+
+// 扇を、区間の u0 から u1 まで 1 つ足す（tip: 区間の始まりから光の先端までの通り道の長さ）
+function addFan(seg, u0, u1, tip) {
   if (fanCount >= MAX_FAN) return;
   const opacity = FAN_OPACITY * (seg.inside ? INSIDE_FAN : 1), oa = seg.inside ? 1 : lerp(seg.o0, seg.o1, u0), ob = seg.inside ? 1 : lerp(seg.o0, seg.o1, u1);
   let i = fanCount * FAN_VERTS * 3, it = fanCount * FAN_VERTS, ic = fanCount++ * FAN_VERTS * 4;
-  const da = tipDist(seg, u0), db = tipDist(seg, u1);
+  const da = tip - u0 * seg.len, db = tip - u1 * seg.len;
   const ta = spectrumAmount(lerp(seg.s0, seg.s1, u0)), tb = spectrumAmount(lerp(seg.s0, seg.s1, u1));
   for (let k = 0; k < FAN_COLS.length - 1; k++) {
     for (const [dk, end] of FAN_CORNERS) {
       const j = k + dk;
-      segPoint(_p, seg, FAN_COLS[j], end ? u1 : u0, baseY);
+      segPoint(_p, seg, FAN_COLS[j], end ? u1 : u0);
       fanPos[i++] = _p.x;
       fanPos[i++] = _p.y;
       fanPos[i++] = _p.z;
@@ -1091,45 +1108,41 @@ function placeRibbon(mesh, i, a, b, r, color) {
   mesh.setColorAt(i, _c.setRGB(...color, THREE.SRGBColorSpace));
   return true;
 }
+// 筋を mesh の次の番号に足し、その番号を返す（足せないときは -1）。d0・d1: 始めと終わりから光の先端までの通り道の長さ
+function addRibbon(mesh, a, b, r, color, d0, d1) {
+  const i = mesh.count;
+  if (i >= mesh.instanceMatrix.count || !placeRibbon(mesh, i, a, b, r, color)) return -1;
+  mesh.geometry.attributes.tip.setXY(i, d0, d1);
+  mesh.count++;
+  return i;
+}
 
-// 鏡の面 c（階の中の座標。無ければ切らない）を、高さ baseY の階のワールド座標の平面 [n, d]（n·p + d）にする
+// 鏡の面 c（無ければ切らない）を、平面 [n, d]（n·p + d）にする
 const NO_CLIP = [0, 0, 0, 0], _clip = [0, 0, 0, 0];
-function clipPlane(c, baseY) {
+function clipPlane(c) {
   if (!c) return NO_CLIP;
   _clip[0] = c.n.x;
   _clip[1] = c.n.y;
   _clip[2] = c.n.z;
-  _clip[3] = -(c.n.x * c.m.x + c.n.y * (c.m.y + baseY) + c.n.z * c.m.z);
+  _clip[3] = -c.n.dot(c.m);
   return _clip;
 }
 
-// 芯とにじみを、区間 seg の u0〜u1 の所（a〜b）に足す。f0・f1: 始めと終わりの不透明度の倍率。seg の端に鏡があれば、その面の裏側を切り捨てる
-function addBeam(seg, baseY, u0, u1, a, b, color, glowColor, f0 = 1, f1 = 1, glowR = GLOW_R) {
-  if (beamCount >= MAX_BEAMS || !placeRibbon(coreMesh, beamCount, a, b, CORE_R, color)) return;
-  beamTip.setXY(beamCount, tipDist(seg, u0), tipDist(seg, u1));
-  beamFade.setXY(beamCount, f0, f1);
-  beamClips[0].setXYZW(beamCount, ...clipPlane(seg.c0, baseY));
-  beamClips[1].setXYZW(beamCount, ...clipPlane(seg.c1, baseY));
-  placeRibbon(glowMesh, beamCount++, a, b, glowR, glowColor);
+// 芯とにじみを a〜b に足す。d0・d1: 始めと終わりから光の先端までの通り道の長さ、f0・f1: 始めと終わりの不透明度の倍率。
+// seg の端に鏡があれば、その面の裏側を切り捨てる
+function addBeam(seg, a, b, d0, d1, color, glowColor, f0 = 1, f1 = 1, glowR = GLOW_R) {
+  const i = addRibbon(coreMesh, a, b, CORE_R, color, d0, d1);
+  if (i < 0) return;
+  beamFade.setXY(i, f0, f1);
+  beamClips[0].setXYZW(i, ...clipPlane(seg.c0));
+  beamClips[1].setXYZW(i, ...clipPlane(seg.c1));
+  placeRibbon(glowMesh, i, a, b, glowR, glowColor);
 }
 
-// プリズム・レンズの中を通る光の筋（区間 seg の u0〜u1 の所。a〜b）
-function addInside(seg, u0, u1, a, b, color) {
-  if (insideCount < MAX_INSIDE && placeRibbon(insideMesh, insideCount, a, b, INSIDE_R, color)) insideTip.setXY(insideCount++, tipDist(seg, u0), tipDist(seg, u1));
-}
-
-// 光が積み木の中を通る所（区間 seg の始めからの長さ from〜to）を、太く明るく描く
-function addInner(seg, from, to, baseY) {
-  if (innerCount >= MAX_INNER) return;
-  _a.copy(seg.a).addScaledVector(seg.d, from).y += baseY;
-  _b.copy(seg.a).addScaledVector(seg.d, to).y += baseY;
-  if (placeRibbon(innerMesh, innerCount, _a, _b, INNER_R, INNER_COLOR)) innerTip.setXY(innerCount++, tipDist(seg, from / seg.len), tipDist(seg, to / seg.len));
-}
-
-// 光の点・玉を足す。clip: 鏡の面（{ n, m }。階の中の座標）。baseY: 階の高さ
-function addSprite(pos, color, size, clip = null, baseY = 0, opacity = 1) {
+// 光の点・玉を足す。clip: 鏡の面（{ n, m }）
+function addSprite(pos, color, size, clip = null, opacity = 1) {
   const s = spriteAt(spriteCount++);
-  s.material.userData.clip.value.set(...clipPlane(clip, baseY));
+  s.material.userData.clip.value.set(...clipPlane(clip));
   s.visible = true;
   s.position.copy(pos);
   s.scale.setScalar(size);
@@ -1137,32 +1150,25 @@ function addSprite(pos, color, size, clip = null, baseY = 0, opacity = 1) {
   s.material.opacity = opacity;
 }
 
-// 描いている階の始まりから光の先端までの通り道の長さ（updateLaser が階ごとに決める）
-let tipBase = 0;
-// 区間 seg の u の所から、光の先端までの通り道の長さ
-const tipDist = (seg, u) => tipBase - seg.at - u * seg.len;
-
-// 区間を、通り道の長さ upTo まで描く（7 本は z へずらす）。広がりが変わる区間は MIX_STEPS に分け、
+// 区間を u まで描く（tip: 区間の始まりから光の先端までの通り道の長さ）。広がりが変わる区間は MIX_STEPS に分け、
 // 狭い所ほど 7 本の色を白（芯）・クリーム色（にじみ）へ混ぜる（重なった光が混ざって白に戻るように）
-function drawSegment(seg, baseY, upTo) {
-  const u = Math.min(1, (upTo - seg.at) / seg.len);
-  if (u <= 0) return;
+function drawSegment(seg, u, tip) {
   if (seg.s0 === 0 && seg.s1 === 0) {
-    addBeam(seg, baseY, 0, u, segPoint(_a, seg, 0, 0, baseY), segPoint(_b, seg, 0, u, baseY), LASER_WHITE, LASER_WHITE_GLOW);
+    addBeam(seg, segPoint(_a, seg, 0, 0), segPoint(_b, seg, 0, u), tip, tip - u * seg.len, LASER_WHITE, LASER_WHITE_GLOW);
     return;
   }
   const n = seg.s0 === seg.s1 && !seg.turn ? 1 : MIX_STEPS;   // 広がりが変わる区間と、7 本が回る区間は分けて描く
-  for (let k = 0; k < n; k++) addFan(seg, (u * k) / n, (u * (k + 1)) / n, baseY);
+  for (let k = 0; k < n; k++) addFan(seg, (u * k) / n, (u * (k + 1)) / n, tip);
   // 7 本は 1 本ずつ通して描く（区切りごとに 7 本を順に描くと、重なりの順が区切りごとに入れ替わって段々に見える）。
   // プリズム・レンズの中は、芯を描かずに淡くぼけた筋 1 層にする
   RAINBOW.forEach((col, i) => {
     for (let k = 0; k < n; k++) {
-      const u0 = (u * k) / n, u1 = (u * (k + 1)) / n;
+      const u0 = (u * k) / n, u1 = (u * (k + 1)) / n, d0 = tip - u0 * seg.len, d1 = tip - u1 * seg.len;
       const t = spectrumAmount(lerp(seg.s0, seg.s1, (u0 + u1) / 2));
-      segPoint(_a, seg, i - BEAM_MID, u0, baseY);
-      segPoint(_b, seg, i - BEAM_MID, u1, baseY);
-      if (seg.inside) addInside(seg, u0, u1, _a, _b, mixColor(_core, LASER_WHITE, col, t));
-      else addBeam(seg, baseY, u0, u1, _a, _b, mixColor(_core, LASER_WHITE, col, t), mixColor(_glow, LASER_WHITE_GLOW, col, t), lerp(seg.o0, seg.o1, u0), lerp(seg.o0, seg.o1, u1), lerp(GLOW_R, RAINBOW_GLOW_R, t));
+      segPoint(_a, seg, i - BEAM_MID, u0);
+      segPoint(_b, seg, i - BEAM_MID, u1);
+      if (seg.inside) addRibbon(insideMesh, _a, _b, INSIDE_R, mixColor(_core, LASER_WHITE, col, t), d0, d1);
+      else addBeam(seg, _a, _b, d0, d1, mixColor(_core, LASER_WHITE, col, t), mixColor(_glow, LASER_WHITE_GLOW, col, t), lerp(seg.o0, seg.o1, u0), lerp(seg.o0, seg.o1, u1), lerp(GLOW_R, RAINBOW_GLOW_R, t));
     }
   });
 }
@@ -1170,105 +1176,78 @@ function drawSegment(seg, baseY, upTo) {
 // まっすぐな区間（広がり・不透明度が変わらず、7 本が回らず、面に接しない。真上へ上る区間や、らせんの階で境目を斜めに抜ける区間）は、
 // 同じ向きに続く間、階をまたいで 1 本にまとめて描く（階ごとに描くと、つないだ板が境目で 1 画素ほど重なり、半透明のにじみが濃い線や点に見えるため）
 let run = null;
-// 鏡の面 c（階の中の座標）を、高さ baseY の階のワールド座標にする（まとめた筋は階をまたぐので、ワールド座標で持つ）
-const worldMirror = (c, baseY) => c && { n: c.n, m: c.m.clone().setY(c.m.y + baseY) };
-function drawRun(seg, baseY, upTo) {
-  const u = Math.min(1, (upTo - seg.at) / seg.len);
-  if (u <= 0) return;
-  const straight = !seg.turn && seg.s0 === seg.s1 && seg.o0 === seg.o1 && !seg.inside && !seg.f0 && !seg.f1;
-  if (!straight) {
+function drawRun(seg, u, tip) {
+  if (seg.turn || seg.s0 !== seg.s1 || seg.o0 !== seg.o1 || seg.inside || seg.f0 || seg.f1) {
     flushRun();
-    drawSegment(seg, baseY, upTo);
+    drawSegment(seg, u, tip);
     return;
   }
-  const a = seg.a.clone().setY(seg.a.y + baseY), b = new THREE.Vector3().lerpVectors(seg.a, seg.b, u).setY(lerp(seg.a.y, seg.b.y, u) + baseY);
+  const b = new THREE.Vector3().lerpVectors(seg.a, seg.b, u);
   // 下端の鏡は始まりにだけ、上端の鏡は終わりにだけ置ける（鏡で折れる所で筋を分ける）
-  const c1 = u >= 1 ? worldMirror(seg.c1, baseY) : undefined;
-  if (run && !run.c1 && !seg.c0 && run.d.dot(seg.d) > 1 - 1e-9 && run.s0 === seg.s0 && run.o0 === seg.o0 && run.w.equals(seg.w) && run.b.distanceTo(a) < 1e-5) {
-    run.b.copy(b);
+  const c1 = u >= 1 ? seg.c1 : undefined;
+  if (run && !run.c1 && !seg.c0 && run.d.dot(seg.d) > 1 - 1e-9 && run.s0 === seg.s0 && run.o0 === seg.o0 && run.w.equals(seg.w) && run.b.distanceTo(seg.a) < 1e-5) {
+    run.b = b;
     run.c1 = c1;
     return;
   }
   flushRun();
-  run = { a, b, d: seg.d, w: seg.w, c0: worldMirror(seg.c0, baseY), c1,
-    s0: seg.s0, s1: seg.s1, o0: seg.o0, o1: seg.o1, at: 0, tip: tipDist(seg, 0) };
+  run = { ...seg, b, c1, tip };
 }
 function flushRun() {
   if (!run) return;
   run.len = run.a.distanceTo(run.b);
-  const floorTip = tipBase;
-  tipBase = run.tip;   // まとめた筋は at が 0 なので、始まりから先端までの長さを tipBase にする
-  drawSegment(run, 0, run.len);
-  tipBase = floorTip;
+  drawSegment(run, 1, run.tip);
   run = null;
 }
 
+const RIBBON_MESHES = [coreMesh, glowMesh, innerMesh, insideMesh];
 function updateLaser() {
   // 積む高さに合わせて止まらずに上る（完成した階より上へは行かない）
   laserTip = Math.max(laserTip, Math.min(completed, progress - LASER_LAG));
-  beamCount = 0;
+  for (const m of RIBBON_MESHES) m.count = 0;
   spriteCount = 0;
-  innerCount = 0;
   fanCount = 0;
-  insideCount = 0;
-  const lowest = completed - KEEP_FLOORS;
-  // 一番下の階の始まりから先端までの通り道の長さ（階を上るごとに、その階で描いた長さを引く）
-  tipBase = 0;
-  for (let f = Math.max(lowest, 0); f < Math.ceil(laserTip); f++) {
-    const floor = floors.get(f);
-    if (floor) tipBase += Math.min(1, laserTip - f) * floor.plan.path.total;
-  }
-  for (let f = Math.max(lowest, 0); f < Math.ceil(laserTip); f++) {
+  const first = Math.max(completed - KEEP_FLOORS, 0), last = Math.ceil(laserTip);
+  const upToOf = (f) => Math.min(1, laserTip - f) * (floors.get(f)?.plan.path.total ?? 0);
+  // 描いている階の始まりから光の先端までの通り道の長さ（階を上るごとに、その階で描いた長さを引く）
+  let tipLeft = 0;
+  for (let f = first; f < last; f++) tipLeft += upToOf(f);
+  for (let f = first; f < last; f++) {
     const floor = floors.get(f);
     if (!floor) continue;
-    const { path } = floor.plan;
-    const baseY = (f - originFloor) * FLOOR_H;
-    const upTo = Math.min(1, laserTip - f) * path.total;
-    for (const seg of path.segs) drawRun(seg, baseY, upTo);
-    for (const { seg, from, to } of path.inners) {
+    const { segs, spots, inners } = worldPath(floor), upTo = upToOf(f);
+    for (const seg of segs) {
+      const u = Math.min(1, (upTo - seg.at) / seg.len);
+      if (u > 0) drawRun(seg, u, tipLeft - seg.at);
+    }
+    // 光が積み木の中を通る所（区間の始めからの長さ from〜to）を、太く明るく描く
+    for (const { seg, from, to } of inners) {
       const end = Math.min(to, upTo - seg.at);
-      if (end > from) addInner(seg, from, end, baseY);
+      if (end <= from) continue;
+      _a.copy(seg.a).addScaledVector(seg.d, from);
+      _b.copy(seg.a).addScaledVector(seg.d, end);
+      addRibbon(innerMesh, _a, _b, INNER_R, INNER_COLOR, tipLeft - seg.at - from, tipLeft - seg.at - end);
     }
-    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間ならクリーム色）
-    for (const mk of path.marks) {
-      if (mk.at > upTo || !mk.spot) continue;
-      const seg = path.segs.find((sg) => sg.at + sg.len >= mk.at);
-      // 虹色の光が鏡で折れ返るところは、7 本それぞれの折れ目にその色の玉を置く（白い光の玉と同じく、つなぎ目を隠す）
-      if (mk.clip && seg.s1 > 0) {
-        RAINBOW.forEach((col, i) => addSprite(segPoint(_p, seg, i - BEAM_MID, 1, baseY),
-          col, MIRROR_RAINBOW_SPOT_SIZE, mk.clip, baseY, RAINBOW_OPACITY));
-        continue;
-      }
-      addSprite(_p.copy(mk.pos).setY(mk.pos.y + baseY), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, mk.size, mk.clip, baseY);
-    }
+    for (const sp of spots) if (sp.at <= upTo) addSprite(sp.pos, sp.color, sp.size, sp.clip, sp.opacity);
     // 光が通った階の床板が光る（光の色は、その階の上端での光の色）
     const glow = floor.plateMat.userData.glow;
     glow.glowAmount.value = PLATE_GLOW * clamp((laserTip - f - 1) / PLATE_GLOW_RISE, 0, 1);
-    glow.glowRainbow.value = path.segs.at(-1).s1;
-    tipBase -= upTo;
+    glow.glowRainbow.value = segs.at(-1).s1;
+    tipLeft -= upTo;
     // 先端の光の玉（先端が完成した最上階の上端にあるときは、その階の上端に）
     if (laserTip - f <= 1) {
-      const seg = path.segs.find((sg) => upTo <= sg.at + sg.len) ?? path.segs[path.segs.length - 1];
-      _p.lerpVectors(seg.a, seg.b, clamp((upTo - seg.at) / seg.len, 0, 1));
-      _p.y += baseY;
-      addSprite(_p, seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, TIP_SIZE);
+      const seg = segs.find((sg) => upTo <= sg.at + sg.len) ?? segs.at(-1);
+      addSprite(_p.lerpVectors(seg.a, seg.b, clamp((upTo - seg.at) / seg.len, 0, 1)), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, TIP_SIZE);
     }
   }
   flushRun();
-  coreMesh.count = coreDepthMesh.count = glowMesh.count = beamCount;
-  innerMesh.count = innerCount;
-  insideMesh.count = insideCount;
-  fanGeo.setDrawRange(0, fanCount * FAN_VERTS);
-  fanGeo.attributes.position.needsUpdate = true;
-  fanGeo.attributes.color.needsUpdate = true;
-  fanGeo.attributes.tip.needsUpdate = true;
-  for (const t of [beamTip, innerTip, insideTip]) t.needsUpdate = true;
-  beamFade.needsUpdate = true;
-  for (const c of beamClips) c.needsUpdate = true;
-  for (const m of [coreMesh, glowMesh, innerMesh, insideMesh]) {
-    m.instanceMatrix.needsUpdate = true;
-    m.instanceColor.needsUpdate = true;
+  coreDepthMesh.count = glowMesh.count = coreMesh.count;
+  for (const m of RIBBON_MESHES) {
+    m.instanceMatrix.needsUpdate = m.instanceColor.needsUpdate = true;
+    for (const at of Object.values(m.geometry.attributes)) if (at.isInstancedBufferAttribute) at.needsUpdate = true;
   }
+  fanGeo.setDrawRange(0, fanCount * FAN_VERTS);
+  for (const at of Object.values(fanGeo.attributes)) at.needsUpdate = true;
   for (let i = spriteCount; i < spritePool.length; i++) spritePool[i].visible = false;
 }
 
