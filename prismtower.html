@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randIntIn, pick, pickOtherIndex, randSign, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls, compactHdrFormat } = Common;
+const { TAU, clamp, rand, randIntIn, pick, pickOtherIndex, randSign, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls, compactHdrFormat, sideRandom, randomInterval } = Common;
 const { lerp } = THREE.MathUtils;
 
 // ---- 設定 ----
@@ -160,6 +160,32 @@ const CONTINENT_SCALE = 0.012;    // 大陸の粗さ（網目に対する倍率�
 const CITY_GLOW = 0.2;            // 都市の中心にぼんやり広がる光の強さ（網目の線に対する割合）
 const CITY_COLOR = [1, 0.6, 0.22];   // 都市の明かりの色（線形）
 
+// ときどき通るもの（シーンごとに 1 種類。SCENES の pass で選ぶ）
+const PASS_INTERVAL = [60, 40, 90];   // 出る間隔（平均・最小・最大。秒）
+const PASS_EDGE = 1.15;           // 出す画面の横の位置（画面の端が 1。端の少し外から入る）
+const PASS_HORIZON_GAP = 0.012;   // 地平から少なくともこれだけ離して通す（見下ろす・見上げる角の正弦）
+// どれも背景に止めて置き、カメラが回ることだけで画面を右から左へ横切らせる。kind: 空のシェーダーで描き分ける番号（passB.x）、
+// len: 長さ（画面の幅に対する割合）、screenY: 通る画面の高さ（中心 0、上端 1。タンカー・飛行機は地平より下、人工衛星は上に収める）
+const PASSERS = {
+  tanker: { kind: 1, len: 0.054, screenY: [0.1, 0.3] },
+  plane: { kind: 2, len: 0.035, screenY: [0.3, 0.45] },
+  satellite: { kind: 3, len: 0.035, screenY: [0.1, 0.25] },
+};
+const PASS_CLEAR = 0.85;          // 通る物の所で、足もとがもやに溶けるのを抑える強さ（0〜1。地平に近い所でも形が見えるように）
+const TANKER_HULL = [0.025, 0.025, 0.03];    // タンカーの船体の色（線形）
+const TANKER_UPPER = [0.1, 0.1, 0.11];       // 甲板の縁と船尾の船橋の色（線形。船体と同じ系統の、わずかに明るい灰色）
+const TANKER_BOW_SPRAY = 0.2;     // 船首の水しぶきの濃さ（0〜1。ごく控えめに）
+const TANKER_WAKE = 3;            // 船尾から伸びる航跡の長さ（船の長さに対する倍率）
+const FOAM_COLOR = [0.75, 0.82, 0.88];       // 水しぶき・航跡の色（線形）
+const PLANE_COLOR = [0.08, 0.085, 0.12];      // 遠くの飛行機の影絵の色（線形。雲海の暖色に対して、暗く青みのある灰色）
+const PLANE_ALPHA = 0.95;         // 遠くの飛行機の影絵の濃さ（0〜1。遠くでかすんで見えるように、ごくわずかに透かす）
+const SAT_BODY = [0.65, 0.65, 0.68];          // 人工衛星の胴の色（線形。日を受けて、暗い空の前で見えるように）
+const SAT_PANEL = [0.16, 0.28, 0.7];         // パネルの色（線形）
+const SAT_TILT = 0.5;             // 人工衛星を画面の上で傾ける角（ラジアン。向きはランダム）
+const SAT_FLARE_AT = 0.12;        // パネルが光る時（出てから消えるまでを 0〜1 として。画面に入ってまもなく、端寄りの所）
+const SAT_FLARE_WIDTH = 0.02;     // パネルが光っている長さ（同じく 0〜1 の幅）
+const SAT_FLARE_BRIGHT = 1.4;     // 光ったパネルの明るさ（線形）
+
 // 高度で分けたシーン（3 つ。Space で順に移る）。色は 16 進、[r, g, b] は線形の倍率。
 // 空: zenith・horizon（天頂と地平の色）、skyCurve（地平から天頂へ移る曲がり。小さいほど地平の明るい帯が細い）、
 //   haze（もやと、地平のすぐ下の色。足もとの模様は遠くでこの色に溶け、塔の積み木もこの色に染まる）、horizonSharp（地平で空から haze へ移る鋭さ。大きいほど水平線がくっきり）、
@@ -174,20 +200,21 @@ const CITY_COLOR = [1, 0.6, 0.22];   // 都市の明かりの色（線形）
 //   glint（海面の照り返しの強さ）、seaMotion（足もとのむらを、流すだけでなく海面の波として動かすか。0 か 1。位相の周期を保つため、途中の値は使わない）、nightSide（太陽と反対の方位の地球を夜にして都市の明かりを出す強さ）。
 // 太陽: sunHeight（空に描く太陽の高さ。正弦）、sunWarm（太陽の側に足す色）、awayTint（反対側に掛ける色）、sunDisk・sunHalo（太陽の円盤と、まわりの光の強さ）。
 // 光: hemiSky・hemiGround・hemiPower（半球光）、sunColor・sunPower（日差し）、envPower（透明な積み木が空を映す強さ。背景と同じ色の空を強く映すと、積み木が背景に溶ける）。
+// pass: ときどき通る物（PASSERS の名前）。
 const SCENES = [
-  { name: 'Ocean Glint',
+  { name: 'Ocean Glint', pass: 'tanker',
     zenith: 0x3a8ee8, horizon: 0xd6ecfa, skyCurve: 0.55, haze: 0x3d78c0, horizonSharp: 300, limbGlow: 0, skyClouds: 1, stars: 0,
     groundLit: 0x2766b4, groundShade: 0x174c94, groundEdge: [-0.7, 0.9], groundScale: 6, groundStretch: [3, 0.6], groundFade: 0.15,
     groundPatch: 0, cloudWarp: 0, cloudDetail: 0, cloudFbm: 0, cloudLower: 0, cloudThick: 0, dip: 0.03, glint: 1, seaMotion: 1, nightSide: 0,
     sunHeight: 0.45, sunWarm: [0.05, 0.05, 0.04], awayTint: [0.85, 0.9, 1], sunDisk: 0.35, sunHalo: 0.05,
     hemiSky: 0xdfeeff, hemiGround: 0xffffff, hemiPower: 1.2, sunColor: 0xfff8ee, sunPower: 2.2, envPower: 1.3 },
-  { name: 'Morning Glow',
+  { name: 'Morning Glow', pass: 'plane',
     zenith: 0x5c9be0, horizon: 0xffd49a, skyCurve: 0.5, haze: 0xb4cae8, horizonSharp: 4, limbGlow: 0, skyClouds: 0, stars: 0,
     groundLit: 0xf0dcc0, groundShade: 0x8a86c0, groundEdge: [-0.1, 0.6], groundScale: 1.6, groundStretch: [1, 1], groundFade: 0.35,
     groundPatch: 0, cloudWarp: 3, cloudDetail: 0.55, cloudFbm: 1, cloudLower: 1, cloudThick: 1, dip: 0.05, glint: 0, seaMotion: 0, nightSide: 0,
     sunHeight: 0.26, sunWarm: [0.1, 0.07, 0.02], awayTint: [0.85, 0.88, 1], sunDisk: 0.4, sunHalo: 0.06,
     hemiSky: 0xc8d8ff, hemiGround: 0xffe8d0, hemiPower: 0.95, sunColor: 0xffe0b0, sunPower: 2, envPower: 1 },
-  { name: 'City Lights',
+  { name: 'City Lights', pass: 'satellite',
     zenith: 0x060a26, horizon: 0x4f94e8, skyCurve: 0.07, haze: 0x2f5c9e, horizonSharp: 4, limbGlow: 1, skyClouds: 0, stars: 1,
     groundLit: 0xb4c2d8, groundShade: 0x0e2c62, groundEdge: [0.2, 0.9], groundScale: 16, groundStretch: [1, 1], groundFade: 0.35,
     groundPatch: 1, cloudWarp: 3, cloudDetail: 0.35, cloudFbm: 0, cloudLower: 0, cloudThick: 0, dip: 0.2, glint: 0, seaMotion: 0, nightSide: 1,
@@ -402,7 +429,38 @@ uniform float skyCurve, horizonSharp, limbGlow, skyClouds, stars, groundScale, g
 uniform float drift;   // 足もとのむらと遠い雲が流れた量
 uniform float swell;   // 海面の波が動く位相（0〜2π）
 uniform float billow;  // 雲の細かさの段が形を変える位相（0〜2π）
+// ときどき通る物。passA: 見える向き（xyz）と、画面の上で傾ける角（w。ラジアン）。
+// passB: x 種類（0 無し。ほかは PASSERS の kind）、y 長さ（見える角度。ラジアン）、z 出てから消えるまでの進み具合（0〜1）
+uniform vec4 passA;
+uniform vec3 passB;
 varying vec3 vDir;
+// 楕円の内側で 1（中心 c、半径 r、縁のぼかし幅 w。距離は楕円の短い半径で近似する）
+float blob(vec2 q, vec2 c, vec2 r, float w) {
+  return 1.0 - smoothstep(-w, w, (length((q - c) / r) - 1.0) * min(r.x, r.y));
+}
+// 長方形の内側で 1（中心 0、半分の大きさ h、縁のぼかし幅 w）
+float box(vec2 q, vec2 h, float w) {
+  vec2 e = abs(q) - h;
+  return 1.0 - smoothstep(-w, w, max(e.x, e.y));
+}
+// 横から見たタンカー（低く長い船体、船首の少し高い舷、船尾の船橋）。x は船の長さを 1 とした前後（前が正）、h は喫水線からの高さ。
+// x: 船体、y: 甲板の縁と船橋
+vec2 tankerShape(float x, float h, float w) {
+  float top = 0.065 + 0.015 * smoothstep(0.35, 0.5, x);   // 舷の高さ（船首で少し上がる）
+  float hull = box(vec2(x, h - top * 0.5), vec2(0.5, top * 0.5), w)
+             * (1.0 - smoothstep(-w, w, x - 0.5 + 0.06 * (1.0 - h / top)));   // 船首は下ほど後ろへ引いた斜め
+  float deck = box(vec2(x, h - top - 0.006), vec2(0.48, 0.006), w);
+  return vec2(hull, max(deck, box(vec2(x + 0.41, h - top - 0.05), vec2(0.05, 0.05), w)));
+}
+// 真横から見た旅客機（太い胴、後ろの垂直尾翼、胴の下のエンジン。主翼と水平尾翼は、この大きさでは胴に重なるか 1 画素に満たないので描かない）。x は機体の長さを 1 とした前後（前が正）、h は胴の中心からの高さ
+float planeShape(float x, float h, float w) {
+  // 胴: 筒形。後ろの 1/4 で細りながら上がり、機首は丸める
+  float aft = smoothstep(-0.2, -0.5, x);
+  float r = 0.07 * mix(1.0, 0.35, aft) * sqrt(clamp(1.0 - pow(max(x - 0.38, 0.0) / 0.12, 2.0), 0.0, 1.0));
+  float body = (1.0 - smoothstep(-w, w, abs(h - 0.04 * aft) - r)) * (1.0 - smoothstep(-w, w, abs(x) - 0.5));
+  float fin = box(vec2(x + 0.4 + 0.6 * (h - 0.11), h - 0.11), vec2(0.05, 0.08), w);   // 後ろへ傾けた垂直尾翼
+  return max(max(body, fin), blob(vec2(x, h), vec2(0.1, -0.09), vec2(0.07, 0.03), w));
+}
 // 平面に映した模様の軸を斜めに回す（軸に揃えて引き伸ばすと、筋の向きから見て碁盤の目に見えるため）
 const mat2 TILT = mat2(0.8, 0.6, -0.6, 0.8);
 // sin を重ねたむら（-1.5〜1.5 ほど）。t: 波が動く位相（大きな波と小さな波を別々の向きへ進め、小さな波はその場でも上下させる。2π で元に戻る）
@@ -411,6 +469,13 @@ float wave(vec2 p, float t) {
 }
 float wave(vec2 p) {
   return wave(p, 0.0);
+}
+// タンカーの水しぶき: 船首の喫水線のごく控えめな白波と、船尾から後ろへ長く伸び、広がりながら薄れる航跡。むらの模様で崩す（x・h は tankerShape と同じ。t: 波が動く位相）
+float tankerSpray(float x, float h, float w, float t) {
+  float bow = ${TANKER_BOW_SPRAY.toFixed(3)} * blob(vec2(x, h), vec2(0.47, 0.0), vec2(0.06, 0.012), w);
+  float back = (-0.5 - x) / ${TANKER_WAKE.toFixed(3)};   // 船尾から後ろへの距離（航跡の長さを 1 として）
+  float trail = (1.0 - smoothstep(0.0, 0.008 + 0.03 * back + w, abs(h))) * step(0.0, back) * (1.0 - smoothstep(0.0, 1.0, back));
+  return max(bow, trail * smoothstep(-0.4, 0.8, wave(vec2(x * 12.0, h * 60.0), t) + 0.4));
 }
 // まっすぐな道路の一組: 向き n に垂直な平行線を、間隔 1/k で引き、線に沿った区間ごとに乱数で途切れさせる（線は画面で 1 画素ほどの太さ）
 float roads(vec2 p, vec2 n, float k) {
@@ -482,8 +547,44 @@ void main() {
   float th = mix(0.55, 1.1, smoothstep(0.1, 0.6, land));   // 海岸線の近くはしきい値を下げて都市を増やし、内陸はまばらに
   float area = smoothstep(th, th + 0.5, wave(cg * ${CITY_CLUSTER.toFixed(3)} + vec2(5.3, 2.1))) * smoothstep(0.0, 0.08, land);
   float city = (0.7 * net * area + ${CITY_GLOW.toFixed(3)} * area * area) * (1.0 - cloud) * smoothstep(0.03, 0.1, -y);
-  col = mix(col, g, smoothstep(0.0, groundFade, -y));
+  // ときどき通る物: 見える向きのまわりに、長さを 1 とし、横を前の向き（画面の左）、縦を上にした画面に沿った座標で形を描く。
+  // タンカー・飛行機は足もとに混ぜてもやを薄くし、人工衛星は空に描く
+  float life = passB.z;
+  float fade = smoothstep(0.0, 0.03, life) * (1.0 - smoothstep(0.97, 1.0, life));   // 現れて消えるのは画面の外だが、通る途中で強度が変わって回る速さが変わると画面の中になるので、なめらかに出し入れする
+  float pm = 0.0;   // 通る物（形・水しぶき）の覆う割合。もやを薄くするのに使う
+  vec2 pq = vec2(0.0);
+  float aa = 0.0;
+  if (passB.x > 0.5) {
+    vec3 e1 = normalize(vec3(passA.z, 0.0, -passA.x));   // 前の向き（方位が減る向き）
+    pq = mat2(cos(passA.w), -sin(passA.w), sin(passA.w), cos(passA.w)) * vec2(dot(d, e1), dot(d, cross(passA.xyz, e1))) / passB.y;
+    aa = 0.5 * length(fwidth(pq));   // 縁のぼかし幅（1 画素ほど）。向きから離れた画素で抜けるより先に求める（fwidth は分岐の外で）
+  }
+  if (passB.x > 0.5 && passB.x < 2.5 && dot(d, passA.xyz) > 0.9) {
+    if (passB.x < 1.5) {
+      // タンカー: 横から見た形。水しぶきを先に、その上に船体を描く
+      if (pq.x > -0.6 - ${TANKER_WAKE.toFixed(3)} && pq.x < 0.6 && abs(pq.y) < 0.2) {
+        float spray = tankerSpray(pq.x, pq.y, aa, swell) * fade;
+        vec2 t = tankerShape(pq.x, pq.y, aa) * fade;
+        g = mix(g, vec3(${FOAM_COLOR.map((v) => v.toFixed(3))}), spray);
+        g = mix(g, vec3(${TANKER_HULL.map((v) => v.toFixed(3))}), t.x);
+        g = mix(g, vec3(${TANKER_UPPER.map((v) => v.toFixed(3))}), t.y);
+        pm = max(spray, max(t.x, t.y));
+      }
+    } else if (abs(pq.x) < 0.6 && abs(pq.y) < 0.3) {
+      // 飛行機: 遠くの機体の、真横から見た陰影だけに近い単色の影絵
+      pm = planeShape(pq.x, pq.y, aa) * fade * ${PLANE_ALPHA.toFixed(3)};
+      g = mix(g, vec3(${PLANE_COLOR.map((v) => v.toFixed(3))}), pm);
+    }
+  }
+  col = mix(col, g, max(smoothstep(0.0, groundFade, -y), ${PASS_CLEAR.toFixed(3)} * pm));
   if (y < 0.0) col = col * mix(1.0, ${NIGHT_DIM.toFixed(3)}, night) + vec3(${CITY_COLOR.map((v) => v.toFixed(3))}) * city * night;
+  // 人工衛星: passA.w だけ傾けた胴と左右のパネルを描く。途中で 1 回パネルが太陽を映して光る
+  if (passB.x > 2.5 && dot(d, passA.xyz) > 0.99) {
+    float flare = exp(-pow((life - ${SAT_FLARE_AT.toFixed(3)}) / ${SAT_FLARE_WIDTH.toFixed(3)}, 2.0));
+    float panel = box(vec2(abs(pq.x) - 0.31, pq.y), vec2(0.19, 0.065), aa);
+    col = mix(col, mix(vec3(${SAT_PANEL.map((v) => v.toFixed(3))}), vec3(${SAT_FLARE_BRIGHT.toFixed(3)}), flare), panel * fade);
+    col = mix(col, vec3(${SAT_BODY.map((v) => v.toFixed(3))}), max(box(pq, vec2(0.07, 0.06), aa), box(pq, vec2(0.13, 0.008), aa)) * fade);
+  }
   // 地平の上の遠い雲: 上の平面に映した位置でむらを描き、地平のすぐ上の帯にだけ出す（地平ぎりぎりは細かく詰まるので、もやに溶かす）
   float c = smoothstep(0.7, 1.1, wave(TILT * d.xz / max(y, 0.01) * ${SKY_CLOUD_SCALE.toFixed(3)} + vec2(drift, 0.0)));
   col = mix(col, mix(horizon, vec3(1.0), 0.8), skyClouds * c * smoothstep(0.004, 0.02, y) * (1.0 - smoothstep(${(SKY_CLOUD_BAND * 0.4).toFixed(3)}, ${SKY_CLOUD_BAND.toFixed(3)}, y)));
@@ -509,7 +610,8 @@ scene.fog = new THREE.Fog(0xffffff);   // 色は applyScene、始まりと終わ
 const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 0.1, 1200);
 
 // 空の uniform（値は applyScene で当てる）
-const skyUniforms = { drift: { value: 0 }, swell: { value: 0 }, billow: { value: 0 }, skySun: { value: new THREE.Vector3() } };
+const skyUniforms = { drift: { value: 0 }, swell: { value: 0 }, billow: { value: 0 }, skySun: { value: new THREE.Vector3() },
+  passA: { value: new THREE.Vector4(1, 0, 0, 0) }, passB: { value: new THREE.Vector3(0, 1, 0) } };
 for (const k of SKY_COLORS) skyUniforms[k] = { value: new THREE.Color() };
 for (const k of SKY_FLOATS) skyUniforms[k] = { value: 0 };
 for (const k of SKY_VECTORS) skyUniforms[k] = { value: SCENES[0][k].length === 3 ? new THREE.Vector3() : new THREE.Vector2() };
@@ -1389,8 +1491,11 @@ function fitCamera() {
   scene.fog.far = camDist + FOG_DEPTH;
 }
 
+// カメラが回る速さ（ラジアン/秒。積む速さに少しだけ合わせる）
+const orbitRate = () => (TAU / ORBIT_SEC) * (rate / BASE_RATE) ** ORBIT_RATE_EXP;
+
 function updateCamera(dt) {
-  orbit = (orbit + dt * (TAU / ORBIT_SEC) * (rate / BASE_RATE) ** ORBIT_RATE_EXP) % TAU;
+  orbit = (orbit + dt * orbitRate()) % TAU;
   const buildY = (progress - originFloor) * FLOOR_H;
   const portrait = camera.aspect < 1;
   const shift = (portrait ? SIDE_SHIFT.portrait : SIDE_SHIFT.landscape) * sideSign;
@@ -1404,6 +1509,60 @@ function updateCamera(dt) {
   const pitch = Math.atan(CAM_RISE) + Math.atan((portrait ? LAND_SCREEN_Y.portrait : LAND_SCREEN_Y.landscape) * tanV);
   camera.lookAt(rx * visibleW * shift, buildY + camDist * (CAM_RISE - Math.tan(pitch)), rz * visibleW * shift);
   sky.position.copy(camera.position);
+}
+
+// ---- ときどき通るもの ----
+// シーンごとに 1 種類の物（SCENES の pass）が、ときどき背景を通る。空は向きだけで描くので、物も見える向きで置き、動かさない
+const passRandom = sideRandom();   // Math.random の列を変えないための乱数
+let passer = null;                // 通っている物（{ sec, t }。向きと形は空の uniform に渡す）
+let passWait = randomInterval(PASS_INTERVAL, passRandom);
+const _passDir = new THREE.Vector3();
+const azOf = (v) => Math.atan2(v.z, v.x);
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+// 画面の位置（x: 横、y: 縦。どちらも中心 0、端 1）に見える向き
+function screenDir(x, y) {
+  return _passDir.set(x, y, 0.5).unproject(camera).sub(camera.position).normalize();
+}
+
+// いまのシーンの物を、カメラが回って背景が入ってくる側（画面の右）の端の少し外に置く。物は動かさず、カメラが回ることだけで画面を横切り、
+// 反対側（左）の端の外へ消える
+function startPass() {
+  const sc = SCENES[sceneIndex], cfg = PASSERS[sc.pass], sat = sc.pass === 'satellite';
+  const side = sat ? 1 : -1;   // 人工衛星は地平より上、ほかは下に置く
+  camera.updateMatrixWorld();
+  // 画面の中央で、地平から PASS_HORIZON_GAP 以上離れて見える高さまでずらす（地平の高さはシーンで違うため）
+  const [y0, y1] = cfg.screenY;
+  let y = y0 + passRandom() * (y1 - y0);
+  while (side * (screenDir(0, y).y + sc.dip) < PASS_HORIZON_GAP && Math.abs(y) < 1) y += side * 0.01;
+  const azL = azOf(screenDir(-PASS_EDGE, y)), azR = azOf(screenDir(PASS_EDGE, y)), dAz = wrapAngle(azR - azL);
+  const span = Math.abs(dAz);   // 端から端までの方位の幅
+  // カメラは方位が増える向きへ回り、背景は画面の上を方位が減る向きへ流れるので、方位が大きい側の端に置く
+  const d = screenDir(dAz > 0 ? PASS_EDGE : -PASS_EDGE, y);
+  // 端でも地平から PASS_HORIZON_GAP 以上離れるよう、高さだけを直す（方位はそのまま）
+  const dy = side * Math.max(side * (d.y + sc.dip), PASS_HORIZON_GAP) - sc.dip, k = Math.sqrt(1 - dy * dy) / Math.hypot(d.x, d.z);
+  skyUniforms.passA.value.set(d.x * k, dy, d.z * k, sat ? SAT_TILT * (passRandom() < 0.5 ? -1 : 1) : 0);
+  // 長さは、画面の幅に対する割合を見える角度にする
+  skyUniforms.passB.value.set(cfg.kind, cfg.len * span / PASS_EDGE, 0);
+  passer = { t: 0, sec: span / orbitRate() };   // 端から端まで横切る秒数
+}
+
+// 待ち時間が来たら出し、通っている物を進めて空の uniform に渡す
+function updatePass(dt) {
+  if (!passer) {
+    if (!SCENES[sceneIndex].pass || (passWait -= dt) > 0) return;
+    startPass();
+  }
+  const life = (passer.t += dt) / passer.sec;
+  if (life >= 1) clearPass();
+  else skyUniforms.passB.value.z = life;
+}
+
+// 通っている物を消し、次の待ち時間を決める（シーン切替でも呼ぶ）
+function clearPass() {
+  passer = null;
+  passWait = randomInterval(PASS_INTERVAL, passRandom);
+  skyUniforms.passB.value.x = 0;
 }
 
 // ---- シーン切替 ----
@@ -1425,6 +1584,7 @@ function resetTower(index) {
 const sceneNameEl = document.getElementById('scene-name');
 function applyScene(index) {
   sceneIndex = index;
+  clearPass();   // 途中の物を消す（映り込みの空にも写らないように、buildEnv より前に）
   const sc = SCENES[index], u = skyUniforms;
   sceneNameEl.textContent = sc.name;
   for (const k of SKY_COLORS) u[k].value.set(sc[k]);
@@ -1467,6 +1627,7 @@ function tick(now) {
     updateCamera(dt);
     updateLaser();
     updateDrift(dt);
+    updatePass(dt);
   }
   // 屈折用に、透明な積み木を除いた後ろの景色を描いてから、全部を描く（レーザーは透明な積み木より先に描いて、積み木越しに透かす）
   camera.layers.set(0);
