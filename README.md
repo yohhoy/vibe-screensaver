@@ -300,6 +300,14 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [光の塔](https://yohhoy.github.io/vibe-screensaver/prismtower.html)
+
+[<img src="docs/images/prismtower.jpg" width="480" alt="光の塔">](https://yohhoy.github.io/vibe-screensaver/prismtower.html)
+
+高い空の中で、透明な積み木の塔がどこまでも積み上がっていきます。下から来たレーザーが塔の中を上り、虹色に分かれたり 1 本に戻ったりします。
+
+シーン切替: 次の高度 / 強度: 積む速さ
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
