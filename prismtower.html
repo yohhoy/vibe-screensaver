@@ -98,7 +98,7 @@ const FACE_OPACITY = 0;           // プリズムから出る面・レンズへ�
 const MAX_INSIDE = 800;           // プリズム・レンズの中を通る光の筋を描く数の上限
 const BEAM_GAP = 0.067;           // 虹色の 7 本の間隔（広がりきったとき）
 const LASER_WHITE = [1, 0.98, 0.93];      // 白い区間の芯の色
-const LASER_WHITE_GLOW = [1, 0.9, 0.58];   // 白い区間のにじみの色（クリーム。白い芯を明るい空から浮かせる縁取り。白い区間の光の点・床板の光・先端の玉もこの色）
+const LASER_WHITE_GLOW = [1, 0.9, 0.58];   // 白い区間のにじみの色の基本（クリーム。背景が青いシーンで使う。シーンごとの色は SCENES の beamGlow）
 const RAINBOW = [[1, 0.1, 0.1], [1, 0.5, 0], [1, 0.88, 0], [0.1, 0.8, 0.2], [0.1, 0.45, 1], [0.25, 0.2, 0.85], [0.6, 0.15, 0.95]];   // 赤・橙・黄・緑・青・藍・紫
 const BEAM_MID = (RAINBOW.length - 1) / 2;   // 虹色の筋の真ん中の番号（z の 0）
 const RAINBOW_GLOW_R = 0.08;      // 虹色の筋のにじみの太さ（半径。白い光の GLOW_R より細くし、色の帯のにじみを弱める）
@@ -111,7 +111,7 @@ const MAX_FAN = 200;              // 扇を描く区間の数の上限
 const SPOT_SIZE = 0.5;            // 光が積み木を通るところの光の点の大きさ
 const TIP_SIZE = 0.8;             // 先端の光の玉の大きさ
 const TIP_FADE = 0.4;             // 光の先端から通り道を戻って、この長さの間で筋・にじみ・扇を薄れさせる（平らに切れた端が塊に見えないように）
-const TIP_RAINBOW = [1, 0.96, 0.9];   // 虹色の区間の先端の玉と光の点の色（白い区間は LASER_WHITE_GLOW）
+const TIP_RAINBOW = [1, 0.96, 0.9];   // 虹色の区間の先端の玉と光の点の色（白い区間は SCENES の beamGlow）
 
 // カメラ
 const CAM_FOV = 35;
@@ -201,25 +201,26 @@ const SAT_FLARE_BRIGHT = 1.4;     // 光ったパネルの明るさ（線形）
 // 太陽: sunHeight（空に描く太陽の高さ。正弦）、sunWarm（太陽の側に足す色）、awayTint（反対側に掛ける色）、sunDisk・sunHalo（太陽の円盤と、まわりの光の強さ）。
 // 光: hemiSky・hemiGround・hemiPower（半球光）、sunColor・sunPower（日差し）、envPower（透明な積み木が空を映す強さ。背景と同じ色の空を強く映すと、積み木が背景に溶ける）。
 // pass: ときどき通る物（PASSERS の名前）。
+// beamGlow: 白い光の色（にじみ・光の点・先端の玉・床板の光）。白い芯を背景から浮かせる縁取りなので、白に近い黄〜緑のうち、背景と色相の離れた色にする。
 const SCENES = [
   { name: 'Ocean Glint', pass: 'tanker',
     zenith: 0x3a8ee8, horizon: 0xd6ecfa, skyCurve: 0.55, haze: 0x3d78c0, horizonSharp: 300, limbGlow: 0, skyClouds: 1, stars: 0,
     groundLit: 0x2766b4, groundShade: 0x174c94, groundEdge: [-0.7, 0.9], groundScale: 6, groundStretch: [3, 0.6], groundFade: 0.15,
     groundPatch: 0, cloudWarp: 0, cloudDetail: 0, cloudFbm: 0, cloudLower: 0, cloudThick: 0, dip: 0.03, glint: 1, seaMotion: 1, nightSide: 0,
     sunHeight: 0.45, sunWarm: [0.05, 0.05, 0.04], awayTint: [0.85, 0.9, 1], sunDisk: 0.35, sunHalo: 0.05,
-    hemiSky: 0xdfeeff, hemiGround: 0xffffff, hemiPower: 1.2, sunColor: 0xfff8ee, sunPower: 2.2, envPower: 1.3 },
+    hemiSky: 0xdfeeff, hemiGround: 0xffffff, hemiPower: 1.2, sunColor: 0xfff8ee, sunPower: 2.2, envPower: 1.3, beamGlow: LASER_WHITE_GLOW },
   { name: 'Morning Glow', pass: 'plane',
     zenith: 0x5c9be0, horizon: 0xffd49a, skyCurve: 0.5, haze: 0xb4cae8, horizonSharp: 4, limbGlow: 0, skyClouds: 0, stars: 0,
     groundLit: 0xf0dcc0, groundShade: 0x8a86c0, groundEdge: [-0.1, 0.6], groundScale: 1.6, groundStretch: [1, 1], groundFade: 0.35,
     groundPatch: 0, cloudWarp: 3, cloudDetail: 0.55, cloudFbm: 1, cloudLower: 1, cloudThick: 1, dip: 0.05, glint: 0, seaMotion: 0, nightSide: 0,
     sunHeight: 0.26, sunWarm: [0.1, 0.07, 0.02], awayTint: [0.85, 0.88, 1], sunDisk: 0.4, sunHalo: 0.06,
-    hemiSky: 0xc8d8ff, hemiGround: 0xffe8d0, hemiPower: 0.95, sunColor: 0xffe0b0, sunPower: 2, envPower: 1 },
+    hemiSky: 0xc8d8ff, hemiGround: 0xffe8d0, hemiPower: 0.95, sunColor: 0xffe0b0, sunPower: 2, envPower: 1, beamGlow: [0.88, 1, 0.6] },
   { name: 'City Lights', pass: 'satellite',
     zenith: 0x060a26, horizon: 0x4f94e8, skyCurve: 0.07, haze: 0x2f5c9e, horizonSharp: 4, limbGlow: 1, skyClouds: 0, stars: 1,
     groundLit: 0xb4c2d8, groundShade: 0x0e2c62, groundEdge: [0.2, 0.9], groundScale: 16, groundStretch: [1, 1], groundFade: 0.35,
     groundPatch: 1, cloudWarp: 3, cloudDetail: 0.35, cloudFbm: 0, cloudLower: 0, cloudThick: 0, dip: 0.2, glint: 0, seaMotion: 0, nightSide: 1,
     sunHeight: 0.5, sunWarm: [0.03, 0.03, 0.03], awayTint: [0.7, 0.75, 0.9], sunDisk: 0.6, sunHalo: 0.04,
-    hemiSky: 0x6070a8, hemiGround: 0x9ab8f0, hemiPower: 0.7, sunColor: 0xffffff, sunPower: 2.2, envPower: 1.3 },
+    hemiSky: 0x6070a8, hemiGround: 0x9ab8f0, hemiPower: 0.7, sunColor: 0xffffff, sunPower: 2.2, envPower: 1.3, beamGlow: LASER_WHITE_GLOW },
 ];
 // 空のシェーダーに SCENES からそのまま渡す値（初期化と applyScene で使う）
 const SKY_COLORS = ['zenith', 'horizon', 'haze', 'groundLit', 'groundShade'];
@@ -302,7 +303,7 @@ function convexHull(points) {
 //   虹色の区間では、7 本が並ぶ向き（glowBand。赤が -側、紫が +側）に沿って色を変える（厳密に光を当てるのではなく、帯の向きと揃えるだけ）。
 //   床板の素材ごとに userData.glow で渡す
 const acrylUniforms = { behindTex: { value: null }, screenSize: { value: new THREE.Vector2(1, 1) } };
-const glowUniforms = () => ({ glowAmount: { value: 0 }, glowColor: { value: srgb(LASER_WHITE_GLOW) }, glowRainbow: { value: 0 }, glowBand: { value: new THREE.Vector2(0, 1) } });
+const glowUniforms = (color = [1, 1, 1]) => ({ glowAmount: { value: 0 }, glowColor: { value: srgb(color) }, glowRainbow: { value: 0 }, glowBand: { value: new THREE.Vector2(0, 1) } });
 const NO_GLOW = glowUniforms();
 function patchAcrylic(shader) {
   Object.assign(shader.uniforms, acrylUniforms, this.userData.glow ?? NO_GLOW);
@@ -744,7 +745,7 @@ const ribbonGeo = (n) => beamGeo.clone().setAttribute('tip', ribbonAttr(n, 2));
 // 芯とにじみは長さ方向にも薄れさせ、鏡の面で切る（同じ番号に同じ筋を置くので、形と属性を共有する）
 const beamFade = ribbonAttr(MAX_BEAMS, 2), beamClips = [ribbonAttr(MAX_BEAMS, 4), ribbonAttr(MAX_BEAMS, 4)];
 const fadeBeamGeo = ribbonGeo(MAX_BEAMS).setAttribute('fade', beamFade).setAttribute('clipA', beamClips[0]).setAttribute('clipB', beamClips[1]);
-// 芯はにじみの後に描く（にじみの色が芯に重なって、白い芯がクリーム色に染まらないように）。芯の奥行きは、芯を全部描いてから
+// 芯はにじみの後に描く（にじみの色が芯に重なって、白い芯がにじみの色に染まらないように）。芯の奥行きは、芯を全部描いてから
 // coreDepthMesh でまとめて書く（芯ごとに書くと、プリズム・レンズの中で寄り合った芯どうしが奥行きを取り合い、段々に欠ける）。
 // 奥行きは、長さ方向に薄れた所（プリズム・レンズの面の近く）には書かない（書くと、後ろの積み木がその形に欠ける）
 const coreMesh = new THREE.InstancedMesh(fadeBeamGeo, ribbonMaterial(1, `1.0 - smoothstep(${CORE_EDGE.toFixed(2)}, 1.0, abs(vAcross))`, false, true), MAX_BEAMS);
@@ -1124,7 +1125,7 @@ function createFloor(f) {
   tex.minFilter = THREE.LinearFilter;
   const plateMat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.1 });
   plateMat.onBeforeCompile = patchAcrylic;
-  plateMat.userData.glow = glowUniforms();
+  plateMat.userData.glow = glowUniforms(SCENES[sceneIndex].beamGlow);
   const floor = { f, plan, group, ctx, tex, plateMat };
   floors.set(f, floor);
   return floor;
@@ -1301,12 +1302,12 @@ function worldPath(floor) {
   const spots = [];
   for (const mk of path.marks) {
     if (!mk.spot) continue;
-    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間ならクリーム色）
+    // 光の点の色は先端の玉と同じ決め方にする（光の点へ入ってくる区間が虹色なら白、白い区間なら beamGlow）
     const i = path.segs.findIndex((sg) => sg.at + sg.len >= mk.at), seg = segs[i], clip = mirror(mk.clip);
     // 虹色の光が鏡で折れ返るところは、7 本それぞれの折れ目にその色の玉を置く（白い光の玉と同じく、つなぎ目を隠す）
     if (mk.clip && seg.s1 > 0) {
       RAINBOW.forEach((col, k) => spots.push({ at: mk.at, pos: segPoint(new THREE.Vector3(), seg, k - BEAM_MID, 1), color: col, size: MIRROR_RAINBOW_SPOT_SIZE, clip, opacity: RAINBOW_OPACITY }));
-    } else spots.push({ at: mk.at, pos: up(mk.pos), color: seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, size: mk.size, clip, opacity: 1 });
+    } else spots.push({ at: mk.at, pos: up(mk.pos), color: seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : SCENES[sceneIndex].beamGlow, size: mk.size, clip, opacity: 1 });
   }
   return (floor.world = { origin: originFloor, segs, spots });
 }
@@ -1387,12 +1388,12 @@ function addSprite(pos, color, size, clip = null, opacity = 1) {
 }
 
 // 区間を u まで描く（tip: 区間の始まりから光の先端までの通り道の長さ）。広がりが変わる区間は MIX_STEPS に分け、
-// 狭い所ほど 7 本の色を白（芯）・クリーム色（にじみ）へ混ぜる（重なった光が混ざって白に戻るように）
+// 狭い所ほど 7 本の色を白（芯）・beamGlow（にじみ）へ混ぜる（重なった光が混ざって白に戻るように）
 function drawSegment(seg, u, tip) {
   // プリズム・レンズなどの中を通る所は、太く明るいにじみも描く
   if (seg.inside) addRibbon(innerMesh, seg.a, _b.copy(seg.a).addScaledVector(seg.d, u * seg.len), INNER_R, INNER_COLOR, tip, tip - u * seg.len);
   if (seg.s0 === 0 && seg.s1 === 0) {
-    addBeam(seg, segPoint(_a, seg, 0, 0), segPoint(_b, seg, 0, u), tip, tip - u * seg.len, LASER_WHITE, LASER_WHITE_GLOW);
+    addBeam(seg, segPoint(_a, seg, 0, 0), segPoint(_b, seg, 0, u), tip, tip - u * seg.len, LASER_WHITE, SCENES[sceneIndex].beamGlow);
     return;
   }
   const n = seg.s0 === seg.s1 && !seg.turn ? 1 : MIX_STEPS;   // 広がりが変わる区間と、7 本が回る区間は分けて描く
@@ -1406,7 +1407,7 @@ function drawSegment(seg, u, tip) {
       segPoint(_a, seg, i - BEAM_MID, u0);
       segPoint(_b, seg, i - BEAM_MID, u1);
       if (seg.inside) addRibbon(insideMesh, _a, _b, INSIDE_R, mixColor(_core, LASER_WHITE, col, t), d0, d1);
-      else addBeam(seg, _a, _b, d0, d1, mixColor(_core, LASER_WHITE, col, t), mixColor(_glow, LASER_WHITE_GLOW, col, t), lerp(seg.o0, seg.o1, u0), lerp(seg.o0, seg.o1, u1), lerp(GLOW_R, RAINBOW_GLOW_R, t));
+      else addBeam(seg, _a, _b, d0, d1, mixColor(_core, LASER_WHITE, col, t), mixColor(_glow, SCENES[sceneIndex].beamGlow, col, t), lerp(seg.o0, seg.o1, u0), lerp(seg.o0, seg.o1, u1), lerp(GLOW_R, RAINBOW_GLOW_R, t));
     }
   });
 }
@@ -1468,7 +1469,7 @@ function updateLaser() {
     // 先端の光の玉（先端が完成した最上階の上端にあるときは、その階の上端に）
     if (laserTip - f <= 1) {
       const seg = segs.find((sg) => upTo <= sg.at + sg.len) ?? segs.at(-1);
-      addSprite(_p.lerpVectors(seg.a, seg.b, clamp((upTo - seg.at) / seg.len, 0, 1)), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : LASER_WHITE_GLOW, TIP_SIZE);
+      addSprite(_p.lerpVectors(seg.a, seg.b, clamp((upTo - seg.at) / seg.len, 0, 1)), seg.s0 + seg.s1 > 0 ? TIP_RAINBOW : SCENES[sceneIndex].beamGlow, TIP_SIZE);
     }
   }
   flushRun();
