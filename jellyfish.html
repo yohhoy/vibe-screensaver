@@ -21,7 +21,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { TexturePass } from 'three/addons/postprocessing/TexturePass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 // 共通の入力・UI と小さな関数（common.js）
@@ -176,12 +176,19 @@ scene.background = new THREE.Color().setRGB(...BACKGROUND, THREE.SRGBColorSpace)
 const camera = new THREE.PerspectiveCamera(VIEW_FOV, innerWidth / innerHeight, 0.1, 100);
 camera.position.set(0, VIEW_CENTER_Y, CAM_DIST);
 
-// 線のぎざぎざを抑えるため、ブルーム用の描画先をマルチサンプルにする
-// 色の形式は compactHdrFormat（common.js）で選ぶ。不透明度は使わない
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1,
-  { type: THREE.HalfFloatType, ...compactHdrFormat(renderer, MSAA_SAMPLES), samples: MSAA_SAMPLES }));
+// 全画面の描画先の色の形式は compactHdrFormat（common.js）で選ぶ。不透明度は使わない
+// 線のぎざぎざを抑えるため、シーンを描く描画先だけをマルチサンプルにする
+const sceneTarget = new THREE.WebGLRenderTarget(1, 1,
+  { type: THREE.HalfFloatType, ...compactHdrFormat(renderer, MSAA_SAMPLES), samples: MSAA_SAMPLES, depthBuffer: false });
+const setTargetSize = () => sceneTarget.setSize(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio());
+setTargetSize();
+const composer = new EffectComposer(renderer,
+  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, ...compactHdrFormat(renderer), depthBuffer: false }));
+composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(innerWidth, innerHeight);
-composer.addPass(new RenderPass(scene, camera));
+const scenePass = new TexturePass(sceneTarget.texture);
+scenePass.material.blending = THREE.NoBlending;   // 加算合成で不透明度が 1 を超えても、色をそのまま写す
+composer.addPass(scenePass);
 composer.addPass(new UnrealBloomPass(
   new THREE.Vector2(innerWidth, innerHeight), BLOOM.strength, BLOOM.radius, BLOOM.threshold));
 composer.addPass(new OutputPass());
@@ -820,6 +827,9 @@ function tick(now) {
   last = now;
   step(dt);
   draw();
+  renderer.setRenderTarget(sceneTarget);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
   composer.render();
 }
 
@@ -838,6 +848,7 @@ setupControls({
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
+    setTargetSize();
     composer.setSize(innerWidth, innerHeight);
     layout();
     spawnJellies(jellyCount());   // 縦横比が変わったら、数を増減する
