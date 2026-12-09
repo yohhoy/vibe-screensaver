@@ -30,7 +30,7 @@ const { lerp } = THREE.MathUtils;
 // ---- 設定 ----
 // 座標: 塔の軸が x = z = 0、y が上。長さの単位は格子の 1 マス。階の番号 f の床（下の階の床板の上面）は y = (f - originFloor) * FLOOR_H
 
-const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
+const MAX_PIXEL_RATIO = { pc: 1.5, touch: 1.5 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
 
 // 塔の形
 const TOWER_HALF = 2;             // 塔の半幅（4×4 マス）
@@ -239,7 +239,7 @@ const CUT_GLOW = 0.65;            // 切り口（面取りの面）が明るく�
 const CUT_BRIGHT = 1.15;          // 切り口の明るさ
 const REFRACT = 0.035;            // 屈折で後ろの景色をずらす量（画面の大きさに対する割合。厚みが THICK_REF のとき）
 const REFRACT_MIX = 0.75;         // 後ろの景色のうち、屈折してずれた景色に置き換える割合（厚みが THICK_REF のとき。残りはずれない）
-const REFRACT_SCALE = 0.5;        // 屈折用に透明な積み木を除いて描く描画先の解像度（画面に対する倍率）
+const REFRACT_SCALE = 0.35;       // 屈折用に透明な積み木を除いて描く描画先の解像度（画面に対する倍率）
 const MIRROR_FACE = 0xf2f5f8;     // 鏡の表の色（金属。空と雲海を、ぼかさずに映す）
 const MIRROR_BACK = 0x8e949c;     // 鏡の裏と縁の色（灰色のつやの無い面。表と見分けが付くように）
 const MIRROR_REFLECT_DIST = 3;    // 鏡の表に画面の絵を映すとき、映った物がある距離の見当（鏡から反射の向きへ。画面の絵には奥行きが無いので決め打ち）
@@ -493,61 +493,6 @@ void main() {
   // 星: 方向を格子に分け、まれな升目だけを光らせる
   float h = fract(sin(dot(floor(d * 700.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
   col += stars * step(0.9993, h) * smoothstep(0.0, 0.15, y);
-  // 足もと: 下の平面に映した位置で、sin を重ねたむらを描き、流す
-  vec2 p0 = TILT * d.xz / max(-y, 0.03) * groundScale * groundStretch;
-  // 地球の雲の塊: 流さない粗い模様（晴れた所が基本で、雲は不定形の塊。細かい模様を重ねて形をいびつにする）
-  vec2 q = p0 * ${CLOUD_PATCH_SCALE.toFixed(3)};
-  vec2 cw = vec2(wave(q), wave(q * 2.7 + vec2(3.1, 1.7)));
-  float clump = cw.x + 0.5 * cw.y;
-  float core = smoothstep(0.6, 1.2, clump);
-  float fw = length(fwidth(p0));
-  // 雲（地球の雲・雲海）は、塊の模様でむらを読む位置をずらして、渦や流れを付ける
-  vec2 pd = p0 + vec2(drift, 0.0) + cloudWarp * cw;
-  float n = wave(pd, seaMotion * swell);
-  // 細かさの段: 細かさを倍・強さを半分にした段を 2 つ重ね、段ごとに位相を逆向きに進めて、縁がゆっくり湧いたり崩れたりするようにする。
-  // 流れた量を周期で戻しても模様が跳ばないよう、座標は回さず、x と y を入れ替えて 2 倍・そのまま 4 倍にする（どちらも wave の周期が保たれる）。
-  // 模様が詰まる遠くでは消す。使わないシーンでは計算しない（以下の cloudLower・cloudThick も同じ）
-  if (cloudFbm > 0.0) {
-    n += cloudFbm * 0.5 * wave(pd.yx * 2.0 + vec2(1.7, 9.2), billow) * (1.0 - smoothstep(0.25, 0.6, fw * 2.0));
-    n += cloudFbm * 0.25 * wave(pd * 4.0 + vec2(5.1, 3.3), -billow) * (1.0 - smoothstep(0.25, 0.6, fw * 4.0));
-  }
-  // 細かい模様を足して雲の縁をいびつに崩す（むら自身で位置をゆがめ、格子に見えないように）。模様が詰まる遠くでは消す
-  pd *= ${CLOUD_DETAIL_SCALE.toFixed(3)};
-  n += cloudDetail * sin(pd.x + 2.0 * n) * sin(pd.y - 1.5 * n) * (1.0 - smoothstep(0.1, 0.5, fw * ${CLOUD_DETAIL_SCALE.toFixed(3)}));
-  // 塊の縁では、むらの谷と山の境目（セルの壁）を雲にして、輪のような開いたセルにする（宇宙から見た海の雲。中心は雲で埋まった閉じたセル）
-  n = mix(n, 0.9 - abs(n), groundPatch * ${CLOUD_OPEN.toFixed(3)} * (1.0 - core));
-  // 明るい所（雲）を塊の高い所にだけ残す。塊の中心ほどしきい値を下げて厚く覆い、縁は小さな雲がまばらに散る
-  float grow = groundPatch * core * ${CLOUD_CORE_GROW.toFixed(3)};
-  float cover = mix(1.0, smoothstep(0.6, 0.85, clump), groundPatch);
-  float cloud = smoothstep(groundEdge.x - grow, groundEdge.y - grow, n) * cover;
-  // 地球の雲の厚み: 縁ほど薄く、薄い所は海の色が透ける。遠くは模様が詰まるので、平らにならしてもやへ寄せる
-  float far = smoothstep(${CLOUD_FAR[0].toFixed(3)}, ${CLOUD_FAR[1].toFixed(3)}, fw);
-  float thick = mix(${CLOUD_EDGE_DENSITY.toFixed(3)}, 1.0, core);   // 塊の中の位置で決まる雲の厚み（縁は CLOUD_EDGE_DENSITY、中心は 1）
-  float dense = mix(pow(cloud * thick, ${CLOUD_THIN_CURVE.toFixed(3)}), 0.3 * cover * thick, far);
-  // 雲海の下の層: 雲の切れ目の奥に、もう一段低い雲の層を見せる。遠い平面なので模様は細かく、流れは遅く見える。模様が詰まる遠くでは消す
-  vec3 gap = groundShade;   // 雲の切れ目の色
-  if (cloudLower > 0.0) {
-    float low = smoothstep(0.2, 0.8, wave(p0 * ${CLOUD_LOWER_SCALE.toFixed(3)} + vec2(drift, 0.0) + vec2(4.3, 7.1)));
-    gap = mix(gap, mix(groundShade, groundLit, ${CLOUD_LOWER_LIT.toFixed(3)}), cloudLower * low * (1.0 - smoothstep(0.25, 0.6, fw * ${CLOUD_LOWER_SCALE.toFixed(3)})));
-    gap = mix(gap, haze, cloudLower * ${CLOUD_LOWER_HAZE.toFixed(3)} * smoothstep(0.03, 0.3, fw));   // 層の間のもや: 下の層は遠くほどかすむ
-  }
-  // 雲海の厚み: 縁（むらが明暗の境目を越えたばかりの所）は薄く、切れ目の色が透けて灰色がかる。芯ほど厚く、日の当たる色になる
-  vec3 top = groundLit;
-  if (cloudThick > 0.0) top = mix(mix(gap, groundLit, ${CLOUD_THIN_LIT.toFixed(3)}), groundLit, mix(1.0 - cloudThick, 1.0, smoothstep(groundEdge.y, groundEdge.y + ${CLOUD_THICK_RANGE.toFixed(3)}, n)));
-  // 足もとの色: 地球の雲（groundPatch）は厚みで決め、ほかは切れ目の色と雲の色の明暗
-  vec3 g = mix(mix(gap, top, cloud), mix(mix(groundShade, groundLit, dense), haze, far * ${CLOUD_FAR_HAZE.toFixed(3)}), groundPatch);
-  // 海面の照り返し（太陽を映す向き）: 太陽の像と、広くやわらかい光と、うねりの明るい所のきらめき
-  float r = max(dot(vec3(d.x, -d.y, d.z), skySun), 0.0);
-  g += vec3(${GLINT_COLOR.map((v) => v.toFixed(3))}) * glint * (0.3 * pow(r, 300.0) + ${GLINT_GLOW.toFixed(3)} * pow(r, 12.0) + ${GLINT_SPARKLE.toFixed(3)} * pow(r, 30.0) * smoothstep(0.65, 0.95, n));
-  // 夜の側の都市の明かり（地平より下を暗くしてから足す。雲の下と、細かく詰まる地平の近くには出さない）
-  // 網目: 向きと間隔の違う 3 組のまっすぐな道路を重ね、角ばった道路網にする
-  vec2 cg = p0 * ${CITY_SCALE.toFixed(3)};
-  float net = max(roads(cg, vec2(1.0, 0.0), 1.0), max(roads(cg, vec2(0.5, 0.866), 1.3), roads(cg, vec2(-0.643, 0.766), 0.8)));
-  // 都市圏（中心ほど 1）。粗い模様の高い所を大陸にして、その上だけに置き、海岸線（大陸の縁）の近くほど密にする（海と大陸をほのめかす）
-  float land = wave(cg * ${CONTINENT_SCALE.toFixed(4)} + vec2(0.7, 3.9));
-  float th = mix(0.55, 1.1, smoothstep(0.1, 0.6, land));   // 海岸線の近くはしきい値を下げて都市を増やし、内陸はまばらに
-  float area = smoothstep(th, th + 0.5, wave(cg * ${CITY_CLUSTER.toFixed(3)} + vec2(5.3, 2.1))) * smoothstep(0.0, 0.08, land);
-  float city = (0.7 * net * area + ${CITY_GLOW.toFixed(3)} * area * area) * (1.0 - cloud) * smoothstep(0.03, 0.1, -y);
   // ときどき通る物: 見える向きのまわりに、長さを 1 とし、横を前の向き（画面の左）、縦を上にした画面に沿った座標で形を描く。
   // タンカー・飛行機は足もとに混ぜてもやを薄くし、人工衛星は空に描く
   float life = passB.z;
@@ -560,25 +505,86 @@ void main() {
     pq = mat2(cos(passA.w), -sin(passA.w), sin(passA.w), cos(passA.w)) * vec2(dot(d, e1), dot(d, cross(passA.xyz, e1))) / passB.y;
     aa = 0.5 * length(fwidth(pq));   // 縁のぼかし幅（1 画素ほど）。向きから離れた画素で抜けるより先に求める（fwidth は分岐の外で）
   }
-  if (passB.x > 0.5 && passB.x < 2.5 && dot(d, passA.xyz) > 0.9) {
-    if (passB.x < 1.5) {
-      // タンカー: 横から見た形。水しぶきを先に、その上に船体を描く
-      if (pq.x > -0.6 - ${TANKER_WAKE.toFixed(3)} && pq.x < 0.6 && abs(pq.y) < 0.2) {
-        float spray = tankerSpray(pq.x, pq.y, aa, swell) * fade;
-        vec2 t = tankerShape(pq.x, pq.y, aa) * fade;
-        g = mix(g, vec3(${FOAM_COLOR.map((v) => v.toFixed(3))}), spray);
-        g = mix(g, vec3(${TANKER_HULL.map((v) => v.toFixed(3))}), t.x);
-        g = mix(g, vec3(${TANKER_UPPER.map((v) => v.toFixed(3))}), t.y);
-        pm = max(spray, max(t.x, t.y));
-      }
-    } else if (abs(pq.x) < 0.6 && abs(pq.y) < 0.3) {
-      // 飛行機: 遠くの機体の、真横から見た陰影だけに近い単色の影絵
-      pm = planeShape(pq.x, pq.y, aa) * fade * ${PLANE_ALPHA.toFixed(3)};
-      g = mix(g, vec3(${PLANE_COLOR.map((v) => v.toFixed(3))}), pm);
+  // 足もと（地平より下）。地平より上では足もとは見えないので計算しない（足もとを通る物も、地平から PASS_HORIZON_GAP 以上下に置くので上にははみ出さない）
+  if (y < 0.01) {
+    // 足もと: 下の平面に映した位置で、sin を重ねたむらを描き、流す
+    vec2 p0 = TILT * d.xz / max(-y, 0.03) * groundScale * groundStretch;
+    // 地球の雲の塊: 流さない粗い模様（晴れた所が基本で、雲は不定形の塊。細かい模様を重ねて形をいびつにする）
+    vec2 q = p0 * ${CLOUD_PATCH_SCALE.toFixed(3)};
+    vec2 cw = vec2(wave(q), wave(q * 2.7 + vec2(3.1, 1.7)));
+    float clump = cw.x + 0.5 * cw.y;
+    float core = smoothstep(0.6, 1.2, clump);
+    float fw = length(fwidth(p0));
+    // 雲（地球の雲・雲海）は、塊の模様でむらを読む位置をずらして、渦や流れを付ける
+    vec2 pd = p0 + vec2(drift, 0.0) + cloudWarp * cw;
+    float n = wave(pd, seaMotion * swell);
+    // 細かさの段: 細かさを倍・強さを半分にした段を 2 つ重ね、段ごとに位相を逆向きに進めて、縁がゆっくり湧いたり崩れたりするようにする。
+    // 流れた量を周期で戻しても模様が跳ばないよう、座標は回さず、x と y を入れ替えて 2 倍・そのまま 4 倍にする（どちらも wave の周期が保たれる）。
+    // 模様が詰まる遠くでは消す。使わないシーンと、消える遠くでは計算しない（以下の cloudDetail・cloudLower・cloudThick も同じ）
+    if (cloudFbm > 0.0 && fw * 2.0 < 0.6) {
+      n += cloudFbm * 0.5 * wave(pd.yx * 2.0 + vec2(1.7, 9.2), billow) * (1.0 - smoothstep(0.25, 0.6, fw * 2.0));
+      if (fw * 4.0 < 0.6) n += cloudFbm * 0.25 * wave(pd * 4.0 + vec2(5.1, 3.3), -billow) * (1.0 - smoothstep(0.25, 0.6, fw * 4.0));
     }
+    // 細かい模様を足して雲の縁をいびつに崩す（むら自身で位置をゆがめ、格子に見えないように）。模様が詰まる遠くでは消す
+    pd *= ${CLOUD_DETAIL_SCALE.toFixed(3)};
+    if (fw * ${CLOUD_DETAIL_SCALE.toFixed(3)} < 0.5) n += cloudDetail * sin(pd.x + 2.0 * n) * sin(pd.y - 1.5 * n) * (1.0 - smoothstep(0.1, 0.5, fw * ${CLOUD_DETAIL_SCALE.toFixed(3)}));
+    // 塊の縁では、むらの谷と山の境目（セルの壁）を雲にして、輪のような開いたセルにする（宇宙から見た海の雲。中心は雲で埋まった閉じたセル）
+    n = mix(n, 0.9 - abs(n), groundPatch * ${CLOUD_OPEN.toFixed(3)} * (1.0 - core));
+    // 明るい所（雲）を塊の高い所にだけ残す。塊の中心ほどしきい値を下げて厚く覆い、縁は小さな雲がまばらに散る
+    float grow = groundPatch * core * ${CLOUD_CORE_GROW.toFixed(3)};
+    float cover = mix(1.0, smoothstep(0.6, 0.85, clump), groundPatch);
+    float cloud = smoothstep(groundEdge.x - grow, groundEdge.y - grow, n) * cover;
+    // 地球の雲の厚み: 縁ほど薄く、薄い所は海の色が透ける。遠くは模様が詰まるので、平らにならしてもやへ寄せる
+    float far = smoothstep(${CLOUD_FAR[0].toFixed(3)}, ${CLOUD_FAR[1].toFixed(3)}, fw);
+    float thick = mix(${CLOUD_EDGE_DENSITY.toFixed(3)}, 1.0, core);   // 塊の中の位置で決まる雲の厚み（縁は CLOUD_EDGE_DENSITY、中心は 1）
+    float dense = mix(pow(cloud * thick, ${CLOUD_THIN_CURVE.toFixed(3)}), 0.3 * cover * thick, far);
+    // 雲海の下の層: 雲の切れ目の奥に、もう一段低い雲の層を見せる。遠い平面なので模様は細かく、流れは遅く見える。模様が詰まる遠くでは消す
+    vec3 gap = groundShade;   // 雲の切れ目の色
+    if (cloudLower > 0.0) {
+      float low = fw * ${CLOUD_LOWER_SCALE.toFixed(3)} < 0.6 ? smoothstep(0.2, 0.8, wave(p0 * ${CLOUD_LOWER_SCALE.toFixed(3)} + vec2(drift, 0.0) + vec2(4.3, 7.1))) : 0.0;
+      gap = mix(gap, mix(groundShade, groundLit, ${CLOUD_LOWER_LIT.toFixed(3)}), cloudLower * low * (1.0 - smoothstep(0.25, 0.6, fw * ${CLOUD_LOWER_SCALE.toFixed(3)})));
+      gap = mix(gap, haze, cloudLower * ${CLOUD_LOWER_HAZE.toFixed(3)} * smoothstep(0.03, 0.3, fw));   // 層の間のもや: 下の層は遠くほどかすむ
+    }
+    // 雲海の厚み: 縁（むらが明暗の境目を越えたばかりの所）は薄く、切れ目の色が透けて灰色がかる。芯ほど厚く、日の当たる色になる
+    vec3 top = groundLit;
+    if (cloudThick > 0.0) top = mix(mix(gap, groundLit, ${CLOUD_THIN_LIT.toFixed(3)}), groundLit, mix(1.0 - cloudThick, 1.0, smoothstep(groundEdge.y, groundEdge.y + ${CLOUD_THICK_RANGE.toFixed(3)}, n)));
+    // 足もとの色: 地球の雲（groundPatch）は厚みで決め、ほかは切れ目の色と雲の色の明暗
+    vec3 g = mix(mix(gap, top, cloud), mix(mix(groundShade, groundLit, dense), haze, far * ${CLOUD_FAR_HAZE.toFixed(3)}), groundPatch);
+    // 海面の照り返し（太陽を映す向き）: 太陽の像と、広くやわらかい光と、うねりの明るい所のきらめき
+    float r = max(dot(vec3(d.x, -d.y, d.z), skySun), 0.0);
+    g += vec3(${GLINT_COLOR.map((v) => v.toFixed(3))}) * glint * (0.3 * pow(r, 300.0) + ${GLINT_GLOW.toFixed(3)} * pow(r, 12.0) + ${GLINT_SPARKLE.toFixed(3)} * pow(r, 30.0) * smoothstep(0.65, 0.95, n));
+    // 夜の側の都市の明かり（地平より下を暗くしてから足す。雲の下と、細かく詰まる地平の近くには出さない）
+    // 網目: 向きと間隔の違う 3 組のまっすぐな道路を重ね、角ばった道路網にする
+    float city = 0.0;
+    if (nightSide > 0.0) {
+      vec2 cg = p0 * ${CITY_SCALE.toFixed(3)};
+      float net = max(roads(cg, vec2(1.0, 0.0), 1.0), max(roads(cg, vec2(0.5, 0.866), 1.3), roads(cg, vec2(-0.643, 0.766), 0.8)));
+      // 都市圏（中心ほど 1）。粗い模様の高い所を大陸にして、その上だけに置き、海岸線（大陸の縁）の近くほど密にする（海と大陸をほのめかす）
+      float land = wave(cg * ${CONTINENT_SCALE.toFixed(4)} + vec2(0.7, 3.9));
+      float th = mix(0.55, 1.1, smoothstep(0.1, 0.6, land));   // 海岸線の近くはしきい値を下げて都市を増やし、内陸はまばらに
+      float area = smoothstep(th, th + 0.5, wave(cg * ${CITY_CLUSTER.toFixed(3)} + vec2(5.3, 2.1))) * smoothstep(0.0, 0.08, land);
+      city = (0.7 * net * area + ${CITY_GLOW.toFixed(3)} * area * area) * (1.0 - cloud) * smoothstep(0.03, 0.1, -y);
+    }
+    if (passB.x > 0.5 && passB.x < 2.5 && dot(d, passA.xyz) > 0.9) {
+      if (passB.x < 1.5) {
+        // タンカー: 横から見た形。水しぶきを先に、その上に船体を描く
+        if (pq.x > -0.6 - ${TANKER_WAKE.toFixed(3)} && pq.x < 0.6 && abs(pq.y) < 0.2) {
+          float spray = tankerSpray(pq.x, pq.y, aa, swell) * fade;
+          vec2 t = tankerShape(pq.x, pq.y, aa) * fade;
+          g = mix(g, vec3(${FOAM_COLOR.map((v) => v.toFixed(3))}), spray);
+          g = mix(g, vec3(${TANKER_HULL.map((v) => v.toFixed(3))}), t.x);
+          g = mix(g, vec3(${TANKER_UPPER.map((v) => v.toFixed(3))}), t.y);
+          pm = max(spray, max(t.x, t.y));
+        }
+      } else if (abs(pq.x) < 0.6 && abs(pq.y) < 0.3) {
+        // 飛行機: 遠くの機体の、真横から見た陰影だけに近い単色の影絵
+        pm = planeShape(pq.x, pq.y, aa) * fade * ${PLANE_ALPHA.toFixed(3)};
+        g = mix(g, vec3(${PLANE_COLOR.map((v) => v.toFixed(3))}), pm);
+      }
+    }
+    col = mix(col, g, max(smoothstep(0.0, groundFade, -y), ${PASS_CLEAR.toFixed(3)} * pm));
+    if (y < 0.0) col = col * mix(1.0, ${NIGHT_DIM.toFixed(3)}, night) + vec3(${CITY_COLOR.map((v) => v.toFixed(3))}) * city * night;
   }
-  col = mix(col, g, max(smoothstep(0.0, groundFade, -y), ${PASS_CLEAR.toFixed(3)} * pm));
-  if (y < 0.0) col = col * mix(1.0, ${NIGHT_DIM.toFixed(3)}, night) + vec3(${CITY_COLOR.map((v) => v.toFixed(3))}) * city * night;
   // 人工衛星: passA.w だけ傾けた胴と左右のパネルを描く。途中で 1 回パネルが太陽を映して光る
   if (passB.x > 2.5 && dot(d, passA.xyz) > 0.99) {
     float flare = exp(-pow((life - ${SAT_FLARE_AT.toFixed(3)}) / ${SAT_FLARE_WIDTH.toFixed(3)}, 2.0));
@@ -586,9 +592,11 @@ void main() {
     col = mix(col, mix(vec3(${SAT_PANEL.map((v) => v.toFixed(3))}), vec3(${SAT_FLARE_BRIGHT.toFixed(3)}), flare), panel * fade);
     col = mix(col, vec3(${SAT_BODY.map((v) => v.toFixed(3))}), max(box(pq, vec2(0.07, 0.06), aa), box(pq, vec2(0.13, 0.008), aa)) * fade);
   }
-  // 地平の上の遠い雲: 上の平面に映した位置でむらを描き、地平のすぐ上の帯にだけ出す（地平ぎりぎりは細かく詰まるので、もやに溶かす）
-  float c = smoothstep(0.7, 1.1, wave(TILT * d.xz / max(y, 0.01) * ${SKY_CLOUD_SCALE.toFixed(3)} + vec2(drift, 0.0)));
-  col = mix(col, mix(horizon, vec3(1.0), 0.8), skyClouds * c * smoothstep(0.004, 0.02, y) * (1.0 - smoothstep(${(SKY_CLOUD_BAND * 0.4).toFixed(3)}, ${SKY_CLOUD_BAND.toFixed(3)}, y)));
+  // 地平の上の遠い雲: 上の平面に映した位置でむらを描き、地平のすぐ上の帯にだけ出す（地平ぎりぎりは細かく詰まるので、もやに溶かす）。使わないシーンと帯の外では計算しない
+  if (skyClouds > 0.0 && y > 0.004 && y < ${SKY_CLOUD_BAND.toFixed(3)}) {
+    float c = smoothstep(0.7, 1.1, wave(TILT * d.xz / max(y, 0.01) * ${SKY_CLOUD_SCALE.toFixed(3)} + vec2(drift, 0.0)));
+    col = mix(col, mix(horizon, vec3(1.0), 0.8), skyClouds * c * smoothstep(0.004, 0.02, y) * (1.0 - smoothstep(${(SKY_CLOUD_BAND * 0.4).toFixed(3)}, ${SKY_CLOUD_BAND.toFixed(3)}, y)));
+  }
   // 地平をまたぐ大気の光
   col = mix(col, horizon, limbGlow * (1.0 - 0.6 * night) * exp(-abs(y) / ${LIMB_WIDTH.toFixed(4)}));
   // 太陽の側は暖かく明るく、反対側は青く深く
