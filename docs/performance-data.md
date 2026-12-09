@@ -14,7 +14,8 @@
 | 下に挙げた以外 | 2026-11-15 | 156.0.8078.79 | 9750640 |
 | orrery・marbles | 2026-11-23 | 157.0.8103.79 | 230c955 |
 | pixelcity・flume・hexnet | 2026-11-28 | 158.0.8127.38 | 49be9bd |
-| bolero・dominoes・prismtower・jellyfish・waterfall | 2026-12-09 | 158.0.8127.108 | d8b022c |
+| bolero・dominoes・jellyfish・waterfall | 2026-12-09 | 158.0.8127.108 | d8b022c |
+| prismtower | 2026-12-10 | 159.0.8154.59 | 8e24bde |
 
 ## FHD（1920×1080、devicePixelRatio 1）
 
@@ -71,9 +72,9 @@
 | hexnet | — | 2.24（2.19〜2.24） | 3.1（3.1〜3.2） | 13.6 |
 | bolero | — | 2.08（1.90〜2.13） | 2.7（2.6〜2.7） | 12.4 |
 | dominoes | — | 1.01（1.01〜1.01） | 1.5（1.5〜1.5） | 13.6 |
-| prismtower | Ocean Glint | 4.39（4.39〜4.45） | 6.9（6.9〜7.0） | 11.0 |
-| prismtower | Morning Glow | 5.24（5.19〜5.25） | 7.7（7.6〜7.8） | 10.7 |
-| prismtower | City Lights | 4.44（4.43〜4.44） | 7.0（7.0〜7.0） | 11.2 |
+| prismtower | Ocean Glint | 3.00（2.99〜3.02） | 5.6（5.6〜5.7） | 12.0 |
+| prismtower | Morning Glow | 3.56（3.56〜3.57） | 6.2（6.2〜6.2） | 11.6 |
+| prismtower | City Lights | 3.11（3.11〜3.12） | 5.7（5.7〜5.8） | 12.1 |
 
 ## Retina（1280×832、devicePixelRatio 2）
 
@@ -130,9 +131,9 @@
 | hexnet | — | 3.49（3.48〜3.50） | 4.5（4.4〜4.5） | 12.2 |
 | bolero | — | 3.79（3.79〜3.79） | 4.5（4.4〜4.5） | 11.3 |
 | dominoes | — | 1.31（1.12〜1.31） | 1.8（1.8〜1.8） | 12.8 |
-| prismtower | Ocean Glint | 6.68（6.50〜6.69） | 9.6（9.5〜9.7） | 8.6 |
-| prismtower | Morning Glow | 7.16（7.12〜7.18） | 10.2（10.1〜10.2） | 7.7 |
-| prismtower | City Lights | 6.63（6.57〜6.73） | 9.6（9.6〜9.8） | 8.6 |
+| prismtower | Ocean Glint | 3.42（3.41〜3.43） | 6.1（6.1〜6.1） | 11.6 |
+| prismtower | Morning Glow | 4.05（4.04〜4.07） | 6.7（6.7〜6.8） | 11.2 |
+| prismtower | City Lights | 3.54（3.53〜3.54） | 6.3（6.2〜6.3） | 11.3 |
 
 ## JS の時間（CPU で描く作品）
 
@@ -159,10 +160,11 @@
 - bubbles: Meadow（FHD）は基準負荷が 6.6ms（クロックは約 1000MHz）で、最速まで上がっていない。ほかの行は 5.3〜5.6ms。
 - orrery: 基準負荷が 9.0〜10.2ms（クロックは約 630〜810MHz）で、最速まで上がっていない。GPU タイマーがコマ全体より大きく、実時間と対応しない（MSAA を切ったときも、ぼかしの段数を変えたときも、段数に対して一様でない動きをした）ので、変更前後はコマ全体で比べる。Candle の描画命令のうち約 110 回は、点光源の影（6 方向）による。MSAA は使わず、TAA で縁をならす。
 - marbles: FHD の Wood・Stone は基準負荷が 6.0〜6.1ms（クロックは約 1100MHz）で、最速まで上がっていない。
-- orrery・marbles・teapot: `MAX_PIXEL_RATIO` が 1.5 なので、Retina の描画の解像度は 1920×1248 になる（ほかの作品は 2560×1664）。
+- orrery・marbles・teapot・prismtower: `MAX_PIXEL_RATIO` が 1.5 なので、Retina の描画の解像度は 1920×1248 になる（ほかの作品は 2560×1664）。
 - pixelcity・flume: GPU の負荷はほとんど無い（GPU タイマーは FHD で約 0.1〜0.3ms）ので、GPU の表には載せず JS の時間を載せる。比べ方は [performance.md](performance.md) の「CPU で描く作品」。pixelcity は最初の時代の値（後の時代ほど重い）。flume の描くドット数は解像度によらないので、FHD と Retina はほぼ同じ。
 - hexnet: 基準負荷が 12.0〜13.7ms（クロックは約 510〜570MHz）で、最速まで上がっていない。最初の島が育っている途中の値。群島ができあがったあと（リンク障害の間を含む）の GPU タイマーも同程度だった。
-- bolero・dominoes・prismtower: 基準負荷が 7.7〜13.6ms（クロックは約 500〜870MHz）で、最速まで上がっていない。
+- bolero・dominoes: 基準負荷が 7.7〜13.6ms（クロックは約 500〜870MHz）で、最速まで上がっていない。
+- prismtower: 基準負荷が 11.2〜12.2ms（クロックは約 545〜615MHz）で、最速まで上がっていない。
 - jellyfish: 基準負荷は 13.5〜14.4ms（クロックは約 470〜515MHz）。
 - bolero: 曲の初めの、影が少ない状態の値。終盤の、影が幕を埋めた状態は測っていない。
 - dominoes: 低い解像度で描いて拡大するので、FHD と Retina の差は画素数の差（約 2 倍）より小さい。最初に通る列の値で、ほかの仕掛けは測っていない。
