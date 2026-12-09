@@ -21,9 +21,6 @@
 </div>
 <script type="module">
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { TexturePass } from 'three/addons/postprocessing/TexturePass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 // 共通の入力・UI と小さな関数（common.js）
@@ -172,8 +169,9 @@ const LOG_COLOR = [0.18, 0.15, 0.12];
 const LOG_SEGMENTS = 6;           // 倒木を区切る数。区切りごとに苔の色を変える
 const LOG_SIDES = 10;             // 倒木の角数
 const FIREFLY_COUNT = 36;         // 蛍の数（Midnight だけ）
-const FIREFLY_COLOR = [1.5, 2, 0.55];   // 蛍の色（線形の値。1 を超えるとブルームで光る）
+const FIREFLY_COLOR = [1.5, 2, 0.55];   // 蛍の色（線形の値）
 const FIREFLY_SIZE = 0.5;         // 蛍の大きさ
+const FIREFLY_HALO = [2.2, 0.04];   // 蛍のまわりのにじみ（大きく淡い粒を重ねる）[蛍に対する大きさ, 不透明度の倍率]
 const FIREFLY_MIST_GAP = 10;      // 足もとの霧の生まれる幅から蛍を離す距離（水量 1 のとき）。霧の中には飛ばさない
 const FIREFLY_REACH = [30, 36];   // 蛍が飛ぶ範囲 [霧の外から横へ, 崖の前から手前へ]。カメラのそばには飛ばさない
 const FIREFLY_FOLLOW = 0.5;       // 水量が変わったときに、蛍の範囲が追いつく速さ（1 秒あたりの割合）
@@ -205,6 +203,7 @@ const SWELL_SPEED = 7;            // 白波の輪が広がる速さ（1 秒の�
 // 空
 const SKY_RADIUS = 900;
 const CLOUD_SPEED = 0.003;        // 雲の流れる速さ（1 秒に模様の何枚ぶんか）
+const MOON_HALO = [0.25, 5000];   // 月の円盤のすぐまわりの光の輪 [月の色に対する明るさ, 鋭さ（大きいほど狭い）]。ブルームの代わりにまぶしく見せる
 
 // 虹（太陽と反対の向きを中心にした円。昼の景色だけ）
 const RAINBOW_RADIUS = [40.5, 42.5];   // 虹の内側 / 外側の半径（度）
@@ -270,7 +269,6 @@ const SILHOUETTE_GLOW = 4;        // シルエットの後ろの光の広がり�
 
 // 描画
 const MAX_PIXEL_RATIO = { pc: 1.5, touch: 1 };  // 解像度の倍率の上限（pc: PC、touch: スマホなど。高解像度画面での負荷を抑える）
-const BLOOM_SCALE = 0.5;          // ブルームを描く解像度の倍率（ぼかすだけなので粗くてよい）
 const MSAA_SAMPLES = 2;           // 崖や岩の輪郭のぎざぎざを抑える。4 にするとかなり重くなる
 const MSAA_OFF_PIXEL_RATIO = 1.25;   // 解像度の倍率がこれ以上なら MSAA を切る（画素が細かくてぎざぎざが目立たず、負荷も大きく減る）
 
@@ -284,7 +282,7 @@ const MSAA_OFF_PIXEL_RATIO = 1.25;   // 解像度の倍率がこれ以上なら 
 //   mist: 霧の色と不透明度 [r, g, b, a]、spray: しぶきの色
 //   deep / foam: 滝壺の水そのものの色 / 泡の色
 //   carp / dragon: 鯉 / 龍のシルエットの色と、後ろの光の色 { color, glow }（glow は線形の値で、加算する。0 なら光を描かない）
-//   rainbow: 虹の濃さ（0 で無し）、bloom: ブルーム { strength, threshold }（strength が 0 なら描かない）、exposure: 全体の明るさ
+//   rainbow: 虹の濃さ（0 で無し）、exposure: 全体の明るさ
 const SCENES = [
   {
     name: 'Daylight',
@@ -299,7 +297,7 @@ const SCENES = [
     // 鯉と龍は、景色全体の寒色（青〜青緑）の補色のオレンジ〜赤茶にして、空や滝の上で浮かせる
     carp: { color: [0.5, 0.22, 0.08], glow: [0, 0, 0] },
     dragon: { color: [0.42, 0.22, 0.1], glow: [0, 0, 0] },
-    rainbow: 0.09, bloom: { strength: 0, threshold: 1 }, exposure: 1,
+    rainbow: 0.09, exposure: 1,
   },
   {
     name: 'Sunset',
@@ -314,7 +312,7 @@ const SCENES = [
     // 鯉と龍は、景色全体の暖色（オレンジ〜赤紫）の補色の青緑にして、空や滝の上で浮かせる
     carp: { color: [0.16, 0.36, 0.4], glow: [0, 0, 0] },
     dragon: { color: [0.14, 0.3, 0.34], glow: [0, 0, 0] },
-    rainbow: 0, bloom: { strength: 0.3, threshold: 0.8 }, exposure: 1,
+    rainbow: 0, exposure: 1,
   },
   {
     name: 'Midnight',
@@ -322,13 +320,13 @@ const SCENES = [
     cloud: [0.14, 0.18, 0.28, 0.5],
     ambient: { sky: [0.44, 0.54, 0.84], ground: [0.2, 0.25, 0.4], intensity: 2.6 },
     light: { color: [0.6, 0.72, 1], intensity: 2.4, dir: [-0.05, 0.55, 0.85] },
-    disc: { dir: [-0.1, 0.49, -0.866], color: [1.8, 1.7, 1.4], size: 0.013, glow: [0.03, 0.045, 0.085] }, foliage: [0.82, 0.68, 1], fireflies: true, shafts: false,
+    disc: { dir: [-0.1, 0.49, -0.866], color: [1.8, 1.7, 1.4], size: 0.013, glow: [0.05, 0.07, 0.13] }, foliage: [0.82, 0.68, 1], fireflies: true, shafts: false,
     lit: [0.64, 0.74, 0.92], shade: [0.16, 0.21, 0.33], glass: [0.06, 0.11, 0.17],
     mist: [0.5, 0.6, 0.82, 0.055], spray: [0.8, 0.88, 1],
     deep: [0.008, 0.016, 0.035], foam: [0.62, 0.74, 0.92],
     carp: { color: [1, 0.78, 0.3], glow: [0.3, 0.18, 0.03] },
     dragon: { color: [0.62, 0.68, 0.82], glow: [0.06, 0.08, 0.13] },
-    rainbow: 0, bloom: { strength: 0.4, threshold: 0.5 }, exposure: 1,
+    rainbow: 0, exposure: 1,
   },
 ];
 
@@ -447,8 +445,9 @@ const SkyShader = {
       float n = texture2D(uNoise, p * 0.6 + vec2(uCloudPhase, 0.0)).r;
       col = mix(col, uCloud.rgb, uCloud.a * smoothstep(0.54, 0.72, n));
       // 月
-      float m = dot(d, uMoonDir);
-      col += uMoonColor * smoothstep(uMoonCos, uMoonCos + 0.00004, m) + uMoonGlow * pow(max(m, 0.0), 300.0);
+      float m = max(dot(d, uMoonDir), 0.0);
+      col += uMoonColor * (smoothstep(uMoonCos, uMoonCos + 0.00004, m) + ${MOON_HALO[0].toFixed(3)} * pow(m, ${MOON_HALO[1].toFixed(1)}))
+        + uMoonGlow * pow(m, 300.0);
       // 崖より低い空は映り込みの描画先にしか出ない。そこでは水面の下に入った光線が岩の裏を抜けて空に届く。
       // 波で読む位置がずれたときに、岸の下で空の色を拾わないように塗りつぶす
       gl_FragColor = vec4(d.y < 0.18 ? uBelow : col, 1.0);
@@ -631,7 +630,7 @@ const RainbowShader = {
 };
 
 // ---- three.js 初期化 ----
-// シーンはブルーム用の別の描画先に描くので、画面側のアンチエイリアスは効かない。無駄なので切る
+// シーンは別の描画先に描くので、画面側のアンチエイリアスは効かない。無駄なので切る
 const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
 renderer.setSize(innerWidth, innerHeight);
@@ -645,7 +644,6 @@ camera.position.set(...CAM_POS);
 camera.lookAt(0, CAM_TARGET_Y, 0);
 
 // 全画面の描画先の色の形式は compactHdrFormat（common.js）で選ぶ。不透明度は使わない
-// マルチサンプルにするのはシーンを描く描画先だけ。後段のブルームと合成までマルチサンプルにすると、全画面の処理がとても重くなる
 const sceneSamples = renderer.getPixelRatio() < MSAA_OFF_PIXEL_RATIO ? MSAA_SAMPLES : 0;
 const sceneTarget = new THREE.WebGLRenderTarget(1, 1,
   { type: THREE.HalfFloatType, ...compactHdrFormat(renderer, sceneSamples), samples: sceneSamples });
@@ -655,19 +653,9 @@ function updateSceneTargetSize() {
 }
 updateSceneTargetSize();
 
-const composer = new EffectComposer(renderer,
-  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, ...compactHdrFormat(renderer), depthBuffer: false }));
-composer.setPixelRatio(renderer.getPixelRatio());
-composer.setSize(innerWidth, innerHeight);
-const scenePass = new TexturePass(sceneTarget.texture);
-scenePass.material.blending = THREE.NoBlending;   // 加算合成で不透明度が 1 を超えても、色をそのまま写す
-composer.addPass(scenePass);
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0, 0.6, 1);
-// composer が渡す大きさより粗く描く
-const setBloomSize = bloom.setSize.bind(bloom);
-bloom.setSize = (width, height) => setBloomSize(width * BLOOM_SCALE, height * BLOOM_SCALE);
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
+// シーンの描画先を、トーンマッピングと色空間の変換をしながら画面へ写す
+const outputPass = new OutputPass();
+outputPass.renderToScreen = true;
 
 const ambientLight = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
 scene.add(ambientLight);
@@ -1704,7 +1692,7 @@ function updateShafts() {
 // ---- 蛍 ----
 // 霧の外から崖の前と手前へ奥行きを散らし、決まった場所のまわりを漂って、ゆっくり明滅する。
 // 場所は霧の外側からの距離で持つ。水量が変わると霧の幅に合わせて場所がずれるので、霧の中には入らない
-const fireflies = createParticles(FIREFLY_COUNT, { map: softDotTexture, minSize: 1.2, order: 4 });
+const fireflies = createParticles(FIREFLY_COUNT * 2, { map: softDotTexture, minSize: 1.2, order: 4 });   // 後半はにじみ
 fireflies.points.layers.set(MAIN_ONLY_LAYER);
 fireflies.tint = FIREFLY_COLOR;
 fireflies.list = Array.from({ length: FIREFLY_COUNT }, () => {
@@ -1732,9 +1720,11 @@ function updateFireflies(dt) {
     p.x = hx + FIREFLY_DRIFT[0] * Math.sin(time * 0.31 + p.phase[0]) + Math.sin(time * 0.73 + p.phase[1]);
     p.y = p.hy + FIREFLY_DRIFT[1] * Math.sin(time * 0.43 + p.phase[2]);
     p.z = hz + FIREFLY_DRIFT[2] * Math.sin(time * 0.27 + p.phase[1]) + Math.sin(time * 0.61 + p.phase[0]);
-    writeParticle(fireflies, k, p, p.alpha * smoothstep(Math.sin(time * p.blink + p.phase[3]), 0.2, 0.9), FIREFLY_SIZE);
+    const alpha = p.alpha * smoothstep(Math.sin(time * p.blink + p.phase[3]), 0.2, 0.9);
+    writeParticle(fireflies, k, p, alpha, FIREFLY_SIZE);
+    writeParticle(fireflies, FIREFLY_COUNT + k, p, alpha * FIREFLY_HALO[1], FIREFLY_SIZE * FIREFLY_HALO[0]);
   });
-  flushParticles(fireflies, FIREFLY_COUNT);
+  flushParticles(fireflies, FIREFLY_COUNT * 2);
 }
 
 // ---- 滝壺の水面 ----
@@ -2237,9 +2227,6 @@ function setScene(index) {
   poolUniforms.uFogDensity.value = s.fog[3];
   updateRainbow();
   rainbowUniforms.uAntiSun.value.fromArray(s.light.dir).normalize().negate();
-  bloom.enabled = s.bloom.strength > 0;
-  bloom.strength = s.bloom.strength;
-  bloom.threshold = s.bloom.threshold;
   renderer.toneMappingExposure = s.exposure;
   document.getElementById('scene-name').textContent = s.name;
 }
@@ -2280,8 +2267,7 @@ function step(dt) {
 function render() {
   renderer.setRenderTarget(sceneTarget);
   renderer.render(scene, camera);
-  renderer.setRenderTarget(null);   // composer は最後に、呼ばれたときの描画先へ戻す
-  composer.render();
+  outputPass.render(renderer, null, sceneTarget);
 }
 
 let last = performance.now();
@@ -2309,7 +2295,6 @@ setupControls({
   onResize() {
     fitCamera();
     renderer.setSize(innerWidth, innerHeight);
-    composer.setSize(innerWidth, innerHeight);
     updateSceneTargetSize();
     updateReflectionSize();
   },
