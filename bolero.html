@@ -931,7 +931,36 @@ const PuppetShader = {
   `,
 };
 
-// 幕: 地明かり・スポットライト・繊維のむらを作り、影の透過率を掛ける
+// 幕の 2 つのシェーダーで使う hash（繊維のむらと、色の段差を消す揺らぎ）
+const HASH_GLSL = 'float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }';
+
+// 幕の繊維のむら（0..1）。時間で変わらないので、大きさが変わったときに一度だけ描いておく
+const FiberShader = {
+  uniforms: { uAspect: { value: 1 } },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() {
+      vUv = position.xy * 0.5 + 0.5;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform float uAspect;
+    varying vec2 vUv;
+    ${HASH_GLSL}
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    }
+    void main() {
+      vec2 p = (vUv * 2.0 - 1.0) * vec2(uAspect, 1.0);
+      gl_FragColor = vec4(vnoise(p * vec2(9.0, 38.0)) * 0.5 + vnoise(p * vec2(55.0, 13.0)) * 0.3 + vnoise(p * 140.0) * 0.2);
+    }
+  `,
+};
+
+// 幕: 地明かり・スポットライトを作り、繊維のむらと影の透過率を掛ける
 const ScreenShader = {
   uniforms: {
     uShadow: { value: null },
@@ -947,6 +976,7 @@ const ScreenShader = {
     uAmbC: { value: new THREE.Vector2() },
     // スポットライト [x, y, 半径, 明るさ]。重みの大きい 2 つの回の円（SPOT_MAX ずつ）と、FULL_LIGHT_FROM からの全体の光
     uSpot: { value: Array.from({ length: 2 * SPOT_MAX + 1 }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uFiberMap: { value: null },
     uFiber: { value: 0 },
   },
   vertexShader: /* glsl */`
@@ -969,14 +999,10 @@ const ScreenShader = {
     uniform float uAmbR;
     uniform vec2 uAmbC;
     uniform vec4 uSpot[${2 * SPOT_MAX + 1}];
+    uniform sampler2D uFiberMap;
     uniform float uFiber;
     varying vec2 vUv;
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-    float vnoise(vec2 p) {
-      vec2 i = floor(p), f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-    }
+    ${HASH_GLSL}
     void main() {
       vec2 p = (vUv * 2.0 - 1.0) * vec2(uAspect, 1.0);
       vec3 base = mix(uBottom, uTop, vUv.y) * mix(vec3(1.0), uModColor, uMod);
@@ -987,9 +1013,9 @@ const ScreenShader = {
         float d = length(p - s.xy);
         light += s.w * (smoothstep(s.z, s.z * 0.6, d) + 0.3 * exp(-d * d / (s.z * s.z * 2.5)));
       }
-      float fiber = vnoise(p * vec2(9.0, 38.0)) * 0.5 + vnoise(p * vec2(55.0, 13.0)) * 0.3 + vnoise(p * 140.0) * 0.2;
+      float fiber = texture2D(uFiberMap, vUv).r;
       vec3 lit = base * light * uLevel * (1.0 + uFiber * (fiber - 0.5));
-      vec3 t = texture2D(uShadow, vUv).rgb;
+      float t = texture2D(uShadow, vUv).r;
       float lum = dot(lit, vec3(0.3, 0.5, 0.2));
       vec3 c = lit * t + uShadowColor * lum * (1.0 - t);
       vec2 q = vUv - 0.5;
@@ -1011,8 +1037,14 @@ document.body.appendChild(renderer.domElement);
 const quadGeometry = new THREE.PlaneGeometry(2, 2);
 const camera = new THREE.Camera();   // 頂点シェーダーで直接画面の位置を決めるので使わない
 
-// 影の透過率の描画先（白で消し、切り絵を掛け算で重ねる）
-const shadowTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+// 影の透過率の描画先（白で消し、切り絵を掛け算で重ねる）。透過率だけなので 1 チャンネルにする
+const shadowTarget = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthBuffer: false });
+// 繊維のむらの描画先（画面と同じ画素数）
+const fiberTarget = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthBuffer: false });
+const fiberQuad = new THREE.Mesh(quadGeometry, new THREE.ShaderMaterial({ ...FiberShader, depthTest: false, depthWrite: false }));
+fiberQuad.frustumCulled = false;
+const fiberScene = new THREE.Scene();
+fiberScene.add(fiberQuad);
 const puppetGeometry = new THREE.InstancedBufferGeometry().copy(quadGeometry);
 const puppetAttrs = Object.fromEntries([['aA', 4], ['aB', 4]].map(([name, size]) =>
   [name, new THREE.InstancedBufferAttribute(new Float32Array(MAX_INSTANCES * size), size).setUsage(THREE.DynamicDrawUsage)]));
@@ -1038,6 +1070,7 @@ const screenQuad = new THREE.Mesh(quadGeometry, new THREE.ShaderMaterial({ ...Sc
 screenQuad.frustumCulled = false;
 const screenUniforms = screenQuad.material.uniforms;
 screenUniforms.uShadow.value = shadowTarget.texture;
+screenUniforms.uFiberMap.value = fiberTarget.texture;
 const scene = new THREE.Scene();
 scene.add(screenQuad);
 const WHITE = new THREE.Color(1, 1, 1);
@@ -1838,10 +1871,15 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight);
   const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
   shadowTarget.setSize(buf.x, buf.y);
+  fiberTarget.setSize(buf.x, buf.y);
   aspect = buf.x / buf.y;
   puppetUniforms.uAspect.value = aspect;
   puppetUniforms.uPixel.value = 2 / buf.y;
   screenUniforms.uAspect.value = aspect;
+  fiberQuad.material.uniforms.uAspect.value = aspect;
+  renderer.setRenderTarget(fiberTarget);
+  renderer.render(fiberScene, camera);
+  renderer.setRenderTarget(null);
   layout();
 }
 
