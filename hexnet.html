@@ -23,7 +23,6 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
@@ -410,7 +409,7 @@ const SeaShader = {
     }`,
 };
 
-// 仕上げ（ブルームのあと）。画面の端ほど、赤と青をわずかに外と内へずらす（色収差）
+// 仕上げ（ブルームのあと）。画面の端ほど、赤と青をわずかに外と内へずらす（色収差）。最後のパスなので、画面の色空間へ変換する
 const AberrationShader = {
   uniforms: { tDiffuse: { value: null } },
   vertexShader: /* glsl */`
@@ -426,6 +425,7 @@ const AberrationShader = {
       vec2 d = vUv - 0.5;
       vec2 o = d * dot(d, d) * ${f(4 * ABERRATION)};
       gl_FragColor = vec4(texture2D(tDiffuse, vUv + o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - o).b, 1.0);
+      #include <colorspace_fragment>
     }`,
 };
 
@@ -474,9 +474,17 @@ const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1,
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(innerWidth, innerHeight);
 composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), BLOOM.strength, BLOOM.radius, BLOOM.threshold));
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+// composer は描画先の画素数を渡してくるので、CSS ピクセルに戻す（ぼかした光なので、解像度の倍率を上げても細かくする必要がない。
+// 倍率が 1 より大きい画面でも、ブルームの画素数と広がりは倍率 1 のときと同じになる）
+const setBloomSize = bloom.setSize.bind(bloom);
+bloom.setSize = (w, h) => {
+  const pr = renderer.getPixelRatio();
+  setBloomSize(Math.ceil(w / pr), Math.ceil(h / pr));
+};
+composer.addPass(bloom);
+// 色収差のパスが画面の色空間への変換も行う（OutputPass を足さず、全画面の処理を 1 回減らす）
 composer.addPass(new ShaderPass(AberrationShader));
-composer.addPass(new OutputPass());
 
 // 面・線・光で uniform を共有する。時刻の uniform は、部品ごとに描く直前に入れ替える（setPartUniforms）
 const LIGHT_TEX_W = 1024, LIGHT_CAPACITY = LIGHT_TEX_W * 4;   // 光の表の幅と、入る光の数
