@@ -9,7 +9,9 @@
 - 時間で進む位相（うねり・明滅など）は JS（倍精度）で 0〜2π に収めてからシェーダーに渡す。GPU の float に経過秒をそのまま渡すと、長時間動かしたときに動きが荒れる。
 - 先へ進み続ける作品は、座標をときどき原点の近くへ戻す（付け替える）。座標が 1000 ほどになると、GPU の float の誤差で物のふちがちらつく。付け替えたコマのうちにカメラ・光・床を置き直し、床の模様・影の格子・乱数は戻した量を足した元の座標で決めて、前後で絵を変えない（手本は dominoes の `rebase` と、仕様の「描き方」）。
 - 1 秒に描く回数を抑える作品は、`tick` の先頭を [jellyfish.html](jellyfish.html) と同じ書き方（`nextDraw`）にする。前回描いた時刻との差で判定すると、時計を止めた `tools/bench.mjs` の撮影で一度も描かず、`--shots` の画像が一色になる。
-- ブルームなどを使う作品では、マルチサンプルにするのはシーンを描く描画先だけにする。composer の描画先までマルチサンプルにすると、全画面の処理がとても重くなる。ブルームは解像度を下げて描き、効果がほとんど無い場面では切る。
+- ブルームなどを使う作品では、マルチサンプルにするのはシーンを描く描画先だけにする。composer の描画先までマルチサンプルにすると、全画面の処理がとても重くなる。効果がほとんど無い場面ではブルームを切る。
+- `UnrealBloomPass` は CSS ピクセルの大きさで描く（`bloom.setSize` を差し替えて `renderer.getPixelRatio()` で割る。手本は [hexnet.html](hexnet.html)、さらに粗くするなら [aurora.html](aurora.html) の `BLOOM_SCALE`）。倍率のまま描くと、負荷が倍率の 2 乗で増え（hexnet は Retina で GPU タイマーが約 3 割減った）、にじみの広がりも画面で変わる。光の芯の鋭さで見せる作品は、にじみが粗くちらつくことがあるので、倍率に合わせて描く版と見比べて決める。既存の作品を変えると倍率の高い画面でにじみが広がるので、その画面で見比べて強さ・半径を直す。
+- 最後のパスが自前の `ShaderPass` なら、そのシェーダーに `#include <colorspace_fragment>` を書き、`OutputPass` を足さない（トーンマッピングを使わないとき。全画面の処理が 1 回減る）。パスを外すと three.js が UUID に引く `Math.random` の回数が変わるので、変更前と比べるときは、外したパスを作るだけの行を一時的に残す。
 - 不透明度を使わない浮動小数点の描画先は、common.js の `compactHdrFormat(renderer, samples)` で形式を選ぶ。1 画素 4 バイトの形式になり、半精度の RGBA より軽い（これまでの作品では GPU タイマーが 1.5〜4 割減った）。
 - `InstancedMesh` と普通の `Mesh` がどちらも影を落とすときは、`InstancedMesh` に専用の深度素材（`customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })`）を持たせる。three.js r160 は影の深度素材を全物体で使い回すので、両方を交互に描くたびにシェーダーのキーを作り直し、毎コマのゴミと GC が増える（dominoes では割り当ての大きな割合を占めていた）。
 - `EffectComposer` に描画先を渡すと、解像度の倍率が 1 になる。`composer.setPixelRatio(renderer.getPixelRatio())` も呼んで倍率を合わせる（呼ばないと、高 DPI の画面で解像度が落ちる）。

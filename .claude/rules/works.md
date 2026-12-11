@@ -15,6 +15,7 @@ paths:
 - 時間で進む位相は JS で 0〜2π に収めてからシェーダーに渡す。
 - 描く回数を抑えるときは jellyfish.html と同じ `nextDraw` の書き方にする。
 - `MAX_PIXEL_RATIO` は `{ pc, touch }` で書く。
+- `UnrealBloomPass` は CSS ピクセルの大きさで描く（`bloom.setSize` を差し替えて倍率で割る。手本は hexnet.html。光の芯の鋭さで見せる作品は、倍率に合わせて描く版と見比べて決める）。最後のパスが自前の `ShaderPass` なら、`OutputPass` を足さずにそのシェーダーで色空間を変換する。
 - MSAA にするのはシーンを描く描画先だけにする。不透明度を使わない浮動小数点の描画先は `compactHdrFormat` で形式を選ぶ。
 - `InstancedMesh` と普通の `Mesh` がどちらも影を落とすなら、`InstancedMesh` に専用の `customDepthMaterial` を持たせる。
 - シーンがあれば `SCENES` の各項目に英語の `name` を持たせる。
