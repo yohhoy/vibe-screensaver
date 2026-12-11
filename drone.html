@@ -22,11 +22,11 @@
 <script type="module">
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { TexturePass } from 'three/addons/postprocessing/TexturePass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, randInt, IS_TOUCH, fadeAndRun, logPosition, setupControls, seededRandom } = Common;
+const { TAU, clamp, randInt, IS_TOUCH, fadeAndRun, logPosition, setupControls, seededRandom, compactHdrFormat } = Common;
 
 // ---- 設定 ----
 // 街
@@ -55,10 +55,13 @@ const WATER_SIZE = 0.6;
 const SKYLINE_SIZE = 1.6;
 const STAR_SIZE = 2.5;
 
+// コースの曲線。制御点を通る曲線は制御点の所で急に曲がるので、細かく区切ってならしてから使う
+const COURSE_SMOOTH = 20;         // ならす幅（前後この距離の平均を 2 回とる）。大きいほど曲がりが散るが、急な曲がりの内側へ寄る
+const COURSE_STEP = 2;            // コースを区切る間隔（ならすときと、ビルとの間隔を調べるとき）
+
 // コースとビルの間隔
 const COURSE_CLEARANCE = 10;      // コースからこの水平距離内のビルは低くする
 const VERTICAL_MARGIN = 12;       // そのときビルの屋上をコースからどれだけ下げるか
-const SAMPLE_STEP = 2;            // 間隔チェックでコースを調べる刻み
 
 // 輪
 const RING_RADIUS = 4;            // 輪の半径
@@ -97,13 +100,13 @@ const WIRE_BRIGHTNESS = 0.45;     // 街のワイヤーフレーム（ビルの�
 
 // 描画
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1 };  // 解像度の倍率の上限（pc: PC、touch: スマホなど。高解像度画面での負荷を抑える）
-const MSAA_SAMPLES = { pc: 0, touch: 4 };     // 線のぎざぎざを抑えるマルチサンプルの数（PC は倍率 2 で足りる。スマホは倍率 1 なので掛ける）
+const MSAA_SAMPLES = { pc: 2, touch: 4 };     // 線のぎざぎざを抑えるマルチサンプルの数（PC は解像度の倍率が高いので 2 で足りる）
 // ブルームの強さ・広がり・しきい値
 const BLOOM = { strength: 0.7, radius: 0.45, threshold: 0.1 };
 
 // シーン。1 つのシーンは、周回コース 1 本とそのまわりの街
 // - name: 操作ガイドに出す名前、seed: 街を生成する乱数のシード（シーンごとに決まった街になる）
-// - points: 閉じたコースの制御点 [x, 高さ, z]
+// - points: 閉じたコースの制御点 [x, 高さ, z]（コースはこれを通る曲線をならしたもので、制御点の上を正確には通らない）
 // - rings: 輪を置くコース上の位置 0..1 の配列（省略すると RING_INTERVAL ごと）
 // - hue: 街の色相、ringHue: 輪の虹色の始まりの色相
 // - city: 街のパラメータ。waterZ（海）、bridge（吊り橋）、landmark（電波塔）は任意
@@ -115,11 +118,12 @@ const SCENES = [
     city: { density: 0.85, maxHeight: 170, center: [60, 80], spread: 220 },
     points: [
       [-220, 10, 0], [-110, 8, 0], [0, 9, 0], [100, 14, 0], [180, 40, 40], [180, 95, 130],
-      [100, 140, 190], [-20, 125, 200], [-120, 80, 160], [-170, 40, 110], [-230, 16, 70], [-270, 10, 20],
+      [100, 140, 190], [-20, 125, 200], [-120, 80, 160], [-170, 40, 110],
+      [-255, 18, 90], [-275, 12, 52], [-258, 10, 16],          // 西の端を回り込んで大通りへ戻る
     ],
   },
   {
-    name: 'Harbor',               // 水面すれすれの海沿いから、吊り橋の主塔をくぐって街の上へ
+    name: 'Harbor',               // 水面すれすれの海沿いから東の沖で大きく回り込み、吊り橋の主塔をくぐって街の上へ
     seed: 23,
     hue: 0.08, ringHue: 0.5,
     city: {
@@ -128,9 +132,12 @@ const SCENES = [
       bridge: { z: 200, deckY: 20, halfWidth: 8, towers: [-70, 70], towerHeight: 100, anchor: 190 },
     },
     points: [
-      [-150, 6, 140], [0, 5, 135], [150, 6, 140], [240, 20, 170], [200, 34, 200], [70, 34, 200],
+      [-150, 6, 140], [0, 5, 135], [150, 6, 140],
+      [270, 10, 118], [330, 14, 118], [360, 20, 170], [330, 26, 222], [270, 30, 222],   // 東の沖で大きく回り込む
+      [210, 33, 210], [70, 34, 200],
       [-70, 34, 200], [-200, 34, 200], [-270, 50, 150], [-250, 80, 40], [-180, 100, -80], [-60, 95, -150],
-      [60, 70, -100], [20, 40, -20], [-80, 18, 50], [-210, 9, 110],
+      [60, 70, -100], [20, 40, -20],
+      [-100, 18, 35], [-190, 12, 30], [-235, 9, 90], [-205, 7, 135],   // 西の端を回り込んで海沿いへ戻る
     ],
   },
   {
@@ -149,7 +156,7 @@ const SCENES = [
       [-90, 125, -50], [-160, 100, 60], [-130, 75, 200],       // 周回しながら降りていく
       [0, 60, 265], [130, 45, 200], [165, 30, 70],
       [150, 20, -70], [130, 25, -200],                          // 低空で南へ抜ける
-      [100, 50, -290], [30, 100, -335],                         // 上昇しながら U ターン
+      [125, 50, -300], [80, 80, -365], [-5, 120, -360],        // 上昇しながら U ターン
     ],
   },
 ];
@@ -163,6 +170,20 @@ const lerp2 = ([ax, az], [bx, bz], f) => [ax + (bx - ax) * f, az + (bz - az) * f
 
 // 中心 (x, z)・半幅 w の正方形の 4 隅
 const squareCorners = (x, z, w, d = w) => [[x - w, z - d], [x + w, z - d], [x + w, z + d], [x - w, z + d]];
+
+// 閉じた点列を、前後 k 点の平均で 2 回ならす（箱形の平均を重ねて、端でなめらかに落ちる重みにする）
+function smoothLoop(points, k) {
+  let src = points;
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = src;
+    src = prev.map((_, i) => {
+      const p = new THREE.Vector3();
+      for (let j = -k; j <= k; j++) p.add(prev[(i + j + prev.length) % prev.length]);
+      return p.divideScalar(2 * k + 1);
+    });
+  }
+  return src;
+}
 
 // 街の奥行き方向の端（海があれば海岸線まで）
 const cityZMax = (city) => city.waterZ ?? CITY_SIZE;
@@ -250,11 +271,22 @@ scene.background = new THREE.Color(0x000000);
 scene.fog = new THREE.FogExp2(0x000000, FOG_DENSITY);   // ドローンと輪用。街のシェーダーは自前で同じ霧を掛ける
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 2000);
 
-// 線のぎざぎざを抑えるため、ブルーム用の描画先をマルチサンプルにする
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1,
-  { type: THREE.HalfFloatType, samples: IS_TOUCH ? MSAA_SAMPLES.touch : MSAA_SAMPLES.pc }));
+// 線のぎざぎざを抑えるため、シーンだけをマルチサンプルの描画先に描いてから composer に写す
+// （composer の描画先までマルチサンプルにすると、ブルームなど全画面の処理が重くなる）。
+// 色の形式は compactHdrFormat（common.js）で選ぶ。不透明度は使わない
+const msaaSamples = IS_TOUCH ? MSAA_SAMPLES.touch : MSAA_SAMPLES.pc;
+const sceneTarget = new THREE.WebGLRenderTarget(1, 1,
+  { type: THREE.HalfFloatType, ...compactHdrFormat(renderer, msaaSamples), samples: msaaSamples });
+const setSceneTargetSize = () =>
+  sceneTarget.setSize(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio());
+setSceneTargetSize();
+// composer はシーンを写すだけで奥行きを使わないので、深度バッファを持たせない
+const composer = new EffectComposer(renderer,
+  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, ...compactHdrFormat(renderer), depthBuffer: false }));
 composer.setSize(innerWidth, innerHeight);
-composer.addPass(new RenderPass(scene, camera));
+const scenePass = new TexturePass(sceneTarget.texture);
+scenePass.material.blending = THREE.NoBlending;   // 加算合成で不透明度が 1 を超えても、色をそのまま写す
+composer.addPass(scenePass);
 composer.addPass(new UnrealBloomPass(
   new THREE.Vector2(innerWidth, innerHeight), BLOOM.strength, BLOOM.radius, BLOOM.threshold));
 composer.addPass(new OutputPass());
@@ -571,9 +603,9 @@ function addSkyline({ rng, colors, line, point }, city) {
     const h = 8 + rng() ** 2 * city.maxHeight * SKYLINE_HEIGHT;
     const corners = squareCorners(x, z, 4);
     for (let i = 0; i < 4; i++) {
-      const [a, b] = [corners[i], corners[(i + 1) % 4]];
-      line(a[0], 0, a[1], a[0], h, a[1], outline);
-      line(a[0], h, a[1], b[0], h, b[1], outline);
+      const [p, q] = [corners[i], corners[(i + 1) % 4]];
+      line(p[0], 0, p[1], p[0], h, p[1], outline);
+      line(p[0], h, p[1], q[0], h, q[1], outline);
     }
     for (let y = 2; y < h; y += FLOOR * 2) {
       if (rng() < 0.3) {
@@ -658,20 +690,19 @@ function createDrone() {
   ]);
   root.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: new THREE.Color(1.6, 1.6, 1.8) })));
 
-  // 航法灯: 左翼が赤、右翼が緑、尾部が白のストロボ
+  // 航法灯: 左翼が赤、右翼が緑、尾部が白（明滅させず、ほのかに点けたまま）
   const lightGeo = new THREE.SphereGeometry(0.05 * DRONE_SIZE, 8, 6);
-  const lights = [
+  [
     [WING_L, new THREE.Color(2.0, 0.15, 0.08)],
     [WING_R, new THREE.Color(0.15, 2.0, 0.3)],
     [tail, new THREE.Color(0.2, 0.2, 0.2)],
-  ].map(([p, color]) => {
+  ].forEach(([p, color]) => {
     const m = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({ color }));
     m.position.copy(p);
     root.add(m);
-    return m;
   });
   scene.add(root);
-  return { root, strobe: lights[2].material };
+  return root;
 }
 
 // 翼端から伸びる光跡。新しい点ほど明るい。
@@ -761,17 +792,15 @@ function updateDrone(dt) {
   // 進行方向を向け、バンクで傾けて、ふわふわ揺らす
   side.crossVectors(UP, fwd).normalize();
   lift.crossVectors(fwd, side);
-  drone.root.quaternion.setFromRotationMatrix(basis.makeBasis(side, lift, fwd));
-  drone.root.rotateZ(bank + Math.sin(clock * 1.3) * 0.05);
-  drone.root.position.copy(onCourse).addScaledVector(UP, Math.sin(clock * 0.9) * 0.12);
-  drone.root.updateMatrixWorld();
-
-  drone.strobe.color.setScalar(clock % 1.2 < 0.06 ? 4 : 0.2);
+  drone.quaternion.setFromRotationMatrix(basis.makeBasis(side, lift, fwd));
+  drone.rotateZ(bank + Math.sin(clock * 1.3) * 0.05);
+  drone.position.copy(onCourse).addScaledVector(UP, Math.sin(clock * 0.9) * 0.12);
+  drone.updateMatrixWorld();
 }
 
 // 光跡はカメラの方へ向けるので、カメラを動かしたあとで更新する
 function updateTrails() {
-  for (const { wing, trail } of trails) trail.update(drone.root.localToWorld(tmp.copy(wing)).sub(onCourse));
+  for (const { wing, trail } of trails) trail.update(drone.localToWorld(tmp.copy(wing)).sub(onCourse));
 }
 
 // ---- カメラ（後方追尾） ----
@@ -782,12 +811,12 @@ const lookAt = new THREE.Vector3();
 
 function updateCamera(dt, snap = false) {
   course.curve.getPointAt(courseT(droneDist - CHASE_DIST), camTarget).addScaledVector(UP, CHASE_HEIGHT);
-  camTarget.sub(drone.root.position);
+  camTarget.sub(drone.position);
   if (snap) camOffset.copy(camTarget);
   else camOffset.lerp(camTarget, 1 - Math.exp(-dt * CHASE_FOLLOW));
-  camera.position.copy(drone.root.position).add(camOffset);
+  camera.position.copy(drone.position).add(camOffset);
 
-  lookAt.copy(drone.root.position).addScaledVector(fwd, LOOK_AHEAD);
+  lookAt.copy(drone.position).addScaledVector(fwd, LOOK_AHEAD);
   camera.up.copy(UP);
   camera.lookAt(lookAt);
   camera.rotateZ(-bank * CAMERA_ROLL);
@@ -796,10 +825,15 @@ function updateCamera(dt, snap = false) {
 // ---- コース ----
 // シーンの定義から、コースの曲線・街・輪を作る。街と輪は group にまとめて、まとめて足し外しする
 function createCourse(def) {
-  const curve = new THREE.CatmullRomCurve3(def.points.map((p) => new THREE.Vector3(...p)), true, 'centripetal');
+  const base = new THREE.CatmullRomCurve3(def.points.map((p) => new THREE.Vector3(...p)), true, 'centripetal');
+  base.arcLengthDivisions = 4000;
+  const divisions = Math.round(base.getLength() / COURSE_STEP);
+  // getSpacedPoints は終点（= 始点）も返すので、閉じた点列にするため落とす
+  const points = smoothLoop(base.getSpacedPoints(divisions).slice(0, -1), Math.round(COURSE_SMOOTH / COURSE_STEP));
+  const curve = new THREE.CatmullRomCurve3(points, true, 'centripetal');
   curve.arcLengthDivisions = 4000;   // getPointAt の等速性を上げる
   const length = curve.getLength();
-  const samples = curve.getSpacedPoints(Math.ceil(length / SAMPLE_STEP));
+  const samples = curve.getSpacedPoints(Math.ceil(length / COURSE_STEP));
 
   const group = new THREE.Group();
   group.add(createCity(def, samples));
@@ -861,6 +895,10 @@ function tick(now) {
   updateRings(dt);
   updateCamera(dt);
   updateTrails();
+  // シーンを先にマルチサンプルの描画先へ描く（composer の最初のパスがそれを写す）
+  renderer.setRenderTarget(sceneTarget);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
   composer.render();
 }
 
@@ -880,6 +918,7 @@ setupControls({
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
     composer.setSize(innerWidth, innerHeight);
+    setSceneTargetSize();
     updatePointScale();
   },
 });
