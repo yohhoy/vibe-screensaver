@@ -47,6 +47,7 @@ export const HIDDEN = {
   flume: 'startDuck',
   hexnet: 'startDDoS',
   dominoes: 'startStall',
+  prismtower: 'startRadiometer',
 };
 
 // kind（'scenes'・'presets'）を選べる作品の名前を「・」でつなぐ（使い方やエラーの表示用）
