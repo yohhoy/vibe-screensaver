@@ -13,8 +13,21 @@
   main { max-width: 640px; margin: 0 auto; }
   h1 { font-size: 18px; font-weight: normal; color: #fff; margin: 0 0 4px; }
   p.lead { margin: 0 0 32px; color: #888; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li + li { margin-top: 12px; }
+  #filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+  #filter[hidden] { display: none; }
+  #filter button {
+    padding: 4px 12px; border: 0; border-radius: 999px;
+    background: rgba(255,255,255,0.05); color: #888; font: inherit; cursor: pointer;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+  #filter button:hover, #filter button:focus-visible { background: rgba(255,255,255,0.12); color: #ccc; outline: none; }
+  #filter button[aria-pressed="true"] { background: rgba(255,255,255,0.2); color: #fff; }
+  /* ボタンが 1 行に収まらない幅では、3 つずつ 2 行に揃え、指で押しやすい高さにする */
+  @media (max-width: 540px) {
+    #filter { display: grid; grid-template-columns: repeat(3, 1fr); }
+    #filter button { min-height: 40px; }
+  }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
   a {
     display: block; padding: 12px 16px; border-radius: 4px;
     background: rgba(255,255,255,0.05); color: inherit; text-decoration: none;
@@ -33,98 +46,106 @@
 <main>
   <h1>vibe-screensaver — Web スクリーンセーバ集</h1>
   <p class="lead">作品を選んでください。一覧へは Esc キーか、操作ガイドの「← 一覧」で戻れます（スマホでは画面をタップすると操作ガイドが表示されます）。</p>
+  <nav id="filter" aria-label="作品の絞り込み" hidden>
+    <button type="button" data-tag="all">すべて</button>
+    <button type="button" data-tag="nature"><span aria-hidden="true">🌿</span> 自然</button>
+    <button type="button" data-tag="forward"><span aria-hidden="true">🚀</span> 前進</button>
+    <button type="button" data-tag="exhibit"><span aria-hidden="true">🖼️</span> 鑑賞</button>
+    <button type="button" data-tag="mechanism"><span aria-hidden="true">⚙️</span> 仕掛け</button>
+    <button type="button" data-tag="growth"><span aria-hidden="true">🏗️</span> 成長</button>
+  </nav>
   <ul>
-    <li><a href="pipes.html">
+    <li data-tag="growth"><a href="pipes.html">
       <span class="name">3D Pipes</span>
       <span class="desc">3D 空間に、色とりどりのパイプが自動で伸びていきます。</span>
     </a></li>
-    <li><a href="tube.html">
+    <li data-tag="forward"><a href="tube.html">
       <span class="name">Tube Tunnel</span>
       <span class="desc">ネオングリッドのチューブの中を、どこまでも飛び続けます。</span>
     </a></li>
-    <li><a href="drone.html">
+    <li data-tag="forward"><a href="drone.html">
       <span class="name">Night Drone</span>
       <span class="desc">夜の街を、紙飛行機形のドローンが輪をくぐりながら飛び続けます。</span>
     </a></li>
-    <li><a href="ripple.html">
+    <li data-tag="nature"><a href="ripple.html">
       <span class="name">Rain Ripples</span>
       <span class="desc">静かな水面に雨が降り、波紋がゆるやかに広がっては消えていきます。</span>
     </a></li>
-    <li><a href="campfire.html">
+    <li data-tag="nature"><a href="campfire.html">
       <span class="name">Campfire</span>
       <span class="desc">夜の森の焚き火。炎が揺らぎ、火の粉が星空へ舞い上がります。</span>
     </a></li>
-    <li><a href="jellyfish.html">
+    <li data-tag="nature"><a href="jellyfish.html">
       <span class="name">Jellyfish Aquarium</span>
       <span class="desc">薄暗い水族館の大きな水槽。光る線で描いたクラゲが、水流に乗ってゆっくり回ります。</span>
     </a></li>
-    <li><a href="aurora.html">
+    <li data-tag="nature"><a href="aurora.html">
       <span class="name">Aurora</span>
       <span class="desc">山あいの谷から見上げる北の空に、オーロラのカーテンが揺らめきます。</span>
     </a></li>
-    <li><a href="waterfall.html">
+    <li data-tag="nature"><a href="waterfall.html">
       <span class="name">Waterfall</span>
       <span class="desc">深い森の大きな滝。白い水が流れ落ち、滝壺から霧が立ちのぼります。</span>
     </a></li>
-    <li><a href="lavalamp.html">
+    <li data-tag="exhibit"><a href="lavalamp.html">
       <span class="name">Lava Lamp</span>
       <span class="desc">暗い部屋の溶岩ランプ。色付きの蝋がゆっくり昇り降りし、ちぎれたり融合したりします。</span>
     </a></li>
-    <li><a href="penguins.html">
+    <li data-tag="nature"><a href="penguins.html">
       <span class="name">Penguin March</span>
       <span class="desc">南極の雪原を、ペンギンの群れが行進します。ときどき誰かが腹ばいで滑り出し、列を追い越していきます。</span>
     </a></li>
-    <li><a href="diamond.html">
+    <li data-tag="exhibit"><a href="diamond.html">
       <span class="name">Diamond</span>
       <span class="desc">閉館後の美術館で、台座に乗った大きなダイヤモンドをひとつだけ眺めます。</span>
     </a></li>
-    <li><a href="sandpicture.html">
+    <li data-tag="growth"><a href="sandpicture.html">
       <span class="name">Sand Picture</span>
       <span class="desc">色砂が細い筋になって降り積もり、地層のような山並みを描きます。</span>
     </a></li>
-    <li><a href="infcastle.html">
+    <li data-tag="forward"><a href="infcastle.html">
       <span class="name">Infinity Castle</span>
       <span class="desc">人の気配のない和室を歩き続けます。襖や障子が開くと、その先にまた別の和室があります。</span>
       <span class="warn">⚠️ 3D 酔いにご注意ください。視点が大きく回る場面があります。</span>
     </a></li>
-    <li><a href="teapot.html">
+    <li data-tag="exhibit"><a href="teapot.html">
       <span class="name">Teapot Chronicles</span>
       <span class="desc">ゆっくり回るティーポットの描き方が、CG の歴史の順に移り変わります。</span>
     </a></li>
-    <li><a href="bubbles.html">
+    <li data-tag="nature"><a href="bubbles.html">
       <span class="name">Soap Bubbles</span>
       <span class="desc">風に乗って流れてくるシャボン玉。膜には虹色の模様が流れ、やがてはじけて消えます。</span>
     </a></li>
-    <li><a href="orrery.html">
+    <li data-tag="exhibit"><a href="orrery.html">
       <span class="name">Orrery</span>
       <span class="desc">仄暗い書斎。真鍮の太陽系儀が歯車に回され、惑星がゆっくり巡ります。</span>
     </a></li>
-    <li><a href="pixelcity.html">
+    <li data-tag="growth"><a href="pixelcity.html">
       <span class="name">Pixel City</span>
       <span class="desc">ドット絵の箱庭で、小さな街が家から高層ビルへと育っていきます。</span>
     </a></li>
-    <li><a href="marbles.html">
+    <li data-tag="mechanism"><a href="marbles.html">
       <span class="name">Marble Trail</span>
       <span class="desc">様々な素材の積み木が段々に連なり、その溝をビー玉が転がって下っていきます。</span>
     </a></li>
-    <li><a href="flume.html">
+    <li data-tag="mechanism"><a href="flume.html">
       <span class="name">Endless Flume</span>
       <span class="desc">ドット絵の浮島で、奥へ流れていった水がなぜか水車の真上に戻り、水車を回し続けます。</span>
     </a></li>
-    <li><a href="hexnet.html">
+    <li data-tag="growth"><a href="hexnet.html">
       <span class="name">Hex Network</span>
       <span class="desc">六角セルの群島で、色とりどりのパケットが島をまたいで行き交います。</span>
     </a></li>
-    <li><a href="bolero.html">
+    <li data-tag="exhibit"><a href="bolero.html">
       <span class="name">Shadow Bolero</span>
       <span class="desc">ラヴェルの「ボレロ」に合わせて、幕に映る楽器の影絵が 1 つずつ加わっていきます。</span>
       <span class="warn">⚠️ 音が鳴ります。再生ボタンを押すと演奏が始まり、終わりに向けて音量が上がっていきます。</span>
     </a></li>
-    <li><a href="dominoes.html">
+    <li data-tag="mechanism"><a href="dominoes.html">
       <span class="name">Dominoes</span>
       <span class="desc">一列に並んだドミノが、様々な仕掛けを通り抜けながら次々に倒れていきます。</span>
     </a></li>
-    <li><a href="prismtower.html">
+    <li data-tag="growth"><a href="prismtower.html">
       <span class="name">Prism Tower</span>
       <span class="desc">透明な積み木が空高く積み上がり、その中をレーザーの光が追うように上ってきます。</span>
     </a></li>
@@ -133,5 +154,34 @@
     ソースコード: <a href="https://github.com/yohhoy/vibe-screensaver">GitHub</a>
   </footer>
 </main>
+<script>
+// ---- 絞り込み ----
+// 選んだタグは sessionStorage に残し、作品から一覧へ戻ったときにも同じ絞り込みで表示する。
+// JS が動かないときは、ボタンを出さずに全作品を表示する。
+const TAG_KEY = 'vibe-screensaver.tag';   // sessionStorage のキー
+const filter = document.getElementById('filter');
+const buttons = [...filter.querySelectorAll('button')];
+const items = [...document.querySelectorAll('li[data-tag]')];
+
+function applyTag(tag) {
+  for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.tag === tag));
+  for (const li of items) li.hidden = tag !== 'all' && li.dataset.tag !== tag;
+}
+
+function loadTag() {
+  let tag = null;
+  try { tag = sessionStorage.getItem(TAG_KEY); } catch {}
+  return buttons.some(b => b.dataset.tag === tag) ? tag : 'all';
+}
+
+filter.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  applyTag(b.dataset.tag);
+  try { sessionStorage.setItem(TAG_KEY, b.dataset.tag); } catch {}
+});
+applyTag(loadTag());
+filter.hidden = false;
+</script>
 </body>
 </html>
