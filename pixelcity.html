@@ -21,7 +21,7 @@
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randInt, pick, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+const { TAU, clamp, rand, randInt, pick, IS_TOUCH, fadeAndRun, isFading, logPosition, randomInterval, sideRandom, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さの単位は、箱庭の上ではタイル、画面の上ではドット（拡大する前の 1 画素）
@@ -219,6 +219,27 @@ const WATER_SHIFT = 2;         // 1 コマで模様をずらすドット数
 const WATER_FRAMES = 16 / WATER_SHIFT;   // 模様が一回りするコマ数
 const WATER_FRAME_TIME = 0.25; // 水面のアニメーションの 1 コマ（秒）
 
+// 隠し要素の天気（雨。Winter は雪）。長さは強度に左右されない実時間（秒）
+const WEATHER = {
+  interval: [600, 300, 1200],  // 現れる間隔 [指数分布の平均, 下限, 上限]（秒）
+  fall: 40,                    // 雨・雪の降る長さ
+  ramp: [8, 5],                // 降り始めに強まるまで・降り終わりに弱まりはじめてから止むまで
+  rainSlant: 0.25,             // 雨の筋の傾き（下へ 1 ドット進むあいだに左へ進むドット数）
+  snowSway: 10,                // 雪の粒の左右の揺れの速さの振れ幅（ドット/秒）
+  roofSteps: 3,                // 屋根の雪の積もり方の段数
+  roofStep: 5,                 // 屋根の雪を 1 段積もらせる間隔（降り始めてから 1 段目までも同じ）
+  meltWait: 10,                // 雪が止んでから、屋根の雪が解け始めるまで
+  meltStep: 2,                 // 屋根の雪を 1 段解かす間隔
+};
+// 季節ごとの降り方（COLOR_PRESETS の name ごと）。Summer は強く暗い夕立、Autumn は弱く浅い霧雨、Winter は雪
+// - count: 雨の筋・雪の粒の数（画面のドット数あたり）、speed: 落ちる速さ（ドット/秒）、length: 雨の筋の長さ（ドット）
+// - dimSteps: 暗くする段数、dimStep: パレットを 1 段替える間隔（秒。暗くする・戻す）、dimColor: 最も暗い段で RGB に掛ける値
+const WEATHER_KINDS = {
+  Summer: { count: 1 / 350, speed: [320, 400], length: [14, 22], dimSteps: 3, dimStep: 2.5, dimColor: [0.5, 0.6, 0.66] },   // 緑がかった濃い青（夕立雲）
+  Autumn: { count: 1 / 1100, speed: [170, 210], length: [7, 11], dimSteps: 2, dimStep: 2.5, dimColor: [0.78, 0.72, 0.72] }, // 赤みがかった灰色（霧雨）
+  Winter: { snow: true, count: 1 / 700, speed: [22, 40], dimSteps: 2, dimStep: 2.0, dimColor: [0.7, 0.74, 0.82] },      // 雪の粒を雪の地面でも見せる、青みがかった暗さ
+};
+
 // ---- ユーティリティ ----
 const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];   // 向き 0: +x（画面の右下）、1: +y（左下）、2: -x（左上）、3: -y（右上）
 const at = (x, y) => y * N + x;
@@ -302,22 +323,21 @@ const TREE_COLORS = {
 };
 for (const { index, ramp, levels } of Object.values(TREE_COLORS)) levels.forEach((lv, k) => { SHADE[index + k] = col(ramp, lv - 2); });
 const treeColor = (name, k) => TREE_COLORS[name].index + k;
+// 隠し要素の雪で、雪をかぶらせる屋根の素材（屋根だけが使う色なので、パレットだけで積もらせられる）
+const SNOW_ROOFS = ['kawara', 'akagawara'];
+// 隠し要素の雪の粒の色。全体を暗くしても暗くせず、白いままにする（素材の段より後の、空きの番号を使う）
+const SNOW_DOT = 240;
+PAL.set(parseHex('#ffffff').map(vga), SNOW_DOT * 3);
 
 // 表示するパレット（RGBA）
-const shownPalette = new Uint8Array(256 * 4);
+const shownPalette = new Uint8Array(256 * 4).fill(255);
 let colorPresetIndex = -1;   // いまの季節（COLOR_PRESETS の番号。起動前は -1）
 
 // 季節を COLOR_PRESETS の index 番に替え、パレットを作り直す。絵はパレット番号で持っているので、描き直さずに色だけ替わる
 function setColorPreset(index) {
   colorPresetIndex = index;
   const { ramps, trees } = COLOR_PRESETS[index];
-  for (const name of RAMP_NAMES) {
-    const [d, m, l] = (ramps[name] ?? RAMP_COLORS[name]).map(parseHex);
-    for (let k = 0; k < 8; k++) {
-      const t = k / 7, [a, b, s] = t < 0.5 ? [d, m, t / 0.5] : [m, l, (t - 0.5) / 0.5];
-      for (let c = 0; c < 3; c++) PAL[(RAMP[name] + k) * 3 + c] = vga(lerp(a[c], b[c], s));
-    }
-  }
+  for (const name of RAMP_NAMES) for (let k = 0; k < 8; k++) PAL.set(rampColor(ramps[name] ?? RAMP_COLORS[name], k).map(vga), (RAMP[name] + k) * 3);
   for (const [name, { index: i0, ramp, levels }] of Object.entries(TREE_COLORS)) {
     levels.forEach((lv, k) => {
       const i = i0 + k, src = col(ramp, lv);
@@ -325,7 +345,24 @@ function setColorPreset(index) {
       else PAL.copyWithin(i * 3, src * 3, src * 3 + 3);
     });
   }
-  for (let i = 0; i < 256; i++) shownPalette.set([PAL[i * 3], PAL[i * 3 + 1], PAL[i * 3 + 2], 255], i * 4);
+  updateShownPalette();
+}
+
+// 素材の暗・中・明の 3 色（colors）から、k 段目（0..7）の色 [r, g, b] を作る
+function rampColor(colors, k) {
+  const [d, m, l] = colors.map(parseHex), t = k / 7, [a, b, s] = t < 0.5 ? [d, m, t / 0.5] : [m, l, (t - 0.5) / 0.5];
+  return a.map((v, c) => lerp(v, b[c], s));
+}
+
+// 表示するパレットを作り直す。隠し要素の雨・雪のあいだは、全体の RGB に m を掛けて暗くし（雪の粒は除く）、
+// 瓦・赤瓦の屋根（SNOW_ROOFS）を roof（0..1）だけ Winter の草地（雪）の同じ段の色へ寄せる
+function updateShownPalette(m = [1, 1, 1], roof = 0) {
+  const snow = COLOR_PRESETS.find((p) => p.name === 'Winter').ramps.grass;
+  for (let i = 0; i < 256; i++) {
+    const name = RAMP_NAMES[(i - 8) >> 3], k = (i - 8) & 7;
+    const rgb = roof > 0 && SNOW_ROOFS.includes(name) ? rampColor(snow, k).map((v, c) => lerp(PAL[i * 3 + c], v, roof)) : PAL.subarray(i * 3, i * 3 + 3);
+    for (let c = 0; c < 3; c++) shownPalette[i * 4 + c] = vga(rgb[c] * (i === SNOW_DOT ? 1 : m[c]));
+  }
   paletteTex.needsUpdate = true;
 }
 
@@ -2418,6 +2455,67 @@ function render() {
     }
   }
   for (const b of buckets) b.length = 0;
+  drawWeather();
+}
+
+// ---- 隠し要素（天気） ----
+// 雨が降って、街が暗くなる。Winter は雪が舞い、瓦の屋根に積もる。雨・雪は地形と関わりなく画面に重ねて描く。
+// 乱数は Math.random と別にする（Math.random を引くと、街の育ち方が変わる）
+const weatherRandom = sideRandom();
+let weather = null;   // 崩れている天気 { t（経過秒）, kind（WEATHER_KINDS の項目）, drops（雨の筋・雪の粒）, paletteKey（いまのパレットの段） }。いなければ null
+let weatherWait = randomInterval(WEATHER.interval, weatherRandom);   // 次に現れるまでの秒数
+
+function startWeather() {
+  if (weather || isFading()) return;
+  weatherRandom.reseed();
+  weather = { t: 0, kind: WEATHER_KINDS[COLOR_PRESETS[colorPresetIndex].name], drops: [], paletteKey: -1 };
+  weatherWait = randomInterval(WEATHER.interval, weatherRandom);
+}
+
+// 0..n の段。up 秒ごとに 1 段上がり、downAt 秒からは down 秒ごとに 1 段下がる
+const stairs = (t, n, up, downAt, down) => clamp(Math.min(Math.floor(t / up), Math.ceil((downAt + (n - 1) * down - t) / down)), 0, n);
+
+function updateWeather(dt) {
+  if (!weather) {
+    weatherWait -= dt;
+    if (weatherWait <= 0) startWeather();   // 暗転している間は出さない（startWeather が何もせず、次のコマにまた試す）
+    return;
+  }
+  const w = weather, kind = w.kind, t = (w.t += dt), S = WEATHER;
+  // パレットの段。暗さは降り始めてすぐ 1 段目にし、止んでから戻す。屋根の雪は止んでから meltWait 秒で解かし始める。
+  // 段が変わったときだけパレットを作り直し、どちらも 0 に戻ったら終える
+  const dim = stairs(t + kind.dimStep, kind.dimSteps, kind.dimStep, S.fall + kind.dimStep, kind.dimStep);
+  const roof = kind.snow ? stairs(t, S.roofSteps, S.roofStep, S.fall + S.meltWait, S.meltStep) : 0;
+  if (!dim && !roof) { weather = null; updateShownPalette(); return; }
+  if (dim * 100 + roof !== w.paletteKey) {
+    w.paletteKey = dim * 100 + roof;
+    updateShownPalette(kind.dimColor.map((k) => lerp(1, k, dim / kind.dimSteps)), roof / S.roofSteps);
+  }
+  // 雨の筋・雪の粒。降り始めに強め、止む前に弱める。足りなければ画面のどこかに足し、下の端から出たら、要る数のうちは上から入り直す
+  const r = weatherRandom, want = Math.round(W * H * kind.count * clamp(Math.min(t / S.ramp[0], (S.fall - t) / S.ramp[1]), 0, 1));
+  const spawn = (d, top) => Object.assign(d, { y: top ? -10 : r() * H, x: r() * W, vy: lerp(...kind.speed, r()) },
+    kind.snow ? { phase: r() * TAU } : { len: Math.round(lerp(...kind.length, r())) });
+  while (w.drops.length < want) w.drops.push(spawn({}, false));
+  for (let k = w.drops.length - 1; k >= 0; k--) {
+    const d = w.drops[k];
+    d.y += d.vy * dt;
+    d.x = (d.x + (kind.snow ? Math.sin(t * 1.5 + d.phase) * S.snowSway : -d.vy * S.rainSlant) * dt + W) % W;
+    if (d.y > H) {
+      if (w.drops.length > want) w.drops.splice(k, 1);
+      else spawn(d, true);
+    }
+  }
+}
+
+// 雨の筋（位置を下の端にして、来た向きの右上へ len ドット。全体と一緒に暗くなる色）と、雪の粒（2×2 ドット。白いままの色）
+function drawWeather() {
+  if (!weather) return;
+  const dot = (x, y, c) => { if (x >= 0 && x < W && y >= 0 && y < H) screen[y * W + x] = c; };
+  for (const d of weather.drops) {
+    const x = Math.round(d.x), y = Math.round(d.y);
+    if (weather.kind.snow) for (let k = 0; k < 4; k++) dot(x + (k & 1), y + (k >> 1), SNOW_DOT);
+    else for (let i = 0; i < d.len; i++) dot(Math.round(d.x + i * WEATHER.rainSlant), y - i, col('smoke', 7));
+  }
 }
 
 // ---- 新しい土地 ----
@@ -2441,6 +2539,7 @@ function newLand(preset) {
   startEra(0);
   cam.pinned = false;
   [cam.x, cam.y] = [cam.tx, cam.ty] = camTarget();
+  weather = null;   // 天気が崩れている途中で暗転したら、ここで打ち切る（パレットは setColorPreset が戻す）
   setColorPreset(preset ?? pickColorPreset(at(town.x, town.y)));
 }
 
@@ -2459,6 +2558,7 @@ function step(dt) {
   updatePuffs(dt);
   updateCars(dt);
   updateCamera(dt);
+  updateWeather(dt);
 }
 
 // 成長を早送りする（確認用。--at で呼ぶ）
@@ -2520,6 +2620,7 @@ function tick(now) {
 setupControls({
   // シーン切替（Space・左右スワイプ）。暗転して、新しい土地に移る
   changeScene: () => fadeAndRun(newLand),
+  keys: { KeyC: startWeather },   // 隠し要素の天気（操作ガイドには表示しない）
   // 強度（↑↓・上下スワイプ）。成長の速さ
   intensity: {
     up: () => setSpeed(speed * SPEED_STEP),

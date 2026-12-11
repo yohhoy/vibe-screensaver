@@ -230,6 +230,13 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 シーン切替: 新しい土地 / 強度: 成長の速さ
 
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどき晴れ続きの街の天気が崩れ、夏は夕立、秋は霧雨が降ります。冬は雪が舞い、瓦の屋根が白く染まります。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## [ビー玉の段々道](https://yohhoy.github.io/vibe-screensaver/marbles.html)
 
 [<img src="docs/images/marbles.jpg" width="480" alt="ビー玉の段々道">](https://yohhoy.github.io/vibe-screensaver/marbles.html)
