@@ -22,7 +22,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeVertices, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 // 共通の入力・UI と小さな関数（common.js）
 const { TAU, clamp, rand, randIn, randInt, randIntIn, pick, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
 
@@ -285,7 +285,7 @@ const haloMaterial = new THREE.MeshBasicMaterial({
   polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 });
 
-// つやに映り込む部屋（壁と、明るい窓だけ）。シーンごとに撮り直す
+// つやに映り込む部屋（壁と、明るい窓だけ）。シーンごとに撮り直す。映り込みを計算しない地表には、壁と窓の明るさの平均を渡す
 function buildEnvironment({ wall, window, power }) {
   const room = new THREE.Scene();
   const flat = (color, gain, side) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(gain), side });
@@ -294,6 +294,7 @@ function buildEnvironment({ wall, window, power }) {
   pane.position.set(-3.2, 3, 2.6);
   pane.lookAt(0, 0, 0);
   room.add(pane);
+  for (const { emissive } of ground.material) emissive.set(wall).multiplyScalar(0.275).add(new THREE.Color(window).multiplyScalar(power * 0.025));
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment?.dispose();
   scene.environment = pmrem.fromScene(room, 0.02).texture;
@@ -366,14 +367,19 @@ function nearTrack(dir) {
 const WIDE_SPOTS = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y]) => vec(x, y, 0).normalize());
 
 // ---- 積み木の形 ----
-// 同じ形は使い回す。円柱・箱などは底の中心、球と輪は中心が原点
+// 同じ形は使い回す。円柱・箱などは底の中心、球と輪は中心が原点。
+// 面ごとに重複した頂点は 1 つにまとめる（使わない uv は、違うとまとまらないので消す）
 const geometryCache = new Map();
 const cached = (key, make) => {
-  if (!geometryCache.has(key)) geometryCache.set(key, make());
+  if (!geometryCache.has(key)) {
+    const geometry = make();
+    geometry.deleteAttribute('uv');
+    geometryCache.set(key, mergeVertices(geometry, 1e-5));
+  }
   return geometryCache.get(key);
 };
-// 半径 r の丸い物の一周の分割数。寄った構図で、輪郭の角が 1 画素より小さくなる数にする（小さい物ほど粗い）
-const roundSegments = (r) => clamp(Math.ceil(115 * Math.sqrt(r)), 8, 28);
+// 半径 r の丸い物の一周の分割数。寄った構図で、輪郭の角が 1 画素ほどに収まる数にする（小さい物ほど粗い）
+const roundSegments = (r) => clamp(Math.ceil(90 * Math.sqrt(r)), 8, 28);
 // 回転体。profile は [半径, 高さ] の並び（下から上へ）
 const lathe = (profile) => new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), roundSegments(Math.max(...profile.map(([x]) => x))));
 // 凸の多角形（左回り）の角を、半径 radius の弧に替える。点ごとに [x, y, 半径] でも指定できる。曲線の途中の、浅い角はそのまま残す
@@ -385,28 +391,39 @@ const roundPoints = (points, radius = 0) => points.flatMap(([x, y, size = radius
   const cx = x - d * Math.cos(from) - r * Math.sin(from), cy = y - d * Math.sin(from) + r * Math.cos(from), steps = Math.ceil(turn / 0.3);
   return Array.from({ length: steps + 1 }, (_, k) => [cx + r * Math.sin(from + turn * k / steps), cy - r * Math.cos(from + turn * k / steps)]);
 });
-const box = (w, h, d, bevel = 0.007) => cached(`box${[w, h, d, bevel]}`, () =>
-  new RoundedBoxGeometry(w, h, d, bevel < 0.003 ? 1 : 2, Math.min(bevel, w * 0.45, h * 0.45, d * 0.45)).translate(0, h / 2, 0));
-// 円柱（r1 が上の半径）。角を丸める。平らな面の陰影が角に引かれないよう、角のすぐ内側にも点を置く
+// 箱。bevel が小さい窓や粒は、丸みが見えないので角を丸めない
+const box = (w, h, d, bevel = 0.007) => cached(`box${[w, h, d, bevel]}`, () => (bevel < 0.003 ? new THREE.BoxGeometry(w, h, d)
+  : new RoundedBoxGeometry(w, h, d, bevel < 0.006 ? 1 : 2, Math.min(bevel, w * 0.45, h * 0.45, d * 0.45))).translate(0, h / 2, 0));
+// 円柱（r1 が上の半径）。角は斜めの面 1 枚で落とし、法線を底・側面・上面の向きに揃えて、丸く見せる
 const cylinder = (r0, h, r1 = r0, bevel = 0.005) => cached(`cyl${[r0, h, r1, bevel]}`, () => {
   const b = Math.min(bevel, h * 0.3, r0 * 0.5, r1 * 0.5);
-  return lathe([[0, 0], [r0 - b * 1.2, 0], [r0 - b, 0], [r0 - b * 0.3, b * 0.3], [r0, b], [r0, b * 1.2],
-    [r1, h - b * 1.2], [r1, h - b], [r1 - b * 0.3, h - b * 0.3], [r1 - b, h], [r1 - b * 1.2, h], [0, h]]);
+  const geometry = lathe([[0, 0], [r0 - b, 0], [r0, b], [r1, h - b], [r1 - b, h], [0, h]]), { normal } = geometry.attributes;
+  const slope = Math.atan2(r0 - r1, h), side = [Math.cos(slope), Math.sin(slope)], normals = [[0, -1], [0, -1], side, side, [0, 1], [0, 1]];   // [外向き, 上向き]
+  for (let i = 0; i < normal.count; i++) {
+    const [out, up] = normals[i % 6], a = Math.floor(i / 6) / geometry.parameters.segments * TAU;
+    normal.setXYZ(i, out * Math.sin(a), up, out * Math.cos(a));
+  }
+  return geometry;
 });
 // 円錐。先端と裾を丸めるので、実際の高さと幅は h・r より少し小さい
 const cone = (r, h) => cached(`cone${[r, h]}`, () => {
   const side = roundPoints([[-r, 0], [r, 0, Math.min(0.006, r * 0.15)], [0, h, r * 0.25]]).filter(([x]) => x > 1e-5);
   return lathe([[0, 0], [side[0][0] * 0.98, 0], ...side, [0, side.at(-1)[1]]]);
 });
-const ball = (r) => cached(`ball${r}`, () => new THREE.SphereGeometry(r, Math.min(24, roundSegments(r)), Math.min(16, Math.ceil(roundSegments(r) * 2 / 3))));
-const smallBall = (r) => cached(`small${r}`, () => new THREE.SphereGeometry(r, 12, 8));
-const dome = (r) => cached(`dome${r}`, () => lathe(Array.from({ length: 11 }, (_, i) => [r * Math.cos(i / 10 * Math.PI / 2), r * Math.sin(i / 10 * Math.PI / 2)])));
-const ring = (r, tube) => cached(`ring${[r, tube]}`, () => new THREE.TorusGeometry(r, tube, 16, 30).rotateX(Math.PI / 2));
+const ball = (r) => cached(`ball${r}`, () => new THREE.SphereGeometry(r, Math.min(24, roundSegments(r)), Math.min(14, Math.ceil(roundSegments(r) * 0.55))));
+// 下の物に埋まる玉。見えない底（赤道から 30 度より下）を省く
+const topBall = (r) => cached(`top${r}`, () => new THREE.SphereGeometry(r, roundSegments(r), Math.ceil(roundSegments(r) * 0.37), 0, TAU, 0, Math.PI * 2 / 3));
+const smallBall = (r) => cached(`small${r}`, () => new THREE.SphereGeometry(r, 10, 6));
+const dome = (r) => cached(`dome${r}`, () => lathe(Array.from({ length: 8 }, (_, i) => [r * Math.cos(i / 7 * Math.PI / 2), r * Math.sin(i / 7 * Math.PI / 2)])));
+const ring = (r, tube) => cached(`ring${[r, tube]}`, () => new THREE.TorusGeometry(r, tube, 12, 24).rotateX(Math.PI / 2));
+// 輪の、断面の角度 from〜to（度。0 が外、90 が上）の部分だけの面
+const ringPart = (r, tube, from, to) => cached(`part${[r, tube, from, to]}`, () => lathe(Array.from({ length: (to - from) / 30 + 1 }, (_, i) =>
+  [r + tube * Math.cos((from + i * 30) * DEG), tube * Math.sin((from + i * 30) * DEG)])));
 // 平らな形 points（[x, y]）を、z の方向に厚み depth で押し出す（z の中心が原点）。曲がった縁（屋根など）は、なめらかな面に見せる。
 // round は輪郭の角の丸み（bevel より大きくする）
 const slab = (points, depth, bevel, round = 0) => cached(`slab${[points, depth, bevel, round]}`, () =>
   toCreasedNormals(new THREE.ExtrudeGeometry(new THREE.Shape(roundPoints(points, round).map(([x, y]) => new THREE.Vector2(x, y))),
-    { depth: depth - bevel * 2, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, bevelOffset: -bevel }).translate(0, 0, bevel - depth / 2), 0.45));
+    { depth: depth - bevel * 2, bevelSize: bevel, bevelThickness: bevel, bevelSegments: bevel < 0.003 ? 1 : 2, bevelOffset: -bevel }).translate(0, 0, bevel - depth / 2), 0.45));
 const archPoints = (w, h) => [[-w / 2, 0], [w / 2, 0], ...Array.from({ length: 13 }, (_, i) =>
   [w / 2 * Math.cos(i / 12 * Math.PI), h - w / 2 + w / 2 * Math.sin(i / 12 * Math.PI)])];
 
@@ -513,7 +530,7 @@ function buildCastle(put) {
     const cx = half * (c + s), cz = half * (c - s);   // 角の四角い塔と、のこぎり形の上端
     put(box(0.064, 0.2, 0.064), WOOD, cx, -0.03, cz);
     put(box(0.078, 0.02, 0.078), WOOD_LIGHT, cx, 0.168, cz);
-    for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) put(box(0.022, 0.022, 0.022), WOOD_LIGHT, cx + dx * 0.028, 0.186, cz + dz * 0.028);
+    for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) put(box(0.022, 0.022, 0.022, 0.0055), WOOD_LIGHT, cx + dx * 0.028, 0.186, cz + dz * 0.028);
   }
   put(box(0.115, 0.17, 0.05), WOOD, 0, -0.03, half + 0.006);   // 門
   put(slab(archPoints(0.066, 0.092), 0.01, 0.002), WOOD_DARK, 0, 0.004, half + 0.034);
@@ -572,15 +589,15 @@ const TOP_BERRIES = [BERRY, '#5a4fcf', '#3da85c'], SAME_HUE = [0, 2, -1, 1, 1];
 function buildCupcake(put) {
   const i = randInt(PASTEL.length), cream = PASTEL[i];
   put(cylinder(0.036, 0.074, 0.052), WOOD, 0, -0.012, 0);
-  for (const [r, y, sy] of [[0.055, 0.07, 0.55], [0.041, 0.094, 0.6], [0.026, 0.115, 0.7]]) put(ball(r), cream, 0, y, 0, { sy });
+  for (const [r, y, sy] of [[0.055, 0.07, 0.55], [0.041, 0.094, 0.6], [0.026, 0.115, 0.7]]) put(topBall(r), cream, 0, y, 0, { sy });
   put(smallBall(0.0145), pick(TOP_BERRIES.filter((_, k) => k !== SAME_HUE[i])), 0, 0.142, 0);
 }
 function buildDonut(put) {
   const count = randIntIn([1, 3]);
   for (let k = 0; k < count; k++) {
     const y = 0.024 + k * 0.043, x = k ? rand(-0.008, 0.008) : 0, z = k ? rand(-0.008, 0.008) : 0, icing = pick(PASTEL);
-    put(ring(0.048, 0.025), WOOD, x, y, z, { sy: 0.92 });
-    put(ring(0.048, 0.0235), icing, x, y + 0.006, z, { sy: 0.95 });
+    put(ringPart(0.048, 0.025, 150, 390), WOOD, x, y, z, { sy: 0.92 });   // 生地の下側と、アイシングの上側。重なって隠れる面は省く
+    put(ringPart(0.048, 0.0235, -15, 195), icing, x, y + 0.006, z, { sy: 0.95 });
     if (k === count - 1) for (let j = 0; j < 12; j++) {   // 粒
       const a = j / 12 * TAU + rand(-0.15, 0.15), r = 0.048 + rand(-0.011, 0.011);
       put(box(0.011, 0.005, 0.005, 0.002), pick([BERRY, CREAM, '#fbe388', '#7cc4f0']), x + Math.cos(a) * r, y + 0.0265, z + Math.sin(a) * r, { ry: rand(0, TAU) });
@@ -713,9 +730,18 @@ function disposeGroup(group) {
 const FACES = [[2, 1, 0, -1, -1, 1], [2, 1, 0, 1, -1, -1], [0, 2, 1, 1, 1, 1], [0, 2, 1, 1, -1, -1], [0, 1, 2, 1, -1, 1], [0, 1, 2, -1, -1, -1]];
 const newLayer = () => FACES.map(() => newCanvas(GROUND_SIZE, { willReadFrequently: true }));
 const fillLayer = newLayer(), lineLayer = newLayer();   // 塗りつぶしと線
+// 紙はつやが見えないので、映り込みを計算しない軽い素材にする。部屋の明るさのぶんは、emissive（buildEnvironment で決める）を
+// 紙の色に掛けて足す。窓は上にあるので、画面の上を向く面ほど強くする。0.06 は、黒い紙も白っぽくする、ごく弱いつやのぶん
+const groundMaterial = (map) => {
+  const material = new THREE.MeshLambertMaterial({ map });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance *= (diffuseColor.rgb + 0.06) * (0.7 + 0.5 * normal.y);');
+  };
+  return material;
+};
 const groundTextures = FACES.map(() => canvasTexture(newCanvas(GROUND_SIZE)));
-const ground = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 56, 56, 56),
-  groundTextures.map((map) => new THREE.MeshStandardMaterial({ map, roughness: 0.95, envMapIntensity: 0.5 })));
+const ground = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 36, 36, 36),
+  groundTextures.map(groundMaterial));
 {
   const { position, normal } = ground.geometry.attributes, p = vec();
   for (let i = 0; i < position.count; i++) {
