@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Train Planet</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の惑星 / F・ダブルクリック: 全画面 / ↑↓: 速度</span>
+  <span class="touch-only">左右スワイプ: 次の惑星 / 上下スワイプ: 速度</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, rand, randIn, randInt, randIntIn, pick, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は惑星の半径。惑星の中心が原点で、カメラは +z の側にある。
+// 惑星に載る物（地表・小物・汽車・煙）を 1 つのグループにまとめて回す。光は動かさず、カメラは汽車へ寄るときだけ近づく
+
+// カメラ
+const CAM_FOV = 30;
+const PLANET_SIZE = 0.74;         // 全体の構図で、惑星の直径が画面の短い辺に占める割合
+const PLANET_DROP = 0.07;         // 全体の構図で、惑星の中心を画面の中心より下げる量（短い辺に占める割合）。地平線から飛び出す小物の場所を空ける
+const TRAIN_ELEVATION = 35;       // 汽車を置く位置。惑星の中心から見て、カメラの向きから上へ（度）
+const CLOSE_FRAME = 0.52;         // 寄った構図で、汽車から画面の短い辺の端までの長さ
+const CLOSE_TILT = 0.12;          // 寄った構図で、カメラを見上げ・見下ろしに傾ける量（tan。正で見下ろす）
+const VIEW_CYCLE = { wide: 42, move: 9, close: 20 };   // 全体の構図・寄る（戻る）途中・寄った構図の長さ（秒）
+const YAW_SWAY = 30;              // 汽車を見る向きの振れ（±度。0 が真横、負が斜め前から）
+const YAW_PERIOD = 67;            // その周期（秒）
+const FOLLOW_BACK = 0.5;          // 汽車の向きを、この距離だけ後ろの線路から求める（長いほど、カーブで遅れて向きを変える）
+
+// 汽車
+const LAP_SECONDS = 60;           // 速さ 1 倍で線路を一周する秒数
+const BASE_SPEED = 1;             // 最初の速さ（倍率。下の MIN・MAX も）
+const MIN_SPEED = 0.4;
+const MAX_SPEED = 2.5;
+const SPEED_STEP = 1.25;          // ↑↓ 1回あたりの倍率
+const SPEED_EASE = 0.9;           // 速さの変化をならす時定数（秒）
+const CAR_PITCH = 0.228;          // 車両の間隔
+const WHEEL = { radius: 0.032, width: 0.018, x: 0.055, z: 0.06 };   // 車輪。x・z は車両の中心からの位置
+const JIGGLE = { roll: 0.014, lift: 0.0014, length: 0.11 };         // 車体の揺れ（傾き rad・高さ）と、1 回揺れる間に進む距離
+
+// 木地。この 3 色で置いた積み木には木目が出る（ほかの色は塗装になる）
+const WOOD = '#dba97a', WOOD_LIGHT = '#edcca4', WOOD_DARK = '#a36d45';
+const WOOD_TINT = 0.07;           // 部品ごとの木地の色の差（明るさに掛ける。±）
+const WOOD_RINGS = 70;            // 年輪の細かさ（長さ 1 あたりの本数の平均）
+const WOOD_FIBER = 230;           // 繊維の筋の細かさ（長さ 1 あたりの本数）
+const WOOD_LATE = [0.74, 0.6, 0.47];      // 年輪と筋の濃い部分の色（木地の色に掛ける）
+const WOOD_PITH = [0.03, 0.12];   // 丸太の芯から積み木の中心までの距離。近いほど年輪の曲がりがきつい
+const WOOD_SLANT = 0.22;          // 丸太に対して斜めに切り出す傾きの最大。年輪が側面を斜めに横切り、山形の板目になる
+const PAINT_GRAIN = 0.1;          // 塗装の下に透ける木目の強さ
+const ROUGHNESS = { paint: 0.36, wood: 0.62 };
+
+// 煙
+const SMOKE_MAX = 48;
+const SMOKE_INTERVAL = 0.068;     // 玉を出す間隔（進んだ距離）
+const SMOKE_TRAIL = 0.5;          // たなびく長さ。玉の寿命はこの長さ ÷ 速さ
+const SMOKE_LIFE = [1.3, 4];      // 寿命の範囲（秒）
+const SMOKE_RADIUS = [0.028, 0.046];
+const SMOKE_RISE = [0.17, 0.26];  // 消えるまでに昇る高さ
+
+// 線路。テニスボールの縫い目の形
+const SEAM = 0.25;                // 縫い目のうねりの大きさ（0 で大円、0.5 に近いほど隣の線路に近づく）
+const TRACK_SAMPLES = 1440;       // 道筋を区切る数
+const RAIL_GAUGE = 0.06;          // 中心からレールまで
+const SLEEPER = { pitch: 0.072, half: 0.096 };   // 枕木の間隔と、長さの半分
+
+// 地表の絵
+const GROUND_SIZE = IS_TOUCH ? 768 : 1280;       // 立方体の 1 面の絵の大きさ（画素）
+const GRAIN_SCALE = [70, 175];    // 紙の目の細かさ（粗いむら・細かいむら。惑星の半径あたりの数）
+const HATCH = { pitch: 0.044, width: 0.037 };    // 塗りつぶしの線の間隔と太さ
+const REGIONS = 26;               // 塗り分ける範囲の数
+const GRAIN_CONTRAST = 2.6;       // 紙の目による濃淡の強さ（大きいほど、載る所と載らない所がはっきり分かれる）
+const FILL_COVER = 0.62;          // 塗りつぶしが紙の目を埋める割合
+const LINE_COVER = 0.9;           // 線が紙の目を埋める割合
+
+// 描いた絵（花・水玉・星など。線路と塗りつぶしは除く）の色。彩度と明るさに掛けて、汽車や小物より目立たせない
+const DRAW_MUTE = { saturation: 0.55, lightness: 0.84 };
+
+// 小物の置き方
+const TRACK_CLEAR = 0.115;        // 線路の中心から小物の縁までの最小の距離
+const HIDE_MARGIN = { near: 0.62, far: 0.12 };   // 小物の高さに掛けて、線路からさらに離す距離（near: カメラ側で汽車を隠しうる、far: 奥側）
+
+const SHADOW_SIZE = IS_TOUCH ? 1024 : 2048;
+const MAX_FPS = 60;
+const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
+
+// シーンの定義。props は小物の種類ごとの置き方:
+// groups: まとまりの数、per: 1 つのまとまりの個数、spread: まとまりの広がり、r・h: 1 倍のときの足もとの半径とおよその高さ、scale: 大きさの範囲、face: 正面を線路へ向ける
+// fillRatio は塗りつぶす範囲の割合、train の cars は 2 両の [屋根, 窓の下の帯] の色
+const SCENES = [
+  {
+    name: 'Castle',
+    sky: ['#a9d6ea', '#e4f2f2'],
+    key: { color: '#fff6e6', intensity: 2.7, dir: [-0.75, 0.85, 0.75] },
+    rim: { color: '#cfe6ff', intensity: 0.7, dir: [0.8, 0.5, -0.5] },
+    ambient: ['#d8ecff', '#6f7a5a', 1.05],
+    room: { wall: '#9fb4bd', window: '#ffffff', power: 7 },
+    paper: '#234a37', fills: ['#4a8a4e', '#71893c', '#38785c'], fillRatio: 0.94, rail: '#e9c47c',
+    train: { body: '#e2372e', trim: '#f6c433', chimney: '#2c4a9a', cars: [['#3f9be8', '#f3d9a0'], ['#f58bb2', '#f6c433']], window: '#6fa8dc' },
+    landmark: { build: buildCastle, r: 0.27, scale: 1 },
+    props: [
+      { build: buildHouse, groups: 8, per: [3, 5], spread: 0.26, r: 0.075, h: 0.15, scale: [0.9, 1.15], face: true },
+      { build: buildTower, groups: 8, per: [1, 1], spread: 0.1, r: 0.055, h: 0.35, scale: [0.85, 1.1] },
+      { build: buildTree, groups: 9, per: [3, 6], spread: 0.24, r: 0.062, h: 0.22, scale: [0.75, 1.15] },
+    ],
+    draw: drawCastleGround,
+  },
+  {
+    name: 'Sweets',
+    sky: ['#f7e3c4', '#fdf4e2'],
+    key: { color: '#ffe6c0', intensity: 2.4, dir: [-0.45, 1.1, 0.95] },
+    rim: { color: '#ffd9e6', intensity: 0.7, dir: [0.8, 0.5, -0.5] },
+    ambient: ['#fff0e0', '#a8806a', 1.35],
+    room: { wall: '#d8bfa6', window: '#fff2dc', power: 5 },
+    paper: '#4a2b20', fills: ['#8f4355', '#85583f', '#763c4b'], fillRatio: 0.55, rail: '#f6e6c2',
+    train: { body: '#7fdcc0', trim: '#fff6e4', chimney: '#f58bb0', cars: [['#fbe57a', '#f58bb0'], ['#c3a4ee', '#fff6e4']], window: '#a5d8f5' },
+    landmark: { build: buildCake, r: 0.21, scale: 1.1 },
+    props: [
+      { build: buildCandy, groups: 8, per: [3, 5], spread: 0.22, r: 0.05, h: 0.32, scale: [0.75, 1.15], face: true },
+      { build: buildCupcake, groups: 9, per: [2, 4], spread: 0.2, r: 0.06, h: 0.17, scale: [0.9, 1.25] },
+      { build: buildDonut, groups: 10, per: [2, 3], spread: 0.2, r: 0.08, h: 0.1, scale: [0.85, 1.2] },
+    ],
+    draw: drawSweetsGround,
+  },
+  {
+    name: 'Space',
+    sky: ['#2a2450', '#4a3f74'],
+    key: { color: '#ffdcae', intensity: 2.9, dir: [-1.1, 0.45, 0.55] },
+    rim: { color: '#7f8cff', intensity: 0.9, dir: [0.9, 0.5, -0.5] },
+    ambient: ['#8d95e0', '#3a3560', 0.75],
+    room: { wall: '#2c2a4c', window: '#ffcf94', power: 5 },
+    night: true,   // 窓や灯りを光らせる
+    paper: '#1a1b26', fills: ['#363f86', '#5a3684', '#2c5288'], fillRatio: 0.42, rail: '#f3f1ea',
+    train: { body: '#f8c630', trim: '#e8453a', chimney: '#3f5fc8', cars: [['#e8453a', '#f3f1ea'], ['#57c4ee', '#f8c630']], window: '#ffe9a0' },
+    landmark: { build: buildLaunchPad, r: 0.19, scale: 1.15 },
+    props: [
+      { build: buildDome, groups: 8, per: [2, 4], spread: 0.26, r: 0.09, h: 0.15, scale: [0.7, 1.25] },
+      { build: buildRocket, groups: 7, per: [1, 2], spread: 0.18, r: 0.07, h: 0.4, scale: [0.55, 0.75] },
+      { build: buildAntenna, groups: 8, per: [1, 2], spread: 0.2, r: 0.06, h: 0.175, scale: [0.85, 1.15] },
+      { build: buildSaucer, groups: 8, per: [1, 1], spread: 0.1, r: 0.075, h: 0.24, scale: [0.85, 1.2] },
+    ],
+    draw: drawSpaceGround,
+  },
+];
+
+// ---- ユーティリティ ----
+const DEG = Math.PI / 180;
+const vec = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const smooth = THREE.MathUtils.smoothstep;   // (x, min, max)
+const angleBetween = (a, b) => Math.acos(clamp(a.dot(b), -1, 1));
+const randomDirection = () => {
+  const z = rand(-1, 1), a = rand(0, TAU), r = Math.sqrt(1 - z * z);
+  return vec(r * Math.cos(a), r * Math.sin(a), z);
+};
+function newCanvas(size, options) {
+  const g = document.createElement('canvas').getContext('2d', options);
+  g.canvas.width = g.canvas.height = size;
+  return g;
+}
+const canvasTexture = (g) => Object.assign(new THREE.CanvasTexture(g.canvas), { colorSpace: THREE.SRGBColorSpace, anisotropy: 8 });
+// 地表の点 dir での、接平面の 2 軸（turn だけ回す）
+function tangentFrame(dir, turn = 0) {
+  const u = vec(0, 1, 0);
+  if (Math.abs(dir.y) > 0.9) u.set(1, 0, 0);
+  u.cross(dir).normalize().applyAxisAngle(dir, turn);
+  return { u, v: dir.clone().cross(u) };
+}
+// 接平面の座標 (x, y) を地表の点へ写す
+const onGround = (dir, { u, v }, x, y) => dir.clone().addScaledVector(u, x).addScaledVector(v, y).normalize();
+// 同じく、極座標（距離 d・角度 a）で
+const aroundGround = (dir, frame, d, a) => onGround(dir, frame, d * Math.cos(a), d * Math.sin(a));
+// 条件 ok を満たし、既に置いた点 placed からなるべく離れた地表の点を探す。見つからなければ null
+function farDirection(placed, ok, tries = 60) {
+  let best = null, bestDistance = -1;
+  for (let i = 0; i < tries; i++) {
+    const dir = randomDirection();
+    if (!ok(dir)) continue;
+    const d = placed.reduce((m, p) => Math.min(m, angleBetween(p, dir)), Math.PI);
+    if (d > bestDistance) { best = dir; bestDistance = d; }
+  }
+  return best;
+}
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 0.1, 40);
+const planet = new THREE.Group();   // 惑星に載る物すべて
+scene.add(planet);
+
+const keyLight = new THREE.DirectionalLight();
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
+keyLight.shadow.normalBias = 0.006;
+keyLight.shadow.radius = 2.5;
+Object.assign(keyLight.shadow.camera, { left: -1.6, right: 1.6, top: 1.6, bottom: -1.6, near: 2, far: 8 });
+const rimLight = new THREE.DirectionalLight();
+const ambientLight = new THREE.HemisphereLight();
+scene.add(keyLight, rimLight, ambientLight);
+
+// 積み木。色は頂点に持たせる。頂点の grain は、丸太の中での位置（x が木の伸びる向き、yz が芯からの位置）と、木目の強さ（w）。
+// 芯からの距離で年輪を求めるので、側面には板目、木口には輪が出る。間隔と濃さは年輪ごとに変え、木の伸びる向きに長い繊維の筋を重ねる
+// （等間隔の縞だけだと、薄い板に見える）。遠くて画素より細かくなる所では、どちらも薄める
+const blockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true });
+blockMaterial.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec4 grain;\nvarying vec4 vGrain;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGrain = grain;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec4 vGrain;
+      float woodHash(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.zyx + 31.32);
+        return fract((p.x + p.y) * p.z);
+      }
+      float woodNoise(vec3 p) {
+        vec3 i = floor(p), f = fract(p);
+        f *= f * (3.0 - 2.0 * f);
+        vec4 a = mix(vec4(woodHash(i), woodHash(i + vec3(0, 1, 0)), woodHash(i + vec3(0, 0, 1)), woodHash(i + vec3(0, 1, 1))),
+          vec4(woodHash(i + vec3(1, 0, 0)), woodHash(i + vec3(1, 1, 0)), woodHash(i + vec3(1, 0, 1)), woodHash(i + vec3(1))), f.x);
+        vec2 b = mix(a.xz, a.yw, f.y);
+        return mix(b.x, b.y, f.z);
+      }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      vec3 wood = vGrain.xyz;
+      vec2 fromPith = wood.yz + 0.03 * (vec2(woodNoise(wood * vec3(6.0, 13.0, 13.0)), woodNoise(wood * vec3(5.0, 11.0, 11.0) + 40.0)) - 0.5);
+      float ring = length(fromPith) * ${WOOD_RINGS.toFixed(1)};
+      ring += 1.8 * woodNoise(vec3(ring * 0.45, wood.x * 0.5, 7.0));   // 間隔のばらつき
+      float t = fract(ring), strength = mix(0.15, 1.0, woodHash(vec3(floor(ring), floor(wood.x * 0.2), 3.0)));
+      float late = smoothstep(0.05, 0.88, t) * (1.0 - smoothstep(0.88, 1.0, t)) * strength;
+      late = mix(late, 0.25, smoothstep(0.3, 0.8, fwidth(ring)));
+      vec2 fiberWidth = fwidth(wood.yz) * ${WOOD_FIBER.toFixed(1)};
+      float fiber = smoothstep(0.5, 0.95, woodNoise(vec3(wood.x * 16.0, wood.yz * ${WOOD_FIBER.toFixed(1)})));
+      fiber = mix(fiber, 0.15, smoothstep(0.5, 1.5, max(fiberWidth.x, fiberWidth.y)));
+      late = min(1.0, late * 0.75 + fiber * 0.5);
+      diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(1.08), vec3(${WOOD_LATE}), late), vGrain.w);`)
+    .replace('#include <roughnessmap_fragment>', `float roughnessFactor = mix(${ROUGHNESS.paint}, ${ROUGHNESS.wood}, vGrain.w);`);
+};
+// 灯る窓など、自ら光る物
+const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
+// 地面に落ちる灯り。加算で重ねる
+const haloMaterial = new THREE.MeshBasicMaterial({
+  vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+});
+
+// つやに映り込む部屋（壁と、明るい窓だけ）。シーンごとに撮り直す
+function buildEnvironment({ wall, window, power }) {
+  const room = new THREE.Scene();
+  const flat = (color, gain, side) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(gain), side });
+  room.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), flat(wall, 0.55, THREE.BackSide)));
+  const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), flat(window, power, THREE.DoubleSide));
+  pane.position.set(-3.2, 3, 2.6);
+  pane.lookAt(0, 0, 0);
+  room.add(pane);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment?.dispose();
+  scene.environment = pmrem.fromScene(room, 0.02).texture;
+  pmrem.dispose();
+  room.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+}
+
+// 背景の無地のグラデーション（上から下へ）。8 ビットの段差が縞に見えないよう、わずかに粒を混ぜる
+function buildBackground([top, bottom]) {
+  const g = newCanvas(512);
+  const gradient = g.createLinearGradient(0, 0, 0, 512);
+  gradient.addColorStop(0, top);
+  gradient.addColorStop(1, bottom);
+  g.fillStyle = gradient;
+  g.fillRect(0, 0, 512, 512);
+  const image = g.getImageData(0, 0, 512, 512), next = seededRandom(1);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const d = (next() - 0.5) * 3;
+    for (let c = 0; c < 3; c++) image.data[i + c] += d;
+  }
+  g.putImageData(image, 0, 0);
+  scene.background?.dispose();
+  scene.background = canvasTexture(g);
+}
+
+// ---- 状態 ----
+let sceneIndex = 0;
+let speed = BASE_SPEED;       // 走る速さ（倍率。強度）
+let speedNow = BASE_SPEED;    // ならした速さ
+let travel = 0;               // 編成の真ん中の、線路に沿った位置（0〜trackLength）
+let viewTime = 0;             // 構図の移り変わりの時刻（秒）
+let smokeCarry = 0;           // 次の煙の玉までに進んだ距離
+let puffs = [];               // 煙の玉 { up, drift, radius, rise, age, life }
+
+// ---- 線路の道筋 ----
+// 等しい距離で区切った点の表。位置は表を距離で引いて決める（式の変数をそのまま進めると、場所によって速さが変わる）
+function buildTrack() {
+  const a = 1 - SEAM, b = SEAM, c = 2 * Math.sqrt(a * b);
+  const at = (t) => vec(a * Math.cos(t) + b * Math.cos(3 * t), a * Math.sin(t) - b * Math.sin(3 * t), c * Math.sin(2 * t));
+  const fine = Array.from({ length: TRACK_SAMPLES * 4 + 1 }, (_, i) => at(i / (TRACK_SAMPLES * 4) * TAU));
+  const lengths = [0];
+  for (let i = 1; i < fine.length; i++) lengths.push(lengths[i - 1] + angleBetween(fine[i - 1], fine[i]));
+  const length = lengths.at(-1);
+  const points = [];
+  for (let i = 0, j = 0; i < TRACK_SAMPLES; i++) {
+    const s = i / TRACK_SAMPLES * length;
+    while (lengths[j + 1] < s) j++;
+    points.push(fine[j].clone().lerp(fine[j + 1], (s - lengths[j]) / (lengths[j + 1] - lengths[j])).normalize());
+  }
+  return { points, length };
+}
+const { points: trackPoints, length: trackLength } = buildTrack();
+const trackPoint = (s) => {
+  const x = ((s / trackLength % 1) + 1) % 1 * TRACK_SAMPLES, i = Math.floor(x) % TRACK_SAMPLES;
+  return trackPoints[i].clone().lerp(trackPoints[(i + 1) % TRACK_SAMPLES], x - Math.floor(x)).normalize();
+};
+// 位置 s での進む向き（地表に沿う単位ベクトル）
+const trackTangent = (s) => trackPoint(s + 0.01).sub(trackPoint(s - 0.01)).normalize();
+// 地表の点 dir にいちばん近い線路までの距離と、その位置、進む向きの右側（カメラ側）にあるか
+function nearTrack(dir) {
+  let best = -2, index = 0;
+  for (let i = 0; i < TRACK_SAMPLES; i += 2) {
+    const d = dir.dot(trackPoints[i]);
+    if (d > best) { best = d; index = i; }
+  }
+  const s = index / TRACK_SAMPLES * trackLength;
+  const right = trackTangent(s).cross(trackPoints[index]).dot(dir) > 0;
+  return { distance: Math.acos(Math.min(1, best)), point: trackPoints[index], right };
+}
+// 線路からいちばん離れた 4 か所
+const WIDE_SPOTS = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y]) => vec(x, y, 0).normalize());
+
+// ---- 積み木の形 ----
+// 同じ形は使い回す。円柱・箱などは底の中心、球と輪は中心が原点
+const geometryCache = new Map();
+const cached = (key, make) => {
+  if (!geometryCache.has(key)) geometryCache.set(key, make());
+  return geometryCache.get(key);
+};
+// 半径 r の丸い物の一周の分割数。寄った構図で、輪郭の角が 1 画素より小さくなる数にする（小さい物ほど粗い）
+const roundSegments = (r) => clamp(Math.ceil(115 * Math.sqrt(r)), 8, 28);
+// 回転体。profile は [半径, 高さ] の並び（下から上へ）
+const lathe = (profile) => new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), roundSegments(Math.max(...profile.map(([x]) => x))));
+// 凸の多角形（左回り）の角を、半径 radius の弧に替える。点ごとに [x, y, 半径] でも指定できる。曲線の途中の、浅い角はそのまま残す
+const roundPoints = (points, radius = 0) => points.flatMap(([x, y, size = radius], i) => {
+  const [px, py] = points.at(i - 1), [nx, ny] = points[(i + 1) % points.length];
+  const from = Math.atan2(y - py, x - px), turn = (Math.atan2(ny - y, nx - x) - from + TAU) % TAU;
+  if (!size || turn < 0.5) return [[x, y]];
+  const half = Math.tan(turn / 2), d = Math.min(size * half, 0.48 * Math.hypot(x - px, y - py), 0.48 * Math.hypot(nx - x, ny - y)), r = d / half;
+  const cx = x - d * Math.cos(from) - r * Math.sin(from), cy = y - d * Math.sin(from) + r * Math.cos(from), steps = Math.ceil(turn / 0.3);
+  return Array.from({ length: steps + 1 }, (_, k) => [cx + r * Math.sin(from + turn * k / steps), cy - r * Math.cos(from + turn * k / steps)]);
+});
+const box = (w, h, d, bevel = 0.007) => cached(`box${[w, h, d, bevel]}`, () =>
+  new RoundedBoxGeometry(w, h, d, bevel < 0.003 ? 1 : 2, Math.min(bevel, w * 0.45, h * 0.45, d * 0.45)).translate(0, h / 2, 0));
+// 円柱（r1 が上の半径）。角を丸める。平らな面の陰影が角に引かれないよう、角のすぐ内側にも点を置く
+const cylinder = (r0, h, r1 = r0, bevel = 0.005) => cached(`cyl${[r0, h, r1, bevel]}`, () => {
+  const b = Math.min(bevel, h * 0.3, r0 * 0.5, r1 * 0.5 || r0 * 0.5);
+  return lathe([[0, 0], [r0 - b * 1.2, 0], [r0 - b, 0], [r0 - b * 0.3, b * 0.3], [r0, b], [r0, b * 1.2],
+    [r1, h - b * 1.2], [r1, h - b], [r1 - b * 0.3, h - b * 0.3], [r1 - b, h], [r1 - b * 1.2, h], [0, h]]);
+});
+// 円錐。先端と裾を丸めるので、実際の高さと幅は h・r より少し小さい
+const cone = (r, h) => cached(`cone${[r, h]}`, () => {
+  const side = roundPoints([[-r, 0], [r, 0, Math.min(0.006, r * 0.15)], [0, h, r * 0.25]]).filter(([x]) => x > 1e-5);
+  return lathe([[0, 0], [side[0][0] * 0.98, 0], ...side, [0, side.at(-1)[1]]]);
+});
+const ball = (r) => cached(`ball${r}`, () => new THREE.SphereGeometry(r, Math.min(24, roundSegments(r)), Math.min(16, Math.ceil(roundSegments(r) * 2 / 3))));
+const smallBall = (r) => cached(`small${r}`, () => new THREE.SphereGeometry(r, 12, 8));
+const dome = (r) => cached(`dome${r}`, () => lathe(Array.from({ length: 11 }, (_, i) => [r * Math.cos(i / 10 * Math.PI / 2), r * Math.sin(i / 10 * Math.PI / 2)])));
+const ring = (r, tube) => cached(`ring${[r, tube]}`, () => new THREE.TorusGeometry(r, tube, 16, 30).rotateX(Math.PI / 2));
+// 平らな形 points（[x, y]）を、z の方向に厚み depth で押し出す（z の中心が原点）。曲がった縁（屋根など）は、なめらかな面に見せる。
+// round は輪郭の角の丸み（bevel より大きくする）
+const slab = (points, depth, bevel = 0.003, round = 0) => cached(`slab${[points, depth, bevel, round]}`, () =>
+  toCreasedNormals(new THREE.ExtrudeGeometry(new THREE.Shape(roundPoints(points, round).map(([x, y]) => new THREE.Vector2(x, y))),
+    { depth: depth - bevel * 2, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, bevelOffset: -bevel }).translate(0, 0, bevel - depth / 2), 0.45));
+const archPoints = (w, h) => [[-w / 2, 0], [w / 2, 0], ...Array.from({ length: 13 }, (_, i) =>
+  [w / 2 * Math.cos(i / 12 * Math.PI), h - w / 2 + w / 2 * Math.sin(i / 12 * Math.PI)])];
+
+const woodRandom = seededRandom(3);   // 木目だけに使う乱数
+// 積み木を 1 つの形（geometry）にまとめる入れ物
+class BlockSet {
+  constructor() { Object.assign(this, { position: [], normal: [], color: [], grain: [], index: [] }); }
+  // grain は木目の強さ。木の伸びる向きは、形のいちばん長い向きにする
+  add(geometry, matrix, color, grain) {
+    const { position, normal, color: vertexColor } = geometry.attributes, first = this.position.length / 3;
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrix), p = vec(), n = vec();
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const size = geometry.boundingBox.getSize(vec()).toArray(), axis = size.indexOf(Math.max(...size));
+    const turn = woodRandom() * TAU, pith = WOOD_PITH[0] + woodRandom() * (WOOD_PITH[1] - WOOD_PITH[0]), start = woodRandom() * 5;
+    const slantY = (woodRandom() * 2 - 1) * WOOD_SLANT, slantZ = (woodRandom() * 2 - 1) * WOOD_SLANT, tone = grain === 1 ? 1 + (woodRandom() * 2 - 1) * WOOD_TINT : 1;
+    for (let i = 0; i < position.count; i++) {
+      p.fromBufferAttribute(position, i);
+      const along = p.getComponent(axis);
+      this.grain.push(along + start, p.getComponent((axis + 1) % 3) + along * slantY + pith * Math.cos(turn), p.getComponent((axis + 2) % 3) + along * slantZ + pith * Math.sin(turn), grain);
+      p.applyMatrix4(matrix);
+      n.fromBufferAttribute(normal, i).applyMatrix3(normalMatrix).normalize();
+      this.position.push(p.x, p.y, p.z);
+      this.normal.push(n.x, n.y, n.z);
+      const gain = (vertexColor ? vertexColor.getX(i) : 1) * tone;
+      this.color.push(color.r * gain, color.g * gain, color.b * gain);
+    }
+    if (geometry.index) for (const i of geometry.index.array) this.index.push(first + i);
+    else for (let i = 0; i < position.count; i++) this.index.push(first + i);
+  }
+  build() {
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'color']) geometry.setAttribute(name, new THREE.Float32BufferAttribute(this[name], 3));
+    geometry.setAttribute('grain', new THREE.Float32BufferAttribute(this.grain, 4));
+    geometry.setIndex(this.index);
+    return geometry;
+  }
+}
+// 積み木（木地と塗装）・自ら光る物・地面の灯りの 3 つの入れ物と、base（置く場所の行列）に積み木を置く関数 put。
+// scale は base の拡大率。中心から離れた積み木は、球面の丸みのぶんだけ下げる。
+// put.stage を呼ぶと丸い台座を置き、以後はその平らな上面に載せる（下げない）
+const WOODS = [WOOD, WOOD_LIGHT, WOOD_DARK];
+const newBins = () => ({ paint: new BlockSet(), glow: new BlockSet(), halo: new BlockSet() });
+function blockKit(bins, base, scale, night) {
+  const euler = new THREE.Euler(), q = new THREE.Quaternion(), m = new THREE.Matrix4(), color = new THREE.Color();
+  let stageTop = null;   // 台座の上面の高さ。台座が無ければ null
+  const put = (geometry, hex, x = 0, y = 0, z = 0, { rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1, bin = 'paint' } = {}) => {
+    m.compose(vec(x, y + (stageTop ?? -0.5 * scale * (x * x + z * z)), z), q.setFromEuler(euler.set(rx, ry, rz, 'YXZ')), vec(sx, sy, sz));
+    bins[bin].add(geometry, m.premultiply(base), color.set(hex), WOODS.includes(hex) ? 1 : PAINT_GRAIN);
+  };
+  // 大きな小物の台座。丸い底は球面との境目が同じ高さの円になるので、四角い底と違って接地がゆがんで見えない。top は上面の高さ、side・lid は側面と上面の色
+  put.stage = (r, top, side, lid) => {
+    const bottom = -0.5 * scale * r * r - 0.012;
+    put(cylinder(r, top - bottom, r, 0.008), side, 0, bottom, 0);
+    if (lid) put(cylinder(r - 0.014, 0.012, r - 0.014, 0.005), lid, 0, top - 0.005, 0);
+    stageTop = lid ? top + 0.006 : top;
+  };
+  // 灯る所（夜のシーンだけ光り、昼は塗装になる）
+  put.lit = (geometry, hex, x, y, z, options) => put(geometry, hex, x, y, z, { ...options, bin: night ? 'glow' : 'paint' });
+  put.halo = (r, hex, length, x) => night && put(haloDisc(r, scale, length, x), hex, 0, 0, 0, { bin: 'halo' });   // 地面の灯り（夜のシーンだけ）
+  return put;
+}
+function addBins(parent, bins) {
+  for (const [name, material] of [['paint', blockMaterial], ['glow', glowMaterial], ['halo', haloMaterial]]) {
+    if (!bins[name].index.length) continue;
+    const mesh = new THREE.Mesh(bins[name].build(), material);
+    mesh.castShadow = mesh.receiveShadow = name === 'paint';
+    parent.add(mesh);
+  }
+}
+// 地面の灯り。中心が明るく外へ薄れる円盤（頂点の色で薄れさせる）を、球面に沿わせる。
+// length で x の方向に伸ばし、x だけ前へずらす。scale は置く場所の拡大率
+function haloDisc(r, scale = 1, length = 1, x = 0) {
+  const g = new THREE.RingGeometry(0.001, r, 28, 10).rotateX(-Math.PI / 2);
+  const p = g.attributes.position, shade = [];
+  for (let i = 0; i < p.count; i++) {
+    const px = p.getX(i) * length + x, pz = p.getZ(i);
+    shade.push((1 - smooth(Math.hypot(p.getX(i), pz) / r, 0, 1)) ** 1.5, 0, 0);
+    p.setXYZ(i, px, (Math.sqrt(1 - (px * px + pz * pz) * scale * scale) - 1) / scale + 0.003, pz);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
+  return g;
+}
+
+// ---- Castle の小物 ----
+const ROOF_COLORS = ['#e2453a', '#3f7fd8', '#f28ab0', '#f2b632'];
+const WINDOW_BLUE = '#5f86b8', LEAF = ['#9ed44a', '#b9dd55', '#84c84a'];
+const FLAG = [[0, 0], [0.062, 0.018], [0, 0.036]];
+function putConeTower(put, x, z, r, h, roof, flag, wall = WOOD_LIGHT) {
+  put(cylinder(r, h + 0.03), wall, x, -0.03, z);
+  put(cylinder(r * 1.18, 0.022), WOOD_LIGHT, x, h, z);
+  put(cone(r * 1.5, r * 3.2), roof, x, h + 0.02, z);
+  put(slab(archPoints(r * 0.5, r * 0.9), 0.006, 0.001), WINDOW_BLUE, x, h * 0.72, z + r * 0.99);
+  const y = h + 0.01 + r * 2.6;   // 旗
+  put(cylinder(0.003, 0.07, 0.003, 0.001), WOOD, x, y, z);
+  put(slab(FLAG, 0.008, 0.002, 0.006), flag, x, y + 0.034, z);
+}
+function buildCastle(put) {
+  const half = 0.14;
+  put.stage(0.268, 0.01, WOOD_DARK, '#7fb04a');   // 芝生を塗った丘
+  for (let side = 0; side < 4; side++) {   // 四方の壁
+    const a = side * Math.PI / 2, c = Math.cos(a), s = Math.sin(a);
+    put(box(half * 2, 0.14, 0.034), WOOD_LIGHT, half * s, -0.028, half * c, { ry: a });
+    const cx = half * (c + s), cz = half * (c - s);   // 角の四角い塔と、のこぎり形の上端
+    put(box(0.064, 0.2, 0.064), WOOD, cx, -0.03, cz);
+    put(box(0.078, 0.02, 0.078), WOOD_LIGHT, cx, 0.168, cz);
+    for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) put(box(0.022, 0.022, 0.022), WOOD_LIGHT, cx + dx * 0.028, 0.186, cz + dz * 0.028);
+  }
+  put(box(0.115, 0.17, 0.05), WOOD, 0, -0.03, half + 0.006);   // 門
+  put(slab(archPoints(0.066, 0.092), 0.01, 0.002), WOOD_DARK, 0, 0.004, half + 0.034);
+  put(slab([[-0.083, 0], [0.083, 0], [0, 0.072]], 0.074, 0.005, 0.009), '#e2453a', 0, 0.138, half + 0.006);
+  put(box(0.17, 0.2, 0.13, 0.007), WOOD_LIGHT, 0, -0.02, -0.02);   // 中の館と、高さの違う塔
+  put(box(0.185, 0.016, 0.145), '#f28ab0', 0, 0.178, -0.02);
+  putConeTower(put, 0, -0.025, 0.046, 0.33, '#3f7fd8', '#e2453a');
+  putConeTower(put, -0.085, 0.03, 0.033, 0.235, '#f28ab0', '#f2b632');
+  putConeTower(put, 0.08, -0.065, 0.033, 0.28, '#e2453a', '#3f7fd8');
+}
+function buildHouse(put) {
+  const roof = pick(ROOF_COLORS), wall = pick([WOOD_LIGHT, WOOD]);
+  put(box(0.1, 0.09, 0.084), wall, 0, -0.012, 0);
+  put(slab([[-0.077, 0], [0.077, 0], [0, 0.074]], 0.104, 0.005, 0.009), roof, 0, 0.076, 0);
+  put(slab(archPoints(0.024, 0.044), 0.006, 0.001), WOOD_DARK, 0, 0.002, 0.0425);
+}
+function buildTower(put) {
+  const i = randInt(ROOF_COLORS.length);
+  putConeTower(put, 0, 0, 0.036, 0.19, ROOF_COLORS[i], ROOF_COLORS[(i + 1) % ROOF_COLORS.length], pick([WOOD_LIGHT, WOOD]));
+  put(cylinder(0.046, 0.05), WOOD, 0, -0.02, 0);
+}
+function buildTree(put) {
+  put(cylinder(0.013, 0.11), WOOD_DARK, 0, -0.015, 0);
+  put(ball(0.066), pick(LEAF), 0, 0.15, 0);
+}
+
+// ---- Sweets の小物 ----
+const PASTEL = ['#f9a8c6', '#9fe3cf', '#fbe388', '#c8aef2', '#a5d8f5'], CREAM = '#fff8ea', BERRY = '#e63a4e';
+function buildCake(put) {
+  put.stage(0.205, 0.014, WOOD_DARK);   // 皿
+  let y = -0.002;
+  for (const [r, h, wood, color, balls] of [[0.155, 0.11, WOOD, '#f9a8c6', 10], [0.112, 0.1, WOOD_LIGHT, CREAM, 7], [0.07, 0.09, WOOD, '#9fe3cf', 5]]) {   // 段は木地、縁だけを塗る
+    put(cylinder(r, h, r, 0.009), wood, 0, y, 0);
+    put(cylinder(r + 0.005, 0.03, r + 0.005, 0.009), color, 0, y + h - 0.022, 0);
+    for (let i = 0; i < balls; i++) {   // 縁のクリーム
+      const a = i / balls * TAU, x = Math.cos(a), z = Math.sin(a);
+      put(smallBall(0.0165), CREAM, x * (r - 0.012), y + h + 0.008, z * (r - 0.012));
+    }
+    y += h;
+  }
+  put(cylinder(0.03, 0.016), CREAM, 0, y + 0.004, 0);
+  put(ball(0.028), BERRY, 0, y + 0.04, 0, { sy: 1.1 });
+  put(ball(0.0145), '#6fbf5a', 0, y + 0.0695, 0, { sy: 0.35 });
+}
+function buildCandy(put) {
+  const i = randInt(PASTEL.length), a = PASTEL[i], b = pick([WOOD_LIGHT, WOOD]);
+  put(cylinder(0.008, 0.21, 0.008, 0.002), WOOD_LIGHT, 0, -0.015, 0);
+  const disc = (r, w, color) => put(cylinder(r, w, r, 0.006), color, 0, 0.245, -w / 2, { rx: Math.PI / 2 });
+  disc(0.07, 0.03, a);
+  disc(0.052, 0.036, b);
+  disc(0.034, 0.042, a);
+  disc(0.016, 0.048, pick([CREAM, BERRY]));
+}
+function buildCupcake(put) {
+  const cream = pick(PASTEL);
+  put(cylinder(0.036, 0.074, 0.052), WOOD, 0, -0.012, 0);
+  for (const [r, y, sy] of [[0.055, 0.07, 0.55], [0.041, 0.094, 0.6], [0.026, 0.115, 0.7]]) put(ball(r), cream, 0, y, 0, { sy });
+  put(smallBall(0.0145), BERRY, 0, 0.142, 0);
+}
+function buildDonut(put) {
+  const count = randIntIn([1, 3]);
+  for (let k = 0; k < count; k++) {
+    const y = 0.024 + k * 0.043, x = k ? rand(-0.008, 0.008) : 0, z = k ? rand(-0.008, 0.008) : 0, icing = pick(PASTEL);
+    put(ring(0.048, 0.025), WOOD, x, y, z, { sy: 0.92 });
+    put(ring(0.048, 0.0235), icing, x, y + 0.006, z, { sy: 0.95 });
+    if (k === count - 1) for (let j = 0; j < 12; j++) {   // 粒
+      const a = j / 12 * TAU + rand(-0.15, 0.15), r = 0.048 + rand(-0.011, 0.011);
+      put(box(0.011, 0.005, 0.005, 0.002), pick([BERRY, CREAM, '#fbe388', '#7cc4f0']), x + Math.cos(a) * r, y + 0.0265, z + Math.sin(a) * r, { ry: rand(0, TAU) });
+    }
+  }
+}
+
+// ---- Space の小物 ----
+const LAMP = '#ffe08a', ROCKET_COLORS = ['#e8453a', '#3f8fe8', '#f8a52c', '#4fc08a'];
+const FIN = [[-0.012, 0.007], [0.058, -0.036], [0.058, 0.022], [-0.012, 0.102]];   // 胴に埋まる所まで伸ばしておく
+function putRocket(put, x, z, y, trim) {
+  put(cylinder(0.026, 0.03, 0.036), WOOD, x, y, z);
+  put(cylinder(0.05, 0.22, 0.05, 0.006), WOOD_LIGHT, x, y + 0.026, z);
+  put(cylinder(0.0515, 0.026, 0.0515, 0.004), trim, x, y + 0.065, z);
+  put(cylinder(0.0515, 0.018, 0.0515, 0.004), trim, x, y + 0.222, z);
+  put(cone(0.057, 0.135), trim, x, y + 0.244, z);
+  for (let i = 0; i < 3; i++) {
+    const a = i / 3 * TAU + Math.PI / 2;
+    put(slab(FIN, 0.015, 0.005, 0.012), trim, x + Math.cos(a) * 0.046, y + 0.046, z - Math.sin(a) * 0.046, { ry: a });
+  }
+  for (const s of [1, -1]) {   // 丸い窓
+    put(cylinder(0.021, 0.006, 0.021, 0.002), trim, x, y + 0.165, z + s * 0.046, { rx: s * Math.PI / 2 });
+    put.lit(cylinder(0.0145, 0.009, 0.0145, 0.002), LAMP, x, y + 0.165, z + s * 0.046, { rx: s * Math.PI / 2 });
+  }
+}
+function buildRocket(put) {
+  for (let i = 0; i < 3; i++) put(box(0.012, 0.05, 0.012, 0.002), WOOD, Math.cos(i / 3 * TAU) * 0.03, -0.02, Math.sin(i / 3 * TAU) * 0.03);
+  putRocket(put, 0, 0, 0.026, pick(ROCKET_COLORS));
+}
+function buildLaunchPad(put) {
+  put.halo(0.36, '#6b4a22');
+  put.stage(0.175, 0.024, WOOD_DARK);
+  put(cylinder(0.095, 0.02), '#f8c630', 0.045, -0.004, 0);
+  putRocket(put, 0.045, 0, 0.016, '#e8453a');
+  for (let i = 0; i < 4; i++) {   // 発射台の塔。2 本の角材に板を渡し、向きを互い違いにして積む
+    const y = i * 0.088, turn = i % 2;
+    for (const d of [-0.026, 0.026]) put(box(0.022, 0.08, 0.062), WOOD, -0.1 + (turn ? 0 : d), y - 0.004, turn ? d : 0, { ry: turn * Math.PI / 2 });
+    put(box(0.084, 0.016, 0.084), '#f8a52c', -0.1, y + 0.074, 0);
+  }
+  for (const y of [0.164, 0.252]) put(box(0.06, 0.014, 0.022, 0.003), '#f07a3a', -0.03, y, 0);
+  put.lit(ball(0.015), '#ff6a50', -0.1, 0.364, 0);
+  for (let i = 0; i < 10; i++) put.lit(smallBall(0.009), LAMP, Math.cos(i / 10 * TAU) * 0.16, 0.002, Math.sin(i / 10 * TAU) * 0.16);
+}
+function buildDome(put) {
+  const color = pick(['#f5c542', '#6fc0ee', '#f0845a', '#a78cf0']);
+  put(cylinder(0.084, 0.062), WOOD_LIGHT, 0, -0.016, 0);
+  put(dome(0.076), color, 0, 0.044, 0);
+  put(cylinder(0.012, 0.012), WOOD, 0, 0.117, 0);
+  put(smallBall(0.011), '#e8453a', 0, 0.136, 0);
+  for (let i = 1; i < 9; i++) {   // 窓の列と、張り出した入口
+    const a = i / 9 * TAU + Math.PI / 2;
+    put.lit(box(0.019, 0.019, 0.006, 0.001), LAMP, Math.cos(a) * 0.083, 0.015, Math.sin(a) * 0.083, { ry: Math.PI / 2 - a });
+  }
+  put(box(0.044, 0.05, 0.05), WOOD, 0, -0.01, 0.084);
+  put.lit(slab(archPoints(0.024, 0.03), 0.006, 0.001), LAMP, 0, 0.003, 0.109);
+  put.halo(0.17, '#5c431c');
+}
+const dishGeometry = () => cached('dish', () => lathe([[0, 0], [0.03, 0.005], [0.056, 0.02], [0.07, 0.037], [0.0735, 0.0425], [0.0725, 0.0465], [0.069, 0.048], [0.065, 0.0455], [0.051, 0.03], [0.028, 0.014], [0, 0.009]]));
+function buildAntenna(put) {
+  put(box(0.07, 0.034, 0.07), WOOD_DARK, 0, -0.014, 0);
+  put(box(0.026, 0.062, 0.026, 0.004), pick(ROCKET_COLORS), 0, 0.01, 0);
+  const y = 0.075, tilt = 0.8, dy = Math.cos(tilt), dz = Math.sin(tilt);
+  put(smallBall(0.02), WOOD, 0, y, 0);
+  put(dishGeometry(), WOOD_LIGHT, 0, y + dy * 0.014, dz * 0.014, { rx: tilt });
+  put(cylinder(0.003, 0.06, 0.003, 0.001), WOOD, 0, y + dy * 0.02, dz * 0.02, { rx: tilt });
+  put.lit(smallBall(0.0095), '#ff6a50', 0, y + dy * 0.084, dz * 0.084);
+}
+function buildSaucer(put) {
+  const color = pick(['#4fc08a', '#f28ab0', '#57c4ee', '#f8a52c']);
+  put(cylinder(0.026, 0.03), WOOD, 0, -0.014, 0);
+  put(cylinder(0.007, 0.15, 0.007, 0.002), WOOD, 0, 0, 0);
+  put(ball(0.08), color, 0, 0.165, 0, { sy: 0.3 });
+  put.lit(dome(0.037), '#b8f0ff', 0, 0.178, 0);
+  for (let i = 0; i < 9; i++) put.lit(smallBall(0.0075), LAMP, Math.cos(i / 9 * TAU) * 0.0775, 0.17, Math.sin(i / 9 * TAU) * 0.0775);
+}
+
+// ---- 小物の配置 ----
+let propGroup = null;
+let placed = [];        // 置いた物 { dir, r }。地表の絵が重ならないように使う
+let landmarkDir = null;
+const isFree = (dir, r, gap = 0.01) => placed.every((p) => angleBetween(p.dir, dir) > p.r + r + gap);
+
+// 地表の点 dir に、上を惑星の外へ向けて置く行列。facing を渡すと、正面（+z）をその点へ向ける
+function propMatrix(dir, scale, facing) {
+  const any = tangentFrame(dir, rand(0, TAU)).v.negate();
+  const front = facing ? facing.clone().addScaledVector(dir, -facing.dot(dir)).normalize().applyAxisAngle(dir, rand(-0.35, 0.35)) : any;
+  return new THREE.Matrix4().makeBasis(dir.clone().cross(front), dir, front).setPosition(dir).scale(vec(scale, scale, scale));
+}
+function buildProps(s) {
+  disposeGroup(propGroup);
+  propGroup = new THREE.Group();
+  planet.add(propGroup);
+  placed = [];
+  const bins = newBins();
+  const place = (def, dir, scale, facing) => {
+    placed.push({ dir, r: def.r * scale });
+    def.build(blockKit(bins, propMatrix(dir, scale, facing), scale, s.night));
+  };
+  landmarkDir = pick(WIDE_SPOTS).clone();
+  place(s.landmark, landmarkDir, s.landmark.scale, nearTrack(landmarkDir).point);
+  placed[0].r += 0.09;   // 目印のまわりは空ける
+  const fits = (dir, r, h) => {
+    const { distance, right } = nearTrack(dir);
+    return distance > TRACK_CLEAR + r + h * (right ? HIDE_MARGIN.near : HIDE_MARGIN.far);
+  };
+  for (const def of s.props) {
+    const centers = [];
+    for (let g = 0; g < def.groups; g++) {
+      const center = farDirection(centers, (dir) => fits(dir, def.r, def.h) && isFree(dir, def.r), 40);
+      if (!center) continue;
+      centers.push(center);
+      const frame = tangentFrame(center);
+      const count = randIntIn(def.per);
+      for (let i = 0, tries = 0; i < count && tries < 40; tries++) {
+        const a = rand(0, TAU), d = i ? def.spread * Math.sqrt(Math.random()) : 0;
+        const dir = aroundGround(center, frame, d, a), scale = randIn(def.scale);
+        if (!fits(dir, def.r * scale, def.h * scale) || !isFree(dir, def.r * scale)) continue;
+        place(def, dir, scale, def.face && nearTrack(dir).point);
+        i++;
+      }
+    }
+  }
+  addBins(propGroup, bins);
+}
+function disposeGroup(group) {
+  group?.removeFromParent();
+  group?.traverse((o) => o.geometry?.dispose());
+}
+
+// ---- クレヨン ----
+// 地表の絵は、立方体の 6 面をふくらませた球に、1 面 1 枚ずつ描く。面の並びと向きは three.js の BoxGeometry に合わせる。
+// [横の軸, 縦の軸, 面の軸, 横の向き, 縦の向き, 面の向き]（軸は 0: x、1: y、2: z）
+const FACES = [[2, 1, 0, -1, -1, 1], [2, 1, 0, 1, -1, -1], [0, 2, 1, 1, 1, 1], [0, 2, 1, 1, -1, -1], [0, 1, 2, 1, -1, 1], [0, 1, 2, -1, -1, -1]];
+const newLayer = () => FACES.map(() => newCanvas(GROUND_SIZE, { willReadFrequently: true }));
+const fillLayer = newLayer(), lineLayer = newLayer();   // 塗りつぶしと線
+const groundTextures = FACES.map(() => canvasTexture(newCanvas(GROUND_SIZE)));
+const ground = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 56, 56, 56),
+  groundTextures.map((map) => new THREE.MeshStandardMaterial({ map, roughness: 0.95, envMapIntensity: 0.5 })));
+{
+  const { position, normal } = ground.geometry.attributes, p = vec();
+  for (let i = 0; i < position.count; i++) {
+    p.fromBufferAttribute(position, i).normalize();
+    position.setXYZ(i, p.x, p.y, p.z);
+    normal.setXYZ(i, p.x, p.y, p.z);
+  }
+}
+ground.castShadow = ground.receiveShadow = true;
+planet.add(ground);
+
+// 紙の目（0〜255）と、線の縁をざらつかせるためにずらして読む位置。球面の上の位置から求めるので、面の境目でも途切れない
+const paperGrain = (() => {
+  const next = seededRandom(7), table = Float32Array.from({ length: 4096 }, next);
+  const hash = (x, y, z) => table[(Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) >>> 7 & 4095];
+  const noise = (x, y, z) => {
+    const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z);
+    let u = x - i, v = y - j, w = z - k;
+    u *= u * (3 - 2 * u); v *= v * (3 - 2 * v); w *= w * (3 - 2 * w);
+    const row = (b, c) => { const a = hash(i, b, c); return a + (hash(i + 1, b, c) - a) * u; };
+    const a = row(j, k), b = row(j, k + 1);
+    const c = a + (row(j + 1, k) - a) * v, d = b + (row(j + 1, k + 1) - b) * v;
+    return c + (d - c) * w;
+  };
+  const N = GROUND_SIZE, d = [0, 0, 0];
+  return FACES.map(([a, b, c, sa, sb, sc]) => {
+    const grain = new Uint8Array(N * N), source = new Uint32Array(N * N);
+    for (let y = 0, i = 0; y < N; y++) for (let x = 0; x < N; x++, i++) {
+      const px = (x + 0.5) / N * 2 - 1, py = (y + 0.5) / N * 2 - 1, inv = 1 / Math.sqrt(px * px + py * py + 1);
+      d[a] = px * sa * inv; d[b] = py * sb * inv; d[c] = sc * inv;
+      const coarse = noise(d[0] * GRAIN_SCALE[0] + 90, d[1] * GRAIN_SCALE[0] + 90, d[2] * GRAIN_SCALE[0] + 90);
+      const fine = noise(d[0] * GRAIN_SCALE[1] + 400, d[1] * GRAIN_SCALE[1] + 400, d[2] * GRAIN_SCALE[1] + 400);
+      grain[i] = clamp((coarse * 0.32 + fine * 0.68 - 0.5) * 1.9 + 0.5, 0, 1) * 255;
+      const shift = N * 0.0045;
+      const jx = clamp(Math.round(x + (fine - 0.5) * shift), 0, N - 1), jy = clamp(Math.round(y + (coarse - 0.5) * shift), 0, N - 1);
+      source[i] = jy * N + jx;
+    }
+    return { grain, source };
+  });
+})();
+
+// 地表の多角形（頂点は単位ベクトル）を塗る。面の境目をまたぐものは、両方の面に塗る
+function fillPolygon(layer, corners, color) {
+  FACES.forEach(([a, b, c, sa, sb, sc], f) => {
+    if (corners.some((p) => p.getComponent(c) * sc < 0.3)) return;
+    const g = layer[f];
+    g.fillStyle = color;
+    g.beginPath();
+    for (const p of corners) {
+      const depth = p.getComponent(c) * sc;
+      g.lineTo((p.getComponent(a) * sa / depth + 1) / 2 * GROUND_SIZE, (p.getComponent(b) * sb / depth + 1) / 2 * GROUND_SIZE);
+    }
+    g.fill();
+  });
+}
+// クレヨンの線。points は地表の点の並び。太さは 1 本の中でゆるく変わる
+function crayon(layer, points, width, color) {
+  if (points.length < 2) return;
+  const phase = rand(0, TAU), side = vec(), along = vec(), before = vec();
+  const half = (i) => width / 2 * (1 + 0.16 * Math.sin(phase + i * 0.7) + 0.1 * Math.sin(phase * 3 + i * 1.9));
+  const dab = (p, r) => {
+    const frame = tangentFrame(p);
+    fillPolygon(layer, Array.from({ length: 10 }, (_, k) => aroundGround(p, frame, r, k / 10 * TAU)), color);
+  };
+  dab(points[0], half(0));
+  for (let i = 0; i + 1 < points.length; i++) {
+    const p = points[i], q = points[i + 1];
+    along.copy(q).sub(p);
+    side.copy(along).cross(p).normalize();
+    const a = half(i), b = half(i + 1);
+    const end = q.clone().addScaledVector(along, 0.15);   // 次の区間と少し重ね、継ぎ目を出さない
+    fillPolygon(layer, [p.clone().addScaledVector(side, a), p.clone().addScaledVector(side, -a), end.clone().addScaledVector(side, -b), end.addScaledVector(side, b)], color);
+    along.normalize();
+    if (i && before.dot(along) < 0.93) dab(p, a);
+    before.copy(along);
+  }
+  dab(points.at(-1), half(points.length - 1));
+}
+// 色を少しだけ明るく・暗くする（同じ色のクレヨンの、塗り重ねの差）
+const tint = (hex, amount) => `#${new THREE.Color(hex).offsetHSL(0, 0, rand(-amount, amount)).getHexString()}`;
+const muted = (hex) => {
+  const hsl = new THREE.Color(hex).getHSL({});
+  return `#${new THREE.Color().setHSL(hsl.h, hsl.s * DRAW_MUTE.saturation, hsl.l * DRAW_MUTE.lightness).getHexString()}`;
+};
+// ゆがんだ輪。closed が 1 で一周、小さいと閉じきらない
+function wobblyCircle(dir, r, wobble = 0.06, closed = 1.02) {
+  const frame = tangentFrame(dir, rand(0, TAU)), p = rand(0, TAU), q = rand(0, TAU), n = Math.max(14, Math.ceil(r * 110));
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const a = i / n * TAU * closed, d = r * (1 + wobble * Math.sin(a * 2 + p) + wobble * 0.5 * Math.sin(a * 3.3 + q));
+    return aroundGround(dir, frame, d, a);
+  });
+}
+// ぐるぐると塗りつぶした丸
+function scribbleDot(dir, r, color) {
+  const frame = tangentFrame(dir, rand(0, TAU)), w = Math.max(0.011, r * 0.36), turns = r / (w * 0.8), n = Math.ceil(turns * 14);
+  crayon(lineLayer, Array.from({ length: n + 1 }, (_, i) => {
+    const a = i / 14 * TAU, d = (r - w / 2) * i / n * (1 + 0.07 * Math.sin(a * 1.3));
+    return aroundGround(dir, frame, d, a);
+  }), w, muted(color));
+}
+
+// ---- 地表の絵 ----
+// count 個の絵を、線路・小物・ほかの絵と重ならない所に描く。size は半径の範囲、draw は (dir, r) を受け取る
+function scatter(count, size, draw) {
+  for (let i = 0; i < count; i++) {
+    const r = randIn(size);
+    const dir = farDirection(placed.map((p) => p.dir), (d) => isFree(d, r, 0.02) && nearTrack(d).distance > 0.12 + r, 14);
+    if (!dir) continue;
+    placed.push({ dir, r });
+    draw(dir, r);
+  }
+}
+function drawFills({ fills, fillRatio }) {
+  const seeds = [];
+  for (let i = 0; i < REGIONS; i++) seeds.push(farDirection(seeds, () => true, 12));
+  const regionAt = (dir) => seeds.reduce((best, p, i) => (p.dot(dir) > seeds[best].dot(dir) ? i : best), 0);
+  const warp = [rand(0, TAU), rand(0, TAU), rand(0, TAU)], q = vec();
+  seeds.forEach((seed, i) => {
+    if (i / REGIONS >= fillRatio) return;
+    const turn = rand(0, TAU), frames = [0, rand(0.35, 0.6)].map((a) => tangentFrame(seed, turn + a));
+    frames.forEach((frame, pass) => {   // 2 回目は向きを変え、ところどころだけを塗り重ねる
+      const color = tint(fills[i % fills.length], 0.02);
+      for (let y = -0.75; y < 0.75; y += HATCH.pitch * rand(0.75, 1.25)) {
+        if (pass && Math.random() < 0.5) continue;
+        let run = [];
+        const flush = () => { crayon(fillLayer, run, HATCH.width * rand(0.7, 1.15), tint(color, 0.03 + pass * 0.02)); run = []; };
+        const slope = rand(-0.07, 0.07), bend = rand(-0.08, 0.08), gap = rand(0.085, 0.12), overrun = rand(0, 0.05);
+        for (let x = -0.75; x < 0.75; x += 0.03) {
+          const dir = onGround(seed, frame, x, y + slope * x + bend * x * x);
+          // 境目をゆるく曲げ、線ごとに少しはみ出させる（種の点へ寄せた位置で、どの範囲かを決める）
+          q.set(Math.sin(dir.y * 7 + warp[0]), Math.sin(dir.z * 7 + warp[1]), Math.sin(dir.x * 7 + warp[2])).multiplyScalar(0.06).add(dir).addScaledVector(seed, overrun).normalize();
+          if (regionAt(q) === i && nearTrack(dir).distance > gap) run.push(dir);
+          else if (run.length) flush();
+        }
+        flush();
+      }
+    });
+  });
+}
+function drawTrack({ rail }) {
+  const at = (s, offset) => {
+    const p = trackPoint(s);
+    return p.addScaledVector(trackTangent(s).cross(p), offset).normalize();
+  };
+  const count = Math.round(trackLength / SLEEPER.pitch);
+  for (let i = 0; i < count; i++) {
+    const s = (i + rand(-0.16, 0.16)) * trackLength / count, tilt = rand(-0.011, 0.011), a = SLEEPER.half * rand(0.86, 1.14), b = SLEEPER.half * rand(0.86, 1.14);
+    crayon(lineLayer, [at(s - tilt, -a), at(s, 0), at(s + tilt, b)], rand(0.014, 0.02), tint(rail, 0.05));
+  }
+  for (const side of [-1, 1]) {   // 何回かに分けて、少し重ねて描く
+    for (let s = rand(0, 1), end = s + trackLength; s < end;) {
+      const length = rand(0.8, 1.5), p = rand(0, TAU), points = [];
+      for (let x = -0.03; x < length; x += 0.02) points.push(at(s + x, side * RAIL_GAUGE + 0.004 * Math.sin(p + x * 9)));
+      crayon(lineLayer, points, 0.014, tint(rail, 0.03));
+      s += length;
+    }
+  }
+}
+function drawCastleGround() {
+  // 堀: 青の太い輪を塗り重ね、短い波線を載せる
+  const moat = 0.325;
+  for (const [r, w] of [[moat - 0.022, 0.034], [moat + 0.02, 0.036], [moat, 0.03]]) crayon(lineLayer, wobblyCircle(landmarkDir, r, 0.02), w, tint(muted('#2f78c8'), 0.03));
+  const frame = tangentFrame(landmarkDir);
+  for (let i = 0; i < 15; i++) {
+    const a = i / 15 * TAU + rand(-0.08, 0.08), r = moat + rand(-0.016, 0.016);
+    crayon(lineLayer, Array.from({ length: 9 }, (_, k) => {
+      const b = a + (k - 4) * 0.026, d = r + 0.008 * Math.sin(k * Math.PI / 2);
+      return aroundGround(landmarkDir, frame, d, b);
+    }), 0.009, muted('#a8dcf5'));
+  }
+  scatter(46, [0.042, 0.072], (dir, r) => {   // 花
+    const color = pick(['#f2594b', '#ffd94a', '#fbf6ea', '#f79ac0']), petals = randIntIn([5, 6]), f = tangentFrame(dir, rand(0, TAU));
+    for (let i = 0; i < petals; i++) {
+      scribbleDot(aroundGround(dir, f, r * 0.66, i / petals * TAU), r * 0.38, color);
+    }
+    scribbleDot(dir, r * 0.32, color === '#ffd94a' ? '#f08a3a' : '#ffd94a');
+  });
+}
+function drawSweetsGround() {
+  // クリームの波: もこもこした輪で、目印と空き地を囲む
+  const wave = (dir, r) => {
+    const frame = tangentFrame(dir, rand(0, TAU)), bumps = Math.round(r * 42), n = bumps * 10;
+    let run = [];
+    for (let i = 0; i <= n; i++) {
+      const a = i / n * TAU, d = r + 0.034 * Math.abs(Math.sin(a * bumps / 2)) + 0.012 * Math.sin(a * 2);
+      const p = aroundGround(dir, frame, d, a), clear = nearTrack(p).distance > 0.125;   // 線路にかかる所は描かない
+      if (clear) run.push(p);
+      if (i === n || !clear) { crayon(lineLayer, run, 0.02, tint(muted('#fbeed2'), 0.02)); run = []; }
+    }
+  };
+  for (const spot of WIDE_SPOTS) wave(spot, spot.equals(landmarkDir) ? 0.33 : rand(0.36, 0.5));
+  scatter(80, [0.02, 0.055], (dir, r) => scribbleDot(dir, r, pick(['#8fd6f2', '#fbe07a', '#93e0c8', '#f9a3c3'])));
+}
+function drawSpaceGround() {
+  scatter(17, [0.06, 0.13], (dir, r) => {   // クレーター
+    const color = muted(pick(['#c9cddb', '#aeb5cf', '#d3cde0']));
+    crayon(lineLayer, wobblyCircle(dir, r, 0.06, 0.98), 0.016, color);
+    crayon(lineLayer, wobblyCircle(dir, r * 0.72, 0.08, 0.95), 0.012, tint(color, 0.06));
+    const frame = tangentFrame(dir, rand(0, TAU));
+    for (let y = -0.45; y <= 0.1; y += 0.14) {
+      const w = Math.sqrt(0.36 - y * y) * 0.9;
+      crayon(lineLayer, [-w, -w / 2, 0, w / 2, w].map((x) => onGround(dir, frame, x * r, (y + x * 0.12) * r)), 0.011, muted('#858cab'));
+    }
+  });
+  scatter(80, [0.024, 0.066], (dir, r) => {   // 大きいものは一筆書きの五角の星、小さいものは十字
+    const color = muted(pick(['#ffe25a', '#fbf6ea', '#86dcf5', '#f9a0c8'])), frame = tangentFrame(dir, rand(0, TAU));
+    const spoke = (a) => aroundGround(dir, frame, r, a);
+    if (r > 0.04) crayon(lineLayer, Array.from({ length: 6 }, (_, i) => spoke(i * TAU * 2 / 5 + rand(-0.09, 0.09))), 0.0135, color);
+    else for (const a of [0, Math.PI / 2]) crayon(lineLayer, [spoke(a), dir, spoke(a + Math.PI + rand(-0.2, 0.2))], 0.012, color);
+  });
+}
+// シーンの地表の絵を描く。塗りつぶしと線を紙に重ね、紙の目の深い所ほど色を薄くする
+function buildGround(s) {
+  for (const g of [...fillLayer, ...lineLayer]) g.clearRect(0, 0, GROUND_SIZE, GROUND_SIZE);
+  drawFills(s);
+  s.draw();
+  drawTrack(s);
+  const hex = new THREE.Color(s.paper).getHex(), paper = [hex >> 16, hex >> 8 & 255, hex & 255];
+  FACES.forEach((_, f) => {
+    const [fill, line] = [fillLayer, lineLayer].map((layer) => layer[f].getImageData(0, 0, GROUND_SIZE, GROUND_SIZE).data);
+    const g = groundTextures[f].image.getContext('2d'), out = g.createImageData(GROUND_SIZE, GROUND_SIZE), o = out.data;
+    const { grain, source } = paperGrain[f];
+    for (let i = 0, k = 0; i < grain.length; i++, k += 4) {
+      const t = grain[i] / 255, j = source[i] * 4, shade = 1.05 - 0.1 * t, wax = 1.08 - 0.2 * t;
+      const a = fill[j + 3] / 255 * clamp((FILL_COVER - t) * GRAIN_CONTRAST + 0.5, 0, 1), b = line[j + 3] / 255 * clamp((LINE_COVER - t) * GRAIN_CONTRAST + 0.5, 0, 1);
+      for (let c = 0; c < 3; c++) {
+        let value = paper[c] * shade;
+        value += (fill[j + c] * wax - value) * a;
+        o[k + c] = value + (line[j + c] * wax - value) * b;
+      }
+      o[k + 3] = 255;
+    }
+    g.putImageData(out, 0, 0);
+    groundTextures[f].needsUpdate = true;
+  });
+}
+
+// ---- 汽車 ----
+// 車両の向きは、+x が前、+y が上、+z が右（カメラ側）。車輪だけを別のメッシュにして回す
+let cars = [];   // { group, body, wheels, offset }
+function buildWheel(color) {
+  const bins = newBins(), put = blockKit(bins, new THREE.Matrix4(), 0, false), half = WHEEL.width / 2;
+  put(cylinder(WHEEL.radius, WHEEL.width, WHEEL.radius, 0.004), WOOD, 0, 0, -half, { rx: Math.PI / 2 });
+  for (const s of [1, -1]) {   // 軸の頭と、回っていることが分かる印
+    put(cylinder(0.009, 0.005, 0.009, 0.001), color, 0, 0, s * (half - 0.001), { rx: s * Math.PI / 2 });
+    put(cylinder(0.0055, 0.003, 0.0055, 0.001), color, 0.02, 0, s * (half - 0.001), { rx: s * Math.PI / 2 });
+  }
+  return bins.paint.build();
+}
+function buildEngine(put, { body, trim, chimney, window }) {
+  put(box(0.2, 0.024, 0.098), WOOD_DARK, 0, 0.036, 0);
+  put(cylinder(0.041, 0.122, 0.041, 0.005), body, 0.092, 0.1, 0, { rz: Math.PI / 2 });      // ボイラー
+  put(cylinder(0.044, 0.014, 0.044, 0.004), trim, 0.1, 0.1, 0, { rz: Math.PI / 2 });
+  put(cylinder(0.043, 0.01, 0.043, 0.003), trim, 0.038, 0.1, 0, { rz: Math.PI / 2 });
+  put(box(0.078, 0.1, 0.1, 0.008), WOOD_LIGHT, -0.057, 0.058, 0);                                   // 運転台
+  put(box(0.1, 0.018, 0.122, 0.008), body, -0.057, 0.157, 0);
+  for (const z of [0.0495, -0.0495]) put.lit(box(0.04, 0.036, 0.004, 0.001), window, -0.057, 0.107, z);
+  for (const z of [0.03, -0.03]) put.lit(box(0.004, 0.028, 0.024, 0.001), window, -0.018, 0.122, z);
+  put(cylinder(0.015, 0.05, 0.015, 0.003), chimney, 0.068, 0.134, 0);                         // 煙突とドーム
+  put(cylinder(0.018, 0.02, 0.024, 0.004), trim, 0.068, 0.176, 0);
+  put(ball(0.021), trim, 0.016, 0.142, 0);
+  put(cylinder(0.017, 0.012, 0.017, 0.003), WOOD, 0.11, 0.104, 0, { rz: Math.PI / 2 });       // 前照灯
+  put.lit(ball(0.0135), '#fff2b8', 0.111, 0.104, 0);
+  put(box(0.016, 0.026, 0.11, 0.005), trim, 0.1, 0.028, 0);
+  put(box(0.05, 0.009, 0.012, 0.003), WOOD, -0.114, 0.043, 0);                                // 連結の棒
+  put.halo(0.12, '#a08a50', 2.2, 0.36);
+}
+// 車体は木地のままにし、屋根 roof と、窓の下の帯 band を塗る
+function buildCar(put, [roof, band], { window }, last) {
+  put(box(0.19, 0.022, 0.094), WOOD_DARK, 0, 0.037, 0);
+  put(box(0.184, 0.084, 0.1, 0.008), WOOD_LIGHT, 0, 0.057, 0);
+  put(box(0.187, 0.013, 0.104, 0.003), band, 0, 0.065, 0);
+  put(slab(Array.from({ length: 15 }, (_, i) => [0.059 * Math.cos(i / 14 * Math.PI), 0.036 * Math.sin(i / 14 * Math.PI)]), 0.2, 0.005, 0.007), roof, 0, 0.139, 0, { ry: Math.PI / 2 });
+  for (const x of [-0.056, 0, 0.056]) for (const z of [0.0495, -0.0495]) put.lit(box(0.034, 0.036, 0.004, 0.001), window, x, 0.087, z);
+  if (!last) put(box(0.05, 0.009, 0.012, 0.003), WOOD, -0.114, 0.043, 0);
+}
+function buildTrain({ train, night }) {
+  cars.forEach((car) => disposeGroup(car.group));
+  const wheelGeometry = buildWheel(train.trim === '#fff6e4' ? train.chimney : train.trim);   // クリーム色の印は木地に紛れるので、煙突の色にする
+  cars = [1, 0, -1].map((place, i) => {
+    const group = new THREE.Group(), body = new THREE.Group(), bins = newBins(), put = blockKit(bins, new THREE.Matrix4(), 1, night);
+    if (i === 0) buildEngine(put, train);
+    else buildCar(put, train.cars[i - 1], train, i === 2);
+    addBins(body, bins);
+    const wheels = [-1, 1].flatMap((x) => [-1, 1].map((z) => {
+      const wheel = new THREE.Mesh(wheelGeometry, blockMaterial);
+      wheel.position.set(x * WHEEL.x, WHEEL.radius, z * WHEEL.z);
+      wheel.castShadow = wheel.receiveShadow = true;
+      return wheel;
+    }));
+    group.add(body, ...wheels);
+    group.matrixAutoUpdate = false;
+    planet.add(group);
+    return { group, body, wheels, offset: place * CAR_PITCH };
+  });
+}
+function updateTrain() {
+  cars.forEach(({ group, body, wheels, offset }) => {
+    const s = travel + offset, up = trackPoint(s), side = trackTangent(s).cross(up).normalize();
+    group.matrix.makeBasis(up.clone().cross(side), up, side).setPosition(up);
+    const a = s / JIGGLE.length * TAU;   // 線路の位置で決まる揺れなので、前の車両から順に伝わる
+    body.rotation.x = JIGGLE.roll * Math.sin(a) * Math.sin(a * 0.37);
+    body.position.y = JIGGLE.lift * Math.abs(Math.sin(a * 0.71));
+    wheels.forEach((wheel) => { wheel.rotation.z = -s / WHEEL.radius % TAU; });
+  });
+}
+
+// ---- 煙 ----
+const smoke = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 20, 14),
+  new THREE.MeshStandardMaterial({ color: '#fbfaf6', roughness: 0.6, emissive: '#fbfaf6', emissiveIntensity: 0.12 }), SMOKE_MAX);
+smoke.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+smoke.castShadow = true;
+smoke.frustumCulled = false;
+planet.add(smoke);
+
+function updateSmoke(dt, moved) {
+  const pace = speedNow * trackLength / LAP_SECONDS;
+  for (smokeCarry += moved; smokeCarry >= SMOKE_INTERVAL; smokeCarry -= SMOKE_INTERVAL) {
+    if (puffs.length >= SMOKE_MAX) continue;
+    const s = travel + CAR_PITCH + 0.068 - (smokeCarry - SMOKE_INTERVAL);   // 煙突の位置
+    const up = trackPoint(s);
+    puffs.push({ up, drift: tangentFrame(up, rand(0, TAU)).u.multiplyScalar(rand(0, 0.035)), radius: randIn(SMOKE_RADIUS), rise: randIn(SMOKE_RISE), age: 0,
+      life: clamp(SMOKE_TRAIL / pace, ...SMOKE_LIFE) * rand(0.85, 1.15) });
+  }
+  puffs = puffs.filter((p) => (p.age += dt) < p.life);
+  const m = new THREE.Matrix4(), position = vec();
+  puffs.forEach(({ up, drift, radius, rise, age, life }, i) => {
+    const t = age / life, size = radius * smooth(t, -0.12, 0.35) * (1 - smooth(t, 0.55, 1));
+    position.copy(up).multiplyScalar(1.2 + rise * (1 - (1 - t) ** 1.6)).addScaledVector(drift, t);
+    smoke.setMatrixAt(i, m.makeScale(size, size, size).setPosition(position));
+  });
+  smoke.count = puffs.length;
+  smoke.instanceMatrix.needsUpdate = true;
+}
+
+// ---- カメラ ----
+const worldBasis = new THREE.Matrix4(), planetBasis = new THREE.Matrix4();
+const trainUp = vec(0, Math.sin(TRAIN_ELEVATION * DEG), Math.cos(TRAIN_ELEVATION * DEG));   // 汽車を置く向き（カメラから見て固定）
+// 寄り具合（0: 全体、1: 汽車）
+function closeness() {
+  const { wide, move, close } = VIEW_CYCLE, t = viewTime % (wide + close + move * 2);
+  return THREE.MathUtils.smootherstep(t, wide, wide + move) - THREE.MathUtils.smootherstep(t, wide + move + close, wide + close + move * 2);
+}
+function updateView() {
+  // 編成の真ん中が trainUp に来て、ならした進む向きが画面の右（yaw だけ奥・手前へ振る）に向くよう、惑星を回す
+  const up = trackPoint(travel), front = up.clone().sub(trackPoint(travel - FOLLOW_BACK));
+  front.addScaledVector(up, -front.dot(up)).normalize();
+  planetBasis.makeBasis(front, up, front.clone().cross(up));
+  const yaw = -YAW_SWAY * DEG * Math.cos(viewTime / YAW_PERIOD * TAU + 0.9);
+  const worldFront = vec(1, 0, 0).applyAxisAngle(trainUp, yaw);
+  worldBasis.makeBasis(worldFront, trainUp, worldFront.clone().cross(trainUp));
+  planet.quaternion.setFromRotationMatrix(worldBasis.multiply(planetBasis.transpose()));
+
+  const half = Math.tan(CAM_FOV * DEG / 2) * Math.min(1, camera.aspect);   // 画面の短い辺の半分を見込む角（tan）
+  const distance = 1 / Math.sin(Math.atan(PLANET_SIZE * half)), drop = PLANET_DROP * 2 * half * distance;
+  const c = closeness(), closeDistance = CLOSE_FRAME / half, train = trainUp.clone().multiplyScalar(1.07);   // train は車体の中ほどの高さ
+  camera.position.set(0, drop, distance).lerp(vec(0, CLOSE_TILT * closeDistance, closeDistance).add(train), c);
+  camera.lookAt(vec(0, drop, 0).lerp(train, c));
+}
+
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+function setLight(light, { color, intensity, dir }) {
+  light.color.set(color);
+  light.intensity = intensity;
+  light.position.set(...dir).setLength(5);
+}
+function setScene(index) {
+  sceneIndex = (index + SCENES.length) % SCENES.length;
+  const s = SCENES[sceneIndex];
+  setLight(keyLight, s.key);
+  setLight(rimLight, s.rim);
+  ambientLight.color.set(s.ambient[0]);
+  ambientLight.groundColor.set(s.ambient[1]);
+  ambientLight.intensity = s.ambient[2];
+  buildEnvironment(s.room);
+  buildBackground(s.sky);
+  buildTrain(s);
+  buildProps(s);
+  buildGround(s);   // 小物を避けて描くので、小物のあとに
+  travel = rand(0, trackLength);
+  viewTime = 0;
+  smokeCarry = 0;
+  puffs = [];
+  for (let t = 0; t < SMOKE_LIFE[1]; t += 1 / 30) advance(1 / 30);   // 煙がたなびいている状態から始める
+  sceneNameEl.textContent = s.name;
+}
+const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
+
+// ---- 強度 ----
+function setSpeed(value) {
+  speed = clamp(value, MIN_SPEED, MAX_SPEED);
+}
+
+// ---- メインループ ----
+// 汽車と煙を dt 秒進める
+function advance(dt) {
+  speedNow += (speed - speedNow) * (1 - Math.exp(-dt / SPEED_EASE));
+  const moved = dt * speedNow * trackLength / LAP_SECONDS;
+  travel = (travel + moved) % trackLength;
+  updateSmoke(dt, moved);
+}
+let last = performance.now();
+let nextDraw = 0;            // 次に描いてよい時刻 (ms)
+function tick(now) {
+  // MAX_FPS より速くは描かない。描いてよい時刻は一定の間隔で進め、画面の更新の間隔の揺れで 1 回飛ばさないよう少し余裕を持たせる
+  if (now < nextDraw - 2) return;
+  nextDraw = Math.max(nextDraw + 1000 / MAX_FPS, now);
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  viewTime += dt;
+  advance(dt);
+  updateTrain();
+  updateView();
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  // シーン切替（Space・左右スワイプ）。次の惑星へ
+  changeScene: nextScene,
+  // 強度（↑↓・上下スワイプ）。走る速さ
+  intensity: {
+    up: () => setSpeed(speed * SPEED_STEP),
+    down: () => setSpeed(speed / SPEED_STEP),
+    level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
+  },
+  onResize() {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  },
+});
+
+// ---- 開始 ----
+setScene(randInt(SCENES.length));
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
