@@ -123,7 +123,7 @@ const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
 // シーンの定義。props は小物の種類ごとの置き方:
 // groups: まとまりの数、per: 1 つのまとまりの個数、spread: まとまりの広がり、r・h: 1 倍のときに占める範囲の半径（皿・羽・入口など、張り出す所の先まで）とおよその高さ、scale: 大きさの範囲、face: true は正面を線路へ、'camera' はカメラの側（線路の奥側では線路へ、手前側では線路と反対）へ向ける、behind: カメラから見て線路の奥側だけに置く
 // backdrop は背景の部屋の色。wall は壁の上と下、glow は窓から差し込む光（x・y・r は 1600×900 の座標。夜は省く）、shade は四隅の陰の色と濃さ
-// draw は線路以外の絵を描く関数、fillRatio は塗りつぶす範囲の割合、train の cars は 2 両の [屋根, 窓の下の帯] の色
+// draw は線路以外の絵を描く関数、fillRatio は塗りつぶす範囲の割合、train の cars は 2 両の [屋根, 窓の下の帯] の色、mark は車輪の印の色（省くと trim。trim が木地に紛れるときに指定する）
 const SCENES = [
   {
     name: 'Castle',
@@ -158,7 +158,7 @@ const SCENES = [
     ambient: ['#fff0e0', '#a8806a', 1.35],
     room: { wall: '#d8bfa6', window: '#fff2dc', power: 5 },
     paper: '#4a2b20', fills: ['#8f4355', '#85583f', '#763c4b'], fillRatio: 0.55, rail: '#f6e6c2',
-    train: { body: '#7fdcc0', trim: '#fff6e4', chimney: '#f58bb0', cars: [['#fbe57a', '#f58bb0'], ['#c3a4ee', '#fff6e4']], window: '#a5d8f5' },
+    train: { body: '#7fdcc0', trim: '#fff6e4', chimney: '#f58bb0', mark: '#f58bb0', cars: [['#fbe57a', '#f58bb0'], ['#c3a4ee', '#fff6e4']], window: '#a5d8f5' },
     landmark: { build: buildCake, r: 0.21, scale: 1.3 },
     props: [
       { build: buildCandy, groups: 6, per: [2, 3], spread: 0.24, r: 0.073, h: 0.24, scale: [0.75, 1.15], face: true, behind: true },
@@ -197,7 +197,7 @@ const SCENES = [
 // ---- ユーティリティ ----
 const DEG = Math.PI / 180;
 const vec = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const smooth = THREE.MathUtils.smoothstep;   // (x, min, max)
+const { smoothstep: smooth, smootherstep, lerp, euclideanModulo } = THREE.MathUtils;   // smooth・smootherstep は (x, min, max)
 const angleBetween = (a, b) => Math.acos(clamp(a.dot(b), -1, 1));
 const randomDirection = () => {
   const z = rand(-1, 1), a = rand(0, TAU), r = Math.sqrt(1 - z * z);
@@ -346,7 +346,7 @@ function buildBackground({ wall, glow, shade, pane, frame, curtain, shelf, toys 
   g.shadowOffsetX = 2000;
   g.shadowBlur = BACKDROP_BLUR;
   const box = (color, x, y, w, h) => { g.shadowColor = color; g.fillRect(x - 2500, y, w, h); };
-  const tint = (color, alpha) => `rgba(${new THREE.Color(color).getStyle().match(/\d+/g).join()},${alpha})`;
+  const fade = (color, alpha) => color + Math.round(alpha * 255).toString(16).padStart(2, '0');   // 不透明度 alpha の色
   const fill = (gradient, ...stops) => {
     stops.forEach(([at, color]) => gradient.addColorStop(at, color));
     g.fillStyle = gradient;
@@ -365,8 +365,8 @@ function buildBackground({ wall, glow, shade, pane, frame, curtain, shelf, toys 
     .forEach(([x, bw, bh], i) => box(toys[i % toys.length], x, (i < 3 ? 330 : 600) - bh, bw, bh));
   g.globalAlpha = 1;
   // 差し込む光と、四隅の陰
-  if (glow) fill(g.createRadialGradient(glow.x, glow.y, 0, glow.x, glow.y, glow.r), [0, tint(glow.color, glow.alpha)], [1, tint(glow.color, 0)]);
-  fill(g.createRadialGradient(760, 420, 420, 760, 420, 1050), [0, tint(shade[0], 0)], [1, tint(shade[0], shade[1])]);
+  if (glow) fill(g.createRadialGradient(glow.x, glow.y, 0, glow.x, glow.y, glow.r), [0, fade(glow.color, glow.alpha)], [1, fade(glow.color, 0)]);
+  fill(g.createRadialGradient(760, 420, 420, 760, 420, 1050), [0, fade(shade[0], 0)], [1, fade(...shade)]);
 
   // 8 ビットの段差が縞に見えないよう、わずかに粒を混ぜる
   const image = g.getImageData(0, 0, 1280, 720), next = seededRandom(1);
@@ -381,7 +381,7 @@ function buildBackground({ wall, glow, shade, pane, frame, curtain, shelf, toys 
 }
 // 背景を、縦横比を保って画面いっぱいに写す
 function fitBackground() {
-  const ratio = innerWidth / innerHeight / (16 / 9), { repeat, offset } = scene.background;
+  const ratio = camera.aspect / (16 / 9), { repeat, offset } = scene.background;
   repeat.set(Math.min(1, ratio), Math.min(1, 1 / ratio));
   offset.set((1 - repeat.x) * BACKDROP_ANCHOR, (1 - repeat.y) / 2);
 }
@@ -413,7 +413,7 @@ function buildTrack() {
 }
 const { points: trackPoints, length: trackLength } = buildTrack();
 const trackPoint = (s) => {
-  const x = ((s / trackLength % 1) + 1) % 1 * TRACK_SAMPLES, i = Math.floor(x) % TRACK_SAMPLES;
+  const x = euclideanModulo(s / trackLength, 1) * TRACK_SAMPLES, i = Math.floor(x) % TRACK_SAMPLES;
   return trackPoints[i].clone().lerp(trackPoints[(i + 1) % TRACK_SAMPLES], x - Math.floor(x)).normalize();
 };
 // 位置 s での進む向き（地表に沿う単位ベクトル）
@@ -536,7 +536,7 @@ class BlockSet {
     return geometry;
   }
 }
-const WOODS = [WOOD, WOOD_LIGHT, WOOD_DARK];
+const WOODS = [WOOD, WOOD_LIGHT, WOOD_DARK], GLASS_RED = '#ff6a50';
 // 積み木（木地と塗装）・自ら光る物・ガラス・地面の灯りの 4 つの入れ物と、base（置く場所の行列）に積み木を置く関数 put。
 // scale は base の拡大率。中心から離れた積み木は、球面の丸みのぶんだけ下げる。
 // put.stage を呼ぶと丸い台座を置き、以後はその平らな上面に載せる（下げない）
@@ -632,13 +632,13 @@ function buildTree(put) {
   put(ball(0.066), pick(LEAF), 0, 0.15, 0);
 }
 function buildWindmill(put) {
-  const y = 0.1, z = 0.052, tilt = 0.6, turn = rand(0.2, 0.6);   // 羽根の軸の高さと前への張り出し、上へ向ける角度（手前に置いて上から見下ろしても、十字に見せる）、十字の回し具合
+  const y = 0.1, z = 0.052, tilt = 0.4, turn = rand(0.2, 0.6);   // 羽根の軸の高さと前への張り出し、上へ向ける角度（手前に置いて上から見下ろしても、十字に見せる）、十字の回し具合
   put(cylinder(0.048, 0.112, 0.036), WOOD, 0, -0.014, 0);   // 羽根が埋もれないよう、羽根より濃い木地にする
   put(cone(0.052, 0.056), pick(ROOF_COLORS), 0, 0.094, 0);
   put(slab(archPoints(0.024, 0.04), 0.008, 0.001), WOOD_DARK, 0, 0.002, 0.046);
   put(cylinder(0.006, 0.03, 0.006, 0.001), WOOD_DARK, 0, y, 0.028, { rx: Math.PI / 2 });
   for (const a of [turn, turn + Math.PI / 2]) put(box(0.034, 0.126, 0.009, 0.003), WOOD_LIGHT, Math.sin(a) * 0.063, y - Math.cos(a) * 0.063 * Math.cos(tilt), z + Math.cos(a) * 0.063 * Math.sin(tilt), { rx: -tilt, rz: a });   // 羽根: 長い板 2 枚の十字
-  put.glass(smallBall(0.0135), '#ff6a50', 0, y, z + 0.006);
+  put.glass(smallBall(0.0135), GLASS_RED, 0, y, z + 0.006);
 }
 function buildStall(put) {   // 市場の屋台
   const color = pick(['#e2453a', '#3f7fd8']);
@@ -653,7 +653,7 @@ const PASTEL = ['#f9a8c6', '#9fe3cf', '#fbe388', '#c8aef2', '#a5d8f5'], CREAM = 
 function buildCake(put) {
   put.stage(0.205, 0.014, WOOD_DARK);   // 皿
   let y = -0.002;
-  for (const [r, h, wood, color, balls] of [[0.155, 0.11, WOOD, '#f9a8c6', 10], [0.112, 0.1, WOOD_LIGHT, CREAM, 7], [0.07, 0.09, WOOD, '#9fe3cf', 5]]) {   // 段は木地、縁だけを塗る
+  for (const [r, h, wood, color, balls] of [[0.155, 0.11, WOOD, PASTEL[0], 10], [0.112, 0.1, WOOD_LIGHT, CREAM, 7], [0.07, 0.09, WOOD, PASTEL[1], 5]]) {   // 段は木地、縁だけを塗る
     put(cylinder(r, h, r, 0.009), wood, 0, y, 0);
     put(cylinder(r + 0.005, 0.03, r + 0.005, 0.009), color, 0, y + h - 0.022, 0);
     for (let i = 0; i < balls; i++) {   // 縁のクリーム
@@ -764,7 +764,7 @@ function buildAntenna(put) {
   put(smallBall(0.02), WOOD, 0, y, 0);
   put(dishGeometry(), WOOD_LIGHT, 0, y + dy * 0.014, dz * 0.014, { rx: tilt });
   put(cylinder(0.003, 0.06, 0.003, 0.001), WOOD, 0, y + dy * 0.02, dz * 0.02, { rx: tilt });
-  put.glass(smallBall(0.0095), '#ff6a50', 0, y + dy * 0.084, dz * 0.084);
+  put.glass(smallBall(0.0095), GLASS_RED, 0, y + dy * 0.084, dz * 0.084);
 }
 function buildSaucer(put) {
   const color = pick(['#4fc08a', '#f28ab0', '#57c4ee', '#f8a52c']);
@@ -1079,6 +1079,7 @@ function drawCastleGround() {
   });
 }
 function drawSweetsGround(isBare) {
+  const candyColors = ['#8fd6f2', '#fbe07a', '#93e0c8', '#f9a3c3'], cream = '#fbeed2';
   // クリームの波: もこもこした輪で、目印とワッフルを囲む
   const wave = (dir, r) => {
     const frame = tangentFrame(dir, rand(0, TAU)), bumps = Math.round(r * 42), n = bumps * 10;
@@ -1087,7 +1088,7 @@ function drawSweetsGround(isBare) {
       const a = i / n * TAU, d = r + 0.034 * Math.abs(Math.sin(a * bumps / 2)) + 0.012 * Math.sin(a * 2);
       const p = aroundGround(dir, frame, d, a), clear = nearTrack(p).distance > CRAYON_CLEAR + 0.01;   // 線路にかかる所は描かない
       if (clear) run.push(p);
-      if (i === n || !clear) { crayon(lineLayer, run, 0.02, tint(muted('#fbeed2'), 0.02)); run = []; }
+      if (i === n || !clear) { crayon(lineLayer, run, 0.02, tint(muted(cream), 0.02)); run = []; }
     }
   };
   drawWideAreas([0.22, 0.27], (dir, r) => {   // ワッフル: 丸い生地に、格子の線
@@ -1105,27 +1106,29 @@ function drawSweetsGround(isBare) {
     placed.push({ dir: area.dir, r: r + 0.03 });   // 波とその内側には、ほかの絵を描かない
   }
   scatter(40, [0.066, 0.097], (dir, r) => {   // 包み紙のキャンディ: 丸い飴の両端に、ひねった包み紙
-    const color = pick(['#8fd6f2', '#fbe07a', '#93e0c8', '#f9a3c3']), frame = tangentFrame(dir, rand(0, TAU));
+    const color = pick(candyColors), frame = tangentFrame(dir, rand(0, TAU));
     const stroke = (points, width, c) => crayonAt(dir, frame, points.map(([x, y]) => [x * r, y * r]), width, muted(c));
     for (const s of [-1, 1]) stroke([[s * 0.42, 0], [s * 0.93, 0.36], [s * 0.85, 0], [s * 0.93, -0.36], [s * 0.42, 0]], 0.016, color);
     scribbleDot(dir, r * 0.47, color);
-    stroke([[-0.17, 0.36], [0, 0.08], [0.17, -0.36]], 0.014, '#fbeed2');
+    stroke([[-0.17, 0.36], [0, 0.08], [0.17, -0.36]], 0.014, cream);
   });
   scatter(70, [0.055, 0.08], (dir, r) => {   // 粒チョコ: 塗っていない所に、短い棒を数本ずつ
     const frame = tangentFrame(dir, rand(0, TAU));
     for (let i = 0; i < 5; i++) {
       const at = aroundGround(dir, frame, r * rand(0.6, 0.8), (i + rand(-0.2, 0.2)) / 5 * TAU), f = tangentFrame(at, rand(0, TAU));
-      crayonAt(at, f, [[-0.015, 0], [0.015, 0]], 0.017, muted(pick(['#8fd6f2', '#fbe07a', '#93e0c8', '#f9a3c3', '#fbeed2'])));
+      crayonAt(at, f, [[-0.015, 0], [0.015, 0]], 0.017, muted(pick([...candyColors, cream])));
     }
   }, isBare);
 }
 function drawSpaceGround() {
-  // 軌道: 発射台を囲む点線の輪に、小さな惑星を 3 つ載せる。小物を置かずに空けた所に収め、隠れないようにする
-  const orbit = 0.27, pad = tangentFrame(landmark.dir, rand(0, TAU)), onOrbit = (turn) => aroundGround(landmark.dir, pad, orbit, turn * TAU);
-  for (let i = 0; i < 21; i++) crayon(lineLayer, [0, 0.28, 0.56].map((k) => onOrbit((i + k) / 21)), 0.014, tint(muted('#a9e2f5'), 0.03));
-  [['#f0a35a', 0.04], ['#e583ad', 0.03], ['#58b9c9', 0.035]].forEach(([color, r], i) => scribbleDot(onOrbit((i + rand(-0.2, 0.2)) / 3), r, color));
+  const planetColors = ['#f0a35a', '#e583ad', '#58b9c9'];   // 軌道の小さな惑星と、輪のある惑星
+  // 軌道: 発射台を囲む点線の輪に、小さな惑星を 3 つ載せる。台座のすぐ外だと足元に張り付いて見えるので離し、まわりの小物に少し重なるのは許す
+  const orbit = 0.35, pad = tangentFrame(landmark.dir, rand(0, TAU)), onOrbit = (turn) => aroundGround(landmark.dir, pad, orbit, turn * TAU);
+  for (let i = 0; i < 28; i++) crayon(lineLayer, [0, 0.28, 0.56].map((k) => onOrbit((i + k) / 28)), 0.014, tint(muted('#a9e2f5'), 0.03));
+  [0.04, 0.03, 0.035].forEach((r, i) => scribbleDot(onOrbit((i + rand(-0.2, 0.2)) / 3), r, planetColors[i]));
+  placed.push({ dir: landmark.dir, r: orbit + 0.04 });   // 輪とその内側には、ほかの絵を描かない
   drawWideAreas([0.24, 0.3], (dir, r, i) => {   // 輪のある惑星: 縞のある丸に、斜めの輪。輪の奥側は丸に隠す
-    const [color, stripe, ring] = [['#f0a35a', '#f8d59a', '#fbf1d0'], ['#e583ad', '#f7c3d8', '#a9e2f5'], ['#58b9c9', '#a8e4e4', '#ffe28a']][i].map(muted);
+    const [color, stripe, ring] = [planetColors[i], ...[['#f8d59a', '#fbf1d0'], ['#f7c3d8', '#a9e2f5'], ['#a8e4e4', '#ffe28a']][i]].map(muted);
     const frame = tangentFrame(dir, rand(0, TAU)), body = r * 0.56;
     hatchShape(dir, frame, body, () => body, 0.03, color, color);
     for (const y of [-0.5, 0.45]) crayonAt(dir, frame, [-0.8, -0.4, 0, 0.4, 0.8].map((x) => [x * body, (y - 0.12 * (1 - x * x)) * body]), 0.017, stripe);
@@ -1222,7 +1225,7 @@ function buildCar(put, [roof, band], { window }, last) {
 }
 function buildTrain({ train, night }) {
   cars.forEach((car) => disposeGroup(car.group));
-  const wheelGeometry = buildWheel(train.trim === '#fff6e4' ? train.chimney : train.trim);   // クリーム色の印は木地に紛れるので、煙突の色にする
+  const wheelGeometry = buildWheel(train.mark ?? train.trim);
   cars = [1, 0, -1].map((place, i) => {
     const group = new THREE.Group(), body = new THREE.Group(), bins = newBins(), put = blockKit(bins, new THREE.Matrix4(), 1, night);
     if (i === 0) buildEngine(put, train);
@@ -1272,7 +1275,7 @@ function updateSmoke(dt, moved) {
   const m = new THREE.Matrix4(), position = vec();
   puffs.forEach(({ up, drift, radius, rise, age, life }, i) => {
     const t = age / life, size = radius * smooth(t, -0.12, 0.35) * (1 - smooth(t, 0.55, 1));
-    position.copy(up).multiplyScalar(1.2 + rise * (1 - (1 - t) ** 1.6)).addScaledVector(drift, t);
+    position.copy(up).multiplyScalar(1.2 + rise * (1 - (1 - t) ** 1.6)).addScaledVector(drift, t);   // 1.2 は惑星の中心から煙突の先までの距離
     smoke.setMatrixAt(i, m.makeScale(size, size, size).setPosition(position));
   });
   smoke.count = puffs.length;
@@ -1285,7 +1288,7 @@ const landmarkUp = upAt(LANDMARK_ELEVATION);   // 目印を置く向き（カメ
 const lastTurn = new THREE.Quaternion();   // 前のコマの、目印の構図から汽車を追う構図までの回転
 
 // 汽車の位置 x で、その構図になっている度合い（0〜1。移る途中は中間の値）
-const viewAmount = (x, { from, to, move }) => THREE.MathUtils.smootherstep(x, from - move, from) - THREE.MathUtils.smootherstep(x, to, to + move);
+const viewAmount = (x, { from, to, move }) => smootherstep(x, from - move, from) - smootherstep(x, to, to + move);
 // 地表の点 up を worldUp に、そこでの向き front を画面の右（yaw だけ奥・手前へ振る）に向ける、惑星の回転
 function planetPose(up, front, worldUp, yaw) {
   const basis = (x, y) => new THREE.Matrix4().makeBasis(x, y, x.clone().cross(y));
@@ -1294,9 +1297,9 @@ function planetPose(up, front, worldUp, yaw) {
 }
 function updateView() {
   const s = travel + CAR_PITCH;   // 機関車の位置
-  const laps = THREE.MathUtils.euclideanModulo((s - landmark.front) / trackLength + 1, VIEW_LAPS) - 1;   // 目印の正面から数えた周。目印の構図の途中（0 の前後）で値が飛ばないよう、-1 から数える
+  const laps = euclideanModulo((s - landmark.front) / trackLength + 1, VIEW_LAPS) - 1;   // 目印の正面から数えた周。目印の構図の途中（0 の前後）で値が飛ばないよう、-1 から数える
   const landmarkAmount = viewAmount(laps, LANDMARK_VIEW), closeAmount = viewAmount(laps, CLOSE_VIEW);
-  const trainUp = upAt(THREE.MathUtils.lerp(TRAIN_ELEVATION, CLOSE_ELEVATION, closeAmount));   // 機関車を置く向き（カメラから見て。機関車に寄るときだけ変える）
+  const trainUp = upAt(lerp(TRAIN_ELEVATION, CLOSE_ELEVATION, closeAmount));   // 機関車を置く向き（カメラから見て。機関車に寄るときだけ変える）
   const yaw = -YAW_SWAY * DEG * Math.sin(laps * TAU);
   // 汽車を追う構図では、先頭の機関車の、ならした進む向きに合わせる。目印の構図では、目印を軸に惑星を回し、目印のまわりを回り込んで見せる
   const up = trackPoint(s);
