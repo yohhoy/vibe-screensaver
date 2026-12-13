@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeVertices, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randIn, randInt, randIntIn, pick, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+const { TAU, clamp, rand, randIn, randInt, randIntIn, pick, randomInterval, seededRandom, sideRandom, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さの単位は惑星の半径。惑星の中心が原点で、カメラは +z の側にある。
@@ -79,6 +79,15 @@ const SMOKE_TRAIL = 0.5;          // たなびく長さ。玉の寿命はこの�
 const SMOKE_LIFE = [1.3, 4];      // 寿命の範囲（秒）
 const SMOKE_RADIUS = [0.028, 0.046];
 const SMOKE_RISE = [0.17, 0.26];  // 消えるまでに昇る高さ
+
+// 隠し要素（外れた連結）。shake・hop・notice・start・rest は秒
+// interval: 現れる間隔 [指数分布の平均, 下限, 上限]（秒）、shake: 外れる前に編成がガタガタ揺れる時間、rattle: その揺れの最大（左右の傾き・前後の傾き 度、跳ねる高さ）と速さ（回/秒）、
+// hop: 外れるときとつなぐときに、客車の前が跳ねて下りるまでの時間、tilt: 跳ねる角度（度）、drag: 外れた客車の減速（距離/秒²。小さいと、跳ねている間に輪が棒から離れない）、
+// gap: 機関車が離れる距離、brake: 機関車が止まるまでの距離、notice: 止まってから戻り始めるまで、back: 戻る速さ（外れたときの速さに掛ける）、
+// start: 戻り始めに速さが乗るまでの時間、touch: 客車の手前で速さを落とし始める距離の目安、
+// jolt: つないだときに客車が押される距離、rest: つないでから走り出すまで
+const UNCOUPLE = { interval: [600, 300, 1200], shake: 1.6, rattle: { roll: 3, pitch: 1.2, lift: 0.004, rate: 5.5 }, hop: 0.55, tilt: 10, drag: 0.2, gap: CAR_PITCH * 2, brake: 0.1, notice: 2.0, back: 0.65, start: 0.6, touch: 0.08,
+  jolt: 0.009, rest: 0.9 };
 
 // 線路。テニスボールの縫い目の形
 const SEAM = 0.25;                // 縫い目のうねりの大きさ（0 で大円、0.5 に近いほど隣の線路に近づく）
@@ -1193,13 +1202,14 @@ function buildWheel(color) {
 function putHitch(put) {
   const x = 1.04 * Math.sin(CAR_PITCH / 2) + 0.005;   // 1.04 は惑星の中心から連結までの距離。0.005 は、棒を輪の縁に食い込ませないぶん
   put(box(x - 0.07, 0.01, 0.03, 0.004), WOOD_DARK, -(x + 0.102) / 2, 0.027, 0);
+  put(box(0.036, 0.024, 0.026, 0), WOOD_DARK, -0.079, 0.023, 0);   // 台と板をつなぐ角材（板は球面に沿って台より下がり、隙間が空く）
   put(cylinder(0.0085, 0.034, 0.0085, 0.003), WOOD_DARK, -x, 0.03, 0);
 }
 function buildEngine(put, { body, trim, chimney, window }) {
   put(box(0.2, 0.024, 0.098), WOOD_DARK, 0, 0.036, 0);
   put(cylinder(0.041, 0.122, 0.041, 0.005), body, 0.092, 0.1, 0, { rz: Math.PI / 2 });      // ボイラー
   put(cylinder(0.044, 0.014, 0.044, 0.004), trim, 0.1, 0.1, 0, { rz: Math.PI / 2 });
-  put(cylinder(0.043, 0.01, 0.043, 0.003), trim, 0.038, 0.1, 0, { rz: Math.PI / 2 });
+  put(cylinder(0.044, 0.01, 0.044, 0.003), trim, 0.038, 0.0965, 0, { rz: Math.PI / 2 });   // 中心をボイラーに揃える（ボイラーは前にあるぶん、球面に沿って下がる）
   put(box(0.078, 0.1, 0.1, 0.008), WOOD_LIGHT, -0.057, 0.058, 0);                                   // 運転台
   put(box(0.1, 0.018, 0.122, 0.008), body, -0.057, 0.157, 0);
   for (const z of [0.0495, -0.0495]) put.lit(box(0.04, 0.036, 0.004, 0.001), window, -0.057, 0.107, z);
@@ -1209,7 +1219,7 @@ function buildEngine(put, { body, trim, chimney, window }) {
   put(ball(0.021), trim, 0.016, 0.142, 0);
   put(cylinder(0.017, 0.012, 0.017, 0.003), WOOD, 0.11, 0.104, 0, { rz: Math.PI / 2 });       // 前照灯
   put.lit(ball(0.0135), '#fff2b8', 0.111, 0.104, 0);
-  put(box(0.016, 0.026, 0.11, 0.005), trim, 0.1, 0.028, 0);
+  put(slab([[0, 0], [0.045, 0], [0.014, 0.034], [0, 0.034, 0.001]], 0.1, 0.004, 0.006), trim, 0.092, 0.03, 0);   // カウキャッチャー。上辺を台の上面に揃える
   putHitch(put);
   put.halo(0.12, '#a08a50', 2.2, 0.36);
 }
@@ -1244,9 +1254,10 @@ function buildTrain({ train, night }) {
   });
 }
 function updateTrain() {
-  cars.forEach(({ group, body, wheels, offset }) => {
-    const s = travel + offset, up = trackPoint(s), side = trackTangent(s).cross(up).normalize();
+  cars.forEach(({ group, body, wheels, offset }, i) => {
+    const s = travel + offset + (i === 0 && uncouple ? uncouple.gap : 0), up = trackPoint(s), side = trackTangent(s).cross(up).normalize();
     group.matrix.makeBasis(up.clone().cross(side), up, side).setPosition(up);
+    if (uncouple) group.matrix.multiply(carRattle(i));
     const a = s / JIGGLE.length * TAU;   // 線路の位置で決まる揺れなので、前の車両から順に伝わる
     body.rotation.x = JIGGLE.roll * Math.sin(a) * Math.sin(a * 0.37);
     body.position.y = JIGGLE.lift * Math.abs(Math.sin(a * 0.71));
@@ -1262,12 +1273,12 @@ smoke.castShadow = true;
 smoke.frustumCulled = false;
 planet.add(smoke);
 
+// moved は機関車が進んだ距離（後ろ向きは負）
 function updateSmoke(dt, moved) {
   const pace = speedNow * trackLength / LAP_SECONDS;
-  for (smokeCarry += moved; smokeCarry >= SMOKE_INTERVAL; smokeCarry -= SMOKE_INTERVAL) {
+  for (smokeCarry += Math.abs(moved); smokeCarry >= SMOKE_INTERVAL; smokeCarry -= SMOKE_INTERVAL) {
     if (puffs.length >= SMOKE_MAX) continue;
-    const s = travel + CAR_PITCH + 0.068 - (smokeCarry - SMOKE_INTERVAL);   // 煙突の位置
-    const up = trackPoint(s);
+    const up = trackPoint(travel + (uncouple?.gap ?? 0) + CAR_PITCH + 0.068 - Math.sign(moved) * (smokeCarry - SMOKE_INTERVAL));   // 煙突の位置
     puffs.push({ up, drift: tangentFrame(up, rand(0, TAU)).u.multiplyScalar(rand(0, 0.035)), radius: randIn(SMOKE_RADIUS), rise: randIn(SMOKE_RISE), age: 0,
       life: clamp(SMOKE_TRAIL / pace, ...SMOKE_LIFE) * rand(0.85, 1.15) });
   }
@@ -1295,9 +1306,11 @@ function planetPose(up, front, worldUp, yaw) {
   const flat = front.clone().addScaledVector(up, -front.dot(up)).normalize();
   return new THREE.Quaternion().setFromRotationMatrix(basis(vec(1, 0, 0).applyAxisAngle(worldUp, yaw), worldUp).multiply(basis(flat, up).transpose()));
 }
+// 目印の正面から数えた、機関車の周。目印の構図の途中（0 の前後）で値が飛ばないよう、-1 から数える
+const viewLaps = () => euclideanModulo((travel + CAR_PITCH - landmark.front) / trackLength + 1, VIEW_LAPS) - 1;
 function updateView() {
-  const s = travel + CAR_PITCH;   // 機関車の位置
-  const laps = euclideanModulo((s - landmark.front) / trackLength + 1, VIEW_LAPS) - 1;   // 目印の正面から数えた周。目印の構図の途中（0 の前後）で値が飛ばないよう、-1 から数える
+  const s = travel + CAR_PITCH;   // 機関車の位置（連結が外れている間は、つながっていればいるはずの位置。カメラは客車に合わせて止まる）
+  const laps = viewLaps();
   const landmarkAmount = viewAmount(laps, LANDMARK_VIEW), closeAmount = viewAmount(laps, CLOSE_VIEW);
   const trainUp = upAt(lerp(TRAIN_ELEVATION, CLOSE_ELEVATION, closeAmount));   // 機関車を置く向き（カメラから見て。機関車に寄るときだけ変える）
   const yaw = -YAW_SWAY * DEG * Math.sin(laps * TAU);
@@ -1327,6 +1340,50 @@ function updateView() {
   camera.lookAt(target);
 }
 
+// ---- 隠し要素（外れた連結） ----
+// カメラの基準の travel は客車に合わせて止め、機関車だけを uncouple.gap だけ先へ離す
+const uncoupleRandom = sideRandom();
+let uncouple = null;         // 外れている間の状態 { t（外れてからの秒数。負なら外れる前の揺れ）, pace（外れたときの速さ。距離/秒）, gap（機関車が客車から離れている距離）, lift（客車の前の跳ね 0〜1）, since（つないでからの秒数。負ならつなぐ前）}。無ければ null
+let uncoupleWait = randomInterval(UNCOUPLE.interval, uncoupleRandom);   // 次に外れるまでの秒数
+
+function startUncouple() {
+  if (uncouple || isFading()) return;
+  uncouple = { t: -UNCOUPLE.shake, pace: speedNow * trackLength / LAP_SECONDS, gap: 0, lift: 0, since: -1 };
+  uncoupleWait = randomInterval(UNCOUPLE.interval, uncoupleRandom);
+}
+// 外れてからつなぎ直すまでを dt 秒進め、機関車が進んだ距離を返す
+function updateUncouple(dt) {
+  const { hop, drag, gap, brake, notice, back, start, touch, rest } = UNCOUPLE, u = uncouple, { pace } = u;
+  // 速さ v で end 秒まで走り、そこから距離 d で止まるときの、t 秒後の位置
+  const glide = (t, end, d, v = pace) => {
+    const k = clamp((t - end) * v / (2 * d), 0, 1);
+    return v * Math.min(t, end) + d * k * (2 - k);
+  };
+  const coast = pace * pace / (2 * drag);   // 客車が惰性で走る距離
+  const runEnd = (coast + gap - brake) / pace, stop = runEnd + 2 * brake / pace;   // 機関車がブレーキをかける時刻と、止まる時刻
+  const before = u.t, t = u.t += dt, oldGap = u.gap;
+  const moved = glide(t, 0, coast) - glide(before, 0, coast);
+  // 戻る。客車より touch / 4 だけ先で止まるつもりで速さを落とし、半分の速さを残して当てる
+  const v = pace * back, b = Math.max(0, t - stop - notice);
+  const returned = glide(b < start ? b * b / (2 * start) : b - start / 2, (gap - touch * 0.75) / v, touch, v);
+  travel = (travel + moved) % (trackLength * VIEW_LAPS);
+  u.gap = Math.max(0, glide(t, runEnd, brake) - glide(t, 0, coast) - returned);
+  u.since = t - stop - notice - start / 2 - (gap + touch / 4) / v;
+  const jump = b === 0 ? t / hop : 0.7 * Math.max(0, 1 - u.gap / 0.04) + Math.max(0, u.since) / hop;   // 跳ねの進み具合。つなぐときは、輪が棒に当たる手前から、近づくのに合わせて上げる
+  u.lift = 1 - Math.abs(2 * clamp(jump, 0, 1) - 1) ** 3;   // 途中で止めずに下ろす（止めると浮いて見える）
+  if (u.since >= rest) speedNow = 0;   // ここから、ふだんの加速で走り出す
+  return moved + u.gap - oldGap;
+}
+// i 両目の、外れる前のガタガタした揺れと、先頭の客車の前の跳ね、つないだときに客車が押される揺れ。後ろの車輪が地面に付く所を軸に傾ける
+function carRattle(i) {
+  const { shake, rattle, hop, tilt, jolt } = UNCOUPLE, { t, lift, since } = uncouple;
+  const amount = smooth(t, -shake, -shake * 0.2) * (1 - smooth(t, 0, hop * 0.6)), a = t * rattle.rate * TAU + i * 2;   // だんだん大きく揺れ、外れると収まる
+  const roll = rattle.roll * amount * Math.sin(a), pitch = rattle.pitch * amount * Math.sin(a * 1.37) + (i === 1 ? lift * tilt : 0);
+  const late = i > 0 ? Math.max(0, since - (i - 1) * 0.09) : 0, push = -jolt * Math.exp(-late * 6) * Math.sin(late * 18);   // 後ろの客車へ遅れて伝わる
+  return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(roll * DEG, 0, pitch * DEG))
+    .setPosition(push - WHEEL.x, rattle.lift * amount * Math.abs(Math.sin(a * 0.8)), 0).multiply(new THREE.Matrix4().makeTranslation(WHEEL.x, 0, 0));
+}
+
 // ---- シーン切替 ----
 const sceneNameEl = document.getElementById('scene-name');
 function setLight(light, { color, intensity, dir }) {
@@ -1350,6 +1407,7 @@ function setScene(index) {
   travel = landmark.front - CAR_PITCH + randIn(START_RANGE) * trackLength;
   smokeCarry = 0;
   puffs = [];
+  uncouple = null;
   for (let t = 0; t < SMOKE_LIFE[1]; t += 1 / 30) advance(1 / 30);   // 煙がたなびいている状態から始める
   sceneNameEl.textContent = s.name;
 }
@@ -1363,6 +1421,8 @@ function setSpeed(value) {
 // ---- メインループ ----
 // 汽車と煙を dt 秒進める
 function advance(dt) {
+  if (uncouple?.since < UNCOUPLE.rest) return updateSmoke(dt, updateUncouple(dt));
+  if (uncouple && speedNow > speed * 0.9) uncouple = null;   // 元の速さに戻るまでは、次を外さない
   speedNow += (speed - speedNow) * (1 - Math.exp(-dt / SPEED_EASE));
   const moved = dt * speedNow * trackLength / LAP_SECONDS;
   travel = (travel + moved) % (trackLength * VIEW_LAPS);
@@ -1377,6 +1437,8 @@ function tick(now) {
   // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
   const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
   last = now;
+  // 隠し要素が自然に現れるのを待つ。目印の構図では、全体の構図に戻るまで外さない
+  if (!uncouple && (uncoupleWait -= dt) <= 0 && viewAmount(viewLaps(), LANDMARK_VIEW) === 0) startUncouple();
   advance(dt);
   updateTrain();
   updateView();
@@ -1394,6 +1456,7 @@ setupControls({
     down: () => setSpeed(speed / SPEED_STEP),
     level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
   },
+  keys: { KeyC: startUncouple },   // 隠し要素の外れた連結（操作ガイドには表示しない）
   onResize() {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();

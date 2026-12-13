@@ -50,6 +50,7 @@ export const HIDDEN = {
   dominoes: 'startStall',
   prismtower: 'startRadiometer',
   pixelcity: 'startWeather',
+  trainplanet: 'startUncouple',
 };
 
 // kind（'scenes'・'presets'）を選べる作品の名前を「・」でつなぐ（使い方やエラーの表示用）
