@@ -1,0 +1,1392 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Leaky Kitchen</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<!-- 右上の再生位置は、操作ガイドと同時に出し、同じときに消す -->
+<style>body.idle #position { opacity: 0; }</style>
+</head>
+<body>
+<div id="hud">
+  <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める</span>
+  <span class="touch-only">上下スワイプ: テンポ</span>
+</div>
+<!-- 右下に常に出す、音を出す・止めるボタン -->
+<button id="sound" aria-label="音を出す" style="position: fixed; right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom)); width: 64px; height: 64px; padding: 10px; border: 0; border-radius: 50%;
+  background: rgba(0,0,0,0.45); opacity: 0.5; cursor: pointer">
+  <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="#f6ead6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="on" style="display: none"><path d="M3 9.5h3.5L11 5.5v13l-4.5-4H3z" fill="#f6ead6"/>
+      <path d="M14.5 9a4 4 0 0 1 0 6"/><path d="M17 6.5a7.5 7.5 0 0 1 0 11"/></g>
+    <g class="off"><path d="M8 10h2.5l4-3.2v10.4l-4-3.2H8z" fill="#f6ead6"/>
+      <circle cx="12" cy="12" r="10.2"/><path d="M7 7l10 10" stroke="#2a2622" stroke-width="4"/><path d="M4.8 4.8l14.4 14.4"/></g>
+  </svg>
+</button>
+<!-- 右上の再生位置 -->
+<div id="position" style="position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
+  pointer-events: none; font: 12px/1.5 ui-monospace, Menlo, monospace; color: #eee; text-align: right; white-space: pre;
+  background: rgba(0,0,0,0.45); padding: 6px 10px; border-radius: 4px; transition: opacity 0.6s ease"></div>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, randInt, randExp, seededRandom, sideRandom, gray, IS_TOUCH, setupControls } = Common;
+
+// ---- 設定 ----
+// 曲（長さの単位は 16 分音符。1 小節が 16）
+const BAR = 16;
+const UNIT = 2 * BAR;                // 和音を替える区切り
+const CHORDS = ['G', 'G', 'C', 'C', 'D', 'G'];   // 一巡の和音（UNIT ごと）
+const CYCLE = UNIT * CHORDS.length;
+const CYCLES_PER_WAVE = 5;           // 積み上げ 1 巡 → 役が休む 3 巡 → 静かな 1 巡
+
+// 役（part）。同時に漏れる役の数が MAX_PARTS を超えたら、後ろのものから休ませる
+// notes: 和音ごとの高さ（MIDI。無ければ鳴らない）、every: 落ちる間隔（数か、和音ごと）、offset: ずれ、gain: 大きさ、pan: 左右（-1〜1）
+const PARTS = [
+  { id: 'low',    kind: 'pot',    notes: { G: 43, C: 48, D: 50 }, every: { G: 32, C: 16, D: 16 }, offset: 0, gain: 0.67, pan: 0 },
+  { id: 'mid1',   kind: 'bottle', notes: { G: 67, C: 67, D: 69 }, every: 8,  offset: 0,  gain: 0.75, pan: 0.3 },
+  { id: 'mid2',   kind: 'bottle', notes: { G: 71, C: 72, D: 74 }, every: 8,  offset: 4,  gain: 0.68, pan: -0.4 },
+  { id: 'low2',   kind: 'pot',    notes: { G: 50 },               every: 32, offset: 16, gain: 0.55, pan: -0.15 },
+  { id: 'puddle', kind: 'puddle', notes: { G: 55, C: 55, D: 55 }, every: 16, offset: 8,  gain: 0.42, pan: 0.1 },
+  { id: 'mel1',   kind: 'bottle', notes: { G: 79, C: 79, D: 79 }, every: 8,  offset: 1,  gain: 0.42, pan: 0.6 },
+  { id: 'can',    kind: 'can',    notes: { G: 74, C: 76, D: 74 }, every: 4,  offset: 2,  gain: 0.36, pan: -0.6 },
+  { id: 'mel2',   kind: 'bottle', notes: { G: 83, C: 84, D: 81 }, every: 8,  offset: 5,  gain: 0.42, pan: 0.5 },
+  { id: 'cup',    kind: 'cup',    notes: { G: 86, C: 88, D: 86 }, every: 12, offset: 11, gain: 0.42, pan: 0.75 },
+];
+const FIRST_PARTS = ['low', 'low2', 'mid1'];             // 曲の初めに鳴っている役
+const QUIET_PARTS = ['low', 'low2', 'mid1', 'mel2'];     // 静かな一巡で鳴っている役
+const ADD_ORDER = ['mid2', 'puddle', 'can', 'mel1', 'mel2', 'cup'];   // 積み上げる順番
+const NEVER_REST = ['low', 'mid1'];                      // 休ませない役（拍と和音が分からなくなるため）
+
+const MAX_PARTS = 7;                 // 同時に漏れる役の数の上限
+
+// 強度（四分音符の BPM）。1 回の操作で BPM_STEP ずつ足し引きする
+const MIN_BPM = 50, MAX_BPM = 120, START_BPM = 80, BPM_STEP = 10;
+
+// 音
+const SR = 48000;                    // 音を作るときの標本化周波数
+const VARIATIONS = 3;                // 1 つの器ごとに作っておく音の数（1 滴ごとに選ぶ）
+const HIT_JITTER_SEC = 0.004;        // 当たる時刻の揺れ（標準偏差）
+const HIT_GAIN = [0.82, 1.05];       // 1 滴ごとの大きさの揺れ
+const LOOKAHEAD_SEC = 2;             // 先に組んでおく音の長さ。タブが隠れるとタイマーが 1 秒おきになるので、それより長くする
+const AUDIO_LATENCY = 0.05;          // 組んだ音を鳴らすまでの余裕（秒）
+const MASTER_GAIN = 0.89;            // 全体の大きさ（2 ほどを超えると頭が切れる）
+const REVERB = { t60: 1.1, cutoff: 3000, wet: 0.2 };   // 部屋の響き。長さ（秒）・高い音を削る高さ（Hz）・混ぜる量
+
+// 器の音。種類ごとの、作る長さ（seconds）と響き・水音の値。
+// splash: 水がつぶれる・散る雑音 [低い端 Hz, 高い端 Hz, 長さ（60dB 落ちる秒）, 大きさ, 始まり（秒）, 始まりの揺れ（秒）]
+// 瓶以外は、たたかれた固い物として作る
+//   modes: 響き [倍率, 大きさ, 中心で強いか]
+//   damp: 減り方 c = damp[0] + damp[1]・ω²（振幅は e^(-ct/2)）。値の組で素材らしさが決まる
+//   contact: 滴が押す時間（秒）。長いほどやわらかい当たりになる。sharp: 触れた瞬間の短い力の割合
+//   pair: 重ねる近い高さの比（うなり）。glide: 鳴り始めに高くする割合
+const VOICES = {
+  pot: {
+    seconds: 2.6, damp: [5.5, 1.2e-6], contact: 0.0025, sharp: 0.4, pair: 1.004, glide: 0.012,
+    modes: [[1, 1, 1], [2, 0.6, 0], [3.03, 0.4, 0], [4.6, 0.25, 1], [5.9, 0.2, 0], [7.7, 0.14, 0], [10.3, 0.1, 1]],
+    splash: [[1500, 6000, 0.016, 0.09]],
+  },
+  can: {
+    seconds: 0.8, damp: [14, 7e-7], contact: 0.001, sharp: 0.45, pair: 1.006, glide: 0,
+    modes: [[1, 1, 1], [2.08, 0.6, 0], [3.41, 0.5, 0], [3.89, 0.45, 1], [4.99, 0.3, 0], [5.95, 0.25, 0], [8.72, 0.15, 1]],   // 縁を留めた丸い板の倍率
+    splash: [[2500, 9000, 0.018, 0.13], [4000, 10000, 0.008, 0.03, 0.035, 0.01], [4000, 10000, 0.008, 0.03, 0.058, 0.01], [4000, 10000, 0.008, 0.03, 0.09, 0.01]],
+  },
+  cup: {
+    seconds: 0.6, damp: [30, 6e-8], contact: 0.0006, sharp: 0.5, pair: 1.003, glide: 0,
+    modes: [[1, 1, 0], [1.52, 0.25, 0], [2.74, 0.5, 0], [4.6, 0.35, 0], [6.9, 0.2, 0]],
+    splash: [[3000, 10000, 0.012, 0.11], [4000, 10000, 0.008, 0.025, 0.04], [4000, 10000, 0.008, 0.025, 0.07]],
+  },
+  puddle: {                            // テーブルの板と、その上の浅い水
+    seconds: 0.5, damp: [80, 1e-6], contact: 0.0015, sharp: 0.4, pair: 1, glide: 0,
+    modes: [[1, 1, 1], [2.765, 0.55, 0], [5.404, 0.35, 1], [8.933, 0.2, 0]],   // 両端が自由な棒の倍率
+    splash: [[1000, 5500, 0.055, 0.42, 0.001]],
+    spray: { count: 7, gain: [0.03, 0.11], start: 0.02, spread: 0.04 },        // 遅れて散る粒（spread は散る時間の平均（秒））
+  },
+  bottle: {
+    seconds: 0.75,
+    splash: [[2500, 8000, 0.008, 0.07]],
+    bubbleDelay: 0.024,                                // 着水から泡が鳴るまでの、くぼみが育つ間（秒）
+    bubble: { ratio: 1.86, t60: 0.1, gain: 0.55 },     // 泡
+    echo: { count: 3, gap: 0.021, decay: 0.3 },        // 泡の音の、筒の中での跳ね返り
+    air: [[1, 0.5, 0.9], [3.02, 0.22, 0.16], [5.05, 0.12, 0.06]],   // 水面より上の空気の響き [倍率, 長さ（秒）, 大きさ]。音程はこれで聴かせる
+    glass: [[6.3, 0.6, 0.05], [9.7, 0.35, 0.025]],                  // ガラスの響き（同じ並び）
+    fizz: { hz: 4600, t60: 0.03, gain: 0.2 },          // 実際の滴に近い、高く短い泡。hz は D5 の瓶での高さ
+  },
+};
+const BUBBLE_RISE = 0.1;             // 泡の高さの上がり方 ξ（f(t) = f0(1 + ξβt)、β は減衰の速さ）
+
+// 背景の雨
+const RAIN = {
+  seconds: 40,                       // 繰り返す長さ
+  gain: 0.34,                        // 大きさ（曲より 12 LU ほど小さくなる）
+  farBands: [0.6, 1, 1],             // 遠くの雨の、低い・中ほど・高い音の強さ（境目は 700・1800Hz）。低いほうが強いと、流れる水に聞こえる
+  swell: 0.08,                       // 遠くの雨の、ゆっくりした強まり弱まりの幅
+  dropsPerSec: 600,                  // 近くに落ちる粒の数
+  dropMm: [0.8, 0.35],               // 粒の直径（mm）。最小と、それを超える分の平均（大きい粒ほど少ない指数分布）
+  dropHz: 3600,                      // 直径 1mm の粒の高さ（Hz）。直径に反比例する
+  dropCycles: 1,                     // 粒の音が消えるまでの振動の回数の目安。多いと音程が残り、流れる水の泡に聞こえる
+  dropMix: 0.36,                     // 遠くの雨に対する、近くの粒の大きさ。1 に近づくと、揚げ物のはぜる音に聞こえる
+};
+
+// 絵。長さの単位は 10cm。テーブルの上面が y = 0、カメラは +z の側、窓は -z の側にある
+const CAM_FOV = 30;
+// 構図。カメラの位置（from）と見る点（to）。aspect: 器がちょうど収まる画面の比率で、これより細い画面では、その分だけ引く
+const VIEWS = {
+  wide: { from: [0.35, 5.4, 16.4], to: [0.35, 1.6, 0], aspect: 16 / 9 },
+  tall: { from: [0, 17, 29.5], to: [0, 2.2, 1.5], aspect: 9 / 16 },
+};
+
+// 音源の置き場所と大きさ（x: 右、z: 手前、r: 半径、h: 高さ、level: 瓶の水面の高さ）
+// handle: 鍋の柄（'loops' は両手、数は片手の柄の向き（rad。0 が +x、正が手前））、turn: 留め具の向き（rad）
+// shape: 瓶の形（BOTTLES）、paint: 缶の [地, 帯] の色
+// tall: 縦長の画面で替える値（spin: 器ごと回す角度（rad。正の向きは handle と同じ））
+const PLACES = {
+  'pot:43': { x: 0, z: -1.45, r: 1.4, h: 1.35, handle: 'loops', tall: { x: 0.2, z: -0.2 } },
+  'pot:48': { x: -1.7, z: 1.95, r: 1.15, h: 1.15, handle: 2.35, tall: { x: -1.9, z: 3.2, spin: -0.4 } },
+  'pot:50': { x: 1.5, z: 2.2, r: 1, h: 1.05, handle: 1.1, tall: { x: 1.4, z: 4, spin: 0.75 } },
+  'puddle:55': { x: -0.35, z: 4.65, r: 0.95, tall: { x: -1.6, z: 8.4 } },
+  'bottle:67': { x: 2.75, z: -2.1, shape: 'wine', level: 1.15, tall: { x: 1.8, z: -2.4 } },
+  'bottle:69': { x: 3.9, z: -2.75, shape: 'wine', level: 1.75, tall: { x: 3, z: -3 } },
+  'bottle:71': { x: -5, z: -1.6, shape: 'swing', level: 1, turn: 0.5, tall: { x: -3.5, z: -2.6 } },
+  'bottle:72': { x: -3.9, z: -2.6, shape: 'swing', level: 1.35, turn: -0.2, tall: { x: -2.4, z: -3 } },
+  'bottle:74': { x: -2.75, z: -1.9, shape: 'swing', level: 1.75, turn: 0.2, tall: { x: -1.3, z: -2.6 } },
+  'bottle:79': { x: 5.1, z: -1.5, shape: 'milk', level: 1.43, tall: { x: 3.4, z: -1 } },
+  'bottle:81': { x: 3.15, z: 2.85, shape: 'jar', level: 0.5, turn: 0.4, tall: { x: 3.7, z: 2.5 } },
+  'bottle:83': { x: 4.3, z: 0.75, shape: 'jar', level: 0.72, turn: -0.1, tall: { x: 2.75, z: 1 } },
+  'bottle:84': { x: 4.65, z: 3.9, shape: 'jar', level: 0.95, turn: -0.5, tall: { x: 3.1, z: 4.7 } },
+  'can:74': { x: -5.75, z: 0.9, r: 0.56, h: 1.3, paint: ['#7f9a8c', '#e2d8bd'], tall: { x: -3, z: 0.2 } },
+  'can:76': { x: -4.3, z: 2.85, r: 0.5, h: 1.05, paint: ['#a9604f', '#e0d3b4'], tall: { x: -3.5, z: 1.8 } },
+  'cup:86': { x: 6.5, z: 0.2, r: 0.72, h: 0.72, tall: { x: 2.9, z: 7.7 } },
+  'cup:88': { x: 6.35, z: 2.5, r: 0.62, h: 0.64, tall: { x: 1.4, z: 9 } },
+};
+// 伏せて干した器の下に敷く布巾（w・d: 幅と奥行き、turn: 向き（rad）、stripe: 縁の線の色、tall: 縦長の画面で替える値。null なら敷かない）
+const CLOTHS = [
+  { x: 0, z: 0.35, w: 6, d: 7, turn: 0.05, stripe: '#7d93a6', tall: { x: -0.65, z: 1.75, w: 6.4, d: 7.2 } },
+  { x: -5.05, z: 2.1, w: 2.7, d: 3.9, turn: -0.14, stripe: '#a5655a', tall: null },
+  { x: 6.35, z: 1.35, w: 2.2, d: 4.6, turn: 0.08, stripe: '#7d93a6', tall: { x: 2.15, z: 8.35, w: 3.4, d: 3.1 } },
+];
+// 瓶の形。下から上へ、[半径, 高さ, 角の丸み]。tint は光が抜けたときの色
+const BOTTLES = {
+  wine: { tint: 0xb9d3a4, profile: [[0, 0], [0.4, 0, 0.06], [0.4, 2.25, 0.25], [0.15, 2.75, 0.25], [0.14, 3.37], [0.175, 3.38, 0.01], [0.175, 3.48, 0.01], [0.14, 3.5]] },
+  swing: { tint: 0xa9d3d6, profile: [[0, 0], [0.42, 0, 0.06], [0.42, 2.05, 0.3], [0.17, 2.55, 0.2], [0.155, 2.89], [0.2, 2.9, 0.02], [0.2, 3.03, 0.02], [0.155, 3.05]] },
+  milk: { tint: 0xe4ece8, profile: [[0, 0], [0.45, 0, 0.08], [0.45, 1.55, 0.3], [0.26, 2, 0.2], [0.26, 2.28], [0.32, 2.29, 0.04], [0.32, 2.43, 0.04], [0.27, 2.45]] },
+  jar: { tint: 0xe0ebe6, profile: [[0, 0], [0.5, 0, 0.1], [0.5, 1.05, 0.14], [0.4, 1.17, 0.05], [0.4, 1.25], [0.46, 1.26, 0.03], [0.46, 1.34, 0.03], [0.4, 1.35]] },
+};
+
+const TABLE = { width: 26, back: -4.1, front: 15.5, planks: 14, scale: 118 };   // scale: 模様の細かさ（長さ 1 あたりの画素数）
+const PUDDLE_SEED = 3;               // 水たまりの形の乱数の種
+const BOARD = { z: -14, width: 46, bottom: -6, top: 13, scale: 24, blur: 3 };   // 遠景の板。scale: 長さ 1 あたりの画素数、blur: ぼかしの段数（1 段で幅が 2 倍）
+const SUN = { from: [-3.2, 9, -7], color: 0xfff3e2, intensity: 4.9 };   // 窓から差す光
+
+// 滴と水
+const WATER = { tint: 0xd8e9f4, film: 0x33414c };   // 水の色。tint: 瓶の水と滴を透かした色、film: 水たまりや器の底の薄い水の色
+const DROP_TOP = 16;                 // 滴が落ち始める高さ（画面の上端より上）
+const GRAVITY = 45;                  // 落ちる速さの増え方（長さ/秒²。実物は 98 だが、目で追えるように遅くする）
+const DROP_RADIUS = 0.08;
+const DROP_BLUR_SEC = 0.005;         // 落ちる滴を縦に伸ばす量（この時間に落ちる長さ）
+const RIPPLE_SEC = 1.4;              // 波紋が消えるまで
+const RIPPLE = { speed: 1.6, waves: 27, trail: 3, decay: 2.4 };   // 広がる速さ、波の細かさ（rad/長さ）、後ろの波の消え方、時間での消え方
+const MAX_DROPS = 256;               // 滴と粒の数の上限
+// 跳ねる粒。count: 数、out・up: 外向き・上向きの速さ [最小, 最大]、size: 大きさ [最小, 最大]、wave: 波紋の高さ
+const SPLASHES = {
+  pot: { count: 10, out: [1.5, 5], up: [3.5, 8.7], size: [0.018, 0.038], wave: 0.45 },
+  can: { count: 7, out: [1, 3.5], up: [3.5, 7.8], size: [0.015, 0.03], wave: 0.4 },
+  cup: { count: 6, out: [1.5, 4], up: [2.6, 6], size: [0.015, 0.028], wave: 0.3 },
+  puddle: { count: 14, out: [3, 8], up: [2.6, 6], size: [0.018, 0.04], wave: 0.5 },
+  bottle: { count: 2, out: [0.1, 0.5], up: [3.5, 6], size: [0.018, 0.03], wave: 1.05 },
+};
+const CAN_SHAKE = { angle: 0.022, decay: 11, rate: 70 };   // 当たった缶の揺れ（傾き rad、収まる速さ、揺れの速さ rad/秒）
+// 窓の雨。遠近 2 枚の筋を重ねる。tile: 模様 1 枚の幅と高さ、seconds: 1 枚分を落ちる時間、opacity: 濃さ
+const WINDOW_RAIN = [{ tile: [4.5, 8], seconds: 0.72, opacity: 0.5 }, { tile: [2.6, 5], seconds: 0.6, opacity: 0.35 }];
+const JET = { start: 0.05, seconds: 0.3, height: 0.62, radius: 0.055 };   // 瓶の水面に一度立つ水の柱
+
+const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
+const MAX_FPS = 60;                  // 1 秒に描く回数の上限
+
+// ---- ユーティリティ ----
+const midiHz = (n) => 440 * 2 ** ((n - 69) / 12);
+const rng = sideRandom();            // 音だけで使う乱数（絵の乱数の列を変えないように分ける）
+const uniform = (a, b) => a + rng() * (b - a);
+const gauss = () => Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(TAU * rng());
+const T60 = Math.log(1000);          // 振幅が e^(-T60) で 60dB 落ちる
+
+// 標準偏差を 1 にする
+function unitLevel(y) {
+  let sum = 0;
+  for (const v of y) sum += v * v;
+  const k = 1 / Math.sqrt(sum / y.length);
+  for (let i = 0; i < y.length; i++) y[i] *= k;
+  return y;
+}
+
+// 標本の配列（チャンネルごと）を AudioBuffer にする
+function toBuffer(channels) {
+  const buffer = new AudioBuffer({ length: channels[0].length, numberOfChannels: channels.length, sampleRate: SR });
+  channels.forEach((y, i) => buffer.copyToChannel(y, i));
+  return buffer;
+}
+
+// 1 次のローパス・ハイパス（y を書き換える）。loop なら、終わりと頭がつながる音として扱う
+function filterOnePole(y, hz, { high = false, loop = false } = {}) {
+  const a = 1 - Math.exp(-TAU * hz / SR);
+  let low = 0;
+  if (loop) for (let i = y.length - SR; i < y.length; i++) low += a * (y[i] - low);
+  for (let i = 0; i < y.length; i++) {
+    low += a * (y[i] - low);
+    y[i] = high ? y[i] - low : low;
+  }
+  return y;
+}
+
+const vec = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const { smoothstep: smooth, lerp } = THREE.MathUtils;   // smooth は (x, min, max)
+function newCanvas(width, height) {
+  const g = document.createElement('canvas').getContext('2d');
+  Object.assign(g.canvas, { width: Math.round(width), height: Math.round(height) });
+  return g;
+}
+const canvasTexture = (g, options) => Object.assign(new THREE.CanvasTexture(g.canvas), { colorSpace: THREE.SRGBColorSpace, anisotropy: 8, ...options });
+// ぼけた丸。color は 'r,g,b'、inner より内側は濃いまま、squash は縦の比
+function spot(g, x, y, radius, color, alpha, { inner = 0, squash = 1 } = {}) {
+  const gradient = g.createRadialGradient(0, 0, inner, 0, 0, 1);
+  gradient.addColorStop(0, `rgba(${color},${alpha})`);
+  gradient.addColorStop(1, `rgba(${color},0)`);
+  g.save(); g.translate(x, y); g.scale(radius, radius * squash);
+  g.fillStyle = gradient; g.fillRect(-1, -1, 2, 2); g.restore();
+}
+function disc(g, x, y, rx, ry, color, turn = 0) {
+  g.fillStyle = color;
+  g.beginPath(); g.ellipse(x, y, rx, ry, turn, 0, TAU); g.fill();
+}
+// 6 枚の花びらの花。rx・ry は、花びらの中心までの距離
+function flower(g, x, y, rx, ry, color, heart) {
+  for (let a = 0; a < TAU; a += TAU / 6) disc(g, x + Math.cos(a) * rx, y + Math.sin(a) * ry, rx * 0.6, ry * 0.6, color);
+  disc(g, x, y, rx * 0.4, ry * 0.4, heart);
+}
+function boxes(g, color, ...list) {
+  g.fillStyle = color;
+  for (const box of list) g.fillRect(...box);
+}
+function line(g, color, width, points) {
+  g.strokeStyle = color; g.lineWidth = width;
+  g.beginPath(); for (const p of points) g.lineTo(...p); g.stroke();
+}
+// (a, b) から決まる、ばらばらの値と、それを格子に置いてなめらかにつないだノイズ（どちらも 0〜1）
+const hash = (a, b) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+function noise2(x, y) {
+  const i = Math.floor(x), k = Math.floor(y), u = smooth(x - i, 0, 1), v = smooth(y - k, 0, 1);
+  return lerp(lerp(hash(i, k), hash(i + 1, k), u), lerp(hash(i, k + 1), hash(i + 1, k + 1), u), v);
+}
+// 水たまりの形: 向き a での半径（1 の前後）
+const blobRadius = (a, seed) => 0.72 + 0.5 * noise2(Math.cos(a) * 1.3 + seed * 7, Math.sin(a) * 1.3 + seed * 3) + 0.1 * noise2(Math.cos(a) * 4 + seed, Math.sin(a) * 4);
+// 折れ線 [半径, 高さ, 角の丸み] を、角を丸めて回した形。縫い目は奥に置く。v は、端からの長さに合わせる
+function lathe(profile, segments) {
+  const path = new THREE.Path(), at = profile.map(([x, y]) => new THREE.Vector2(x, y));
+  path.moveTo(...at[0]);
+  for (let i = 1; i < at.length; i++) {
+    const round = profile[i][2] ?? 0, p = at[i], toward = (q) => p.clone().lerp(q, Math.min(0.49, round / p.distanceTo(q)));
+    if (!round || !at[i + 1]) path.lineTo(...p);
+    else path.lineTo(...toward(at[i - 1])).quadraticCurveTo(...p, ...toward(at[i + 1]));
+  }
+  const points = path.getPoints(6), along = [0];
+  for (let i = 1; i < points.length; i++) along.push(along[i - 1] + points[i].distanceTo(points[i - 1]));
+  const geometry = new THREE.LatheGeometry(points, segments, Math.PI), { uv } = geometry.attributes;
+  for (let i = 0; i < uv.count; i++) uv.setY(i, along[i % points.length] / along.at(-1));
+  return geometry;
+}
+// 折れ線の、高さ y での半径
+function profileRadius(profile, y) {
+  const i = Math.max(2, profile.findIndex((p, k) => k > 1 && y <= p[1])), [r0, y0] = profile[i - 1], [r1, y1] = profile[i];
+  return lerp(r0, r1, clamp((y - y0) / (y1 - y0), 0, 1));
+}
+// 影を落とす部品を置く
+function solid(geometry, material, parent, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+// ---- シェーダー ----
+// 瓶・水・滴で共通の宣言。room は、点 p から向き r に見えるもの（奥は遠景の板を引き、手前は、暗めの部屋と左上の窓とみなす）
+const COMMON_GLSL = `
+  uniform sampler2D uBoard, uPlate, uMirror, uWear;
+  uniform vec3 uResolution;   // 画面の幅と高さ、横長の構図と比べた器の見かけの大きさ
+  uniform vec2 uHits[3];   // 当たってからの秒数と、波の高さ
+  uniform vec3 uTint;
+  varying vec3 vWorld, vNormal, vLocal;
+  varying vec2 vUv;
+  const vec4 BOARD = vec4(${[-BOARD.width / 2, BOARD.bottom, BOARD.width, BOARD.top - BOARD.bottom].map((v) => v.toFixed(1))});
+  vec3 room(vec3 p, vec3 r) {
+    vec3 front = mix(vec3(0.30, 0.26, 0.21), vec3(0.62, 0.60, 0.55), smoothstep(-0.2, 0.9, r.y));
+    vec2 pane = abs(r.xy / max(0.05, r.z) - vec2(-1.1, 0.75)) - vec2(0.42, 0.5);
+    front += 2.2 * (1.0 - smoothstep(-0.06, 0.06, max(pane.x, pane.y))) * step(0.05, r.z);
+    vec2 q = p.xy + r.xy * (${BOARD.z.toFixed(1)} - p.z) / min(-0.05, r.z);
+    vec3 back = texture2D(uBoard, clamp((q - BOARD.xy) / BOARD.zw, 0.02, 0.98)).rgb;
+    return mix(back, front, smoothstep(-0.25, 0.1, r.z));
+  }
+  float fresnel(float c) { return 0.03 + 0.97 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
+  vec4 display(vec4 color) {
+    gl_FragColor = color;
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    return gl_FragColor;
+  }`;
+const VERTEX = `
+  varying vec3 vWorld, vNormal, vLocal;
+  varying vec2 vUv;
+  void main() {
+    mat4 m = modelMatrix;
+    #ifdef USE_INSTANCING
+      m = m * instanceMatrix;
+    #endif
+    vUv = uv;
+    vLocal = position;
+    vWorld = (m * vec4(position, 1.0)).xyz;
+    vNormal = mat3(m) * (normal / vec3(dot(m[0], m[0]), dot(m[1], m[1]), dot(m[2], m[2])));
+    gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+  }`;
+// ガラスの殻。斜めに見える縁ほど色が濃く、映り込みが強い。uWear は、使い込んだ跡（白い曇りと擦り傷）
+const GLASS_FRAGMENT = `
+  void main() {
+    vec3 v = normalize(vWorld - cameraPosition), n = normalize(vNormal);
+    n *= -sign(dot(n, v));
+    float c = -dot(n, v), edge = pow(1.0 - c, 2.2), wear = texture2D(uWear, vUv).r * 0.5;
+    float density = mix(0.05, 0.6, edge), shine = fresnel(c);
+    gl_FragColor = display(vec4(uTint * uTint * mix(0.5, 0.06, edge) * density + room(vWorld, reflect(v, n)) * shine * 0.6 + 0.63 * wear, 1.0));
+    gl_FragColor.a = min(1.0, density + shine * 0.8 + wear);
+  }`;
+// 瓶の中の水と、落ちる滴。動かない景色を一度だけ撮った絵（uPlate）を、レンズのようにずらして読む
+const LENS_FRAGMENT = `
+  uniform vec2 uLens;   // ずらす量（画面の高さに対する割合）
+  uniform float uRim;   // 縁の暗さ（0〜1）。小さな滴は、明るい背景の前でも見えるように、縁を暗く締める
+  void main() {
+    vec3 v = normalize(vWorld - cameraPosition), n = normalize(vNormal), nv = mat3(viewMatrix) * n;
+    float c = clamp(-dot(n, v), 0.0, 1.0);
+    vec2 uv = gl_FragCoord.xy / uResolution.xy - nv.xy * uLens * uResolution.z * vec2(uResolution.y / uResolution.x, 1.0);
+    // 当たった揺れが、水の中を下へ伝わる
+    for (int i = 0; i < 3; i++) uv.x += 0.022 * uHits[i].y * exp(-3.0 * uHits[i].x) * sin(vWorld.y * 13.0 + uHits[i].x * 20.0);
+    vec3 color = texture2D(uPlate, clamp(uv, 0.002, 0.998)).rgb * mix(uTint, uTint * uTint * 0.55, pow(1.0 - c, 2.0));
+    color = mix(color, room(vWorld, reflect(v, n)), fresnel(c) * 0.7 * (1.0 - uRim));
+    color *= 1.0 - uRim * smoothstep(0.25, 0.9, 1.0 - c);
+    gl_FragColor = display(vec4(color + uRim * 1.6 * smoothstep(0.8, 0.95, dot(nv, vec3(-0.36, 0.46, 0.81))), 1.0));
+  }`;
+// 水面（瓶の中・水たまり・伏せた器の底の薄い水）。vUv.x は、中心で 0、縁で 1
+const WATER_FRAGMENT = `
+  uniform float uBody, uRise, uRim;   // 水の色の濃さ、縁が器に沿って反る量、縁の明るい線の強さ
+  uniform bool uFlat;                 // テーブルの面で返した景色を映す（水たまり）。ほかは、遠景の板だけを映す
+  void main() {
+    float d = length(vLocal.xz), edge = vUv.x, slope = 0.0;   // slope: 波の傾き
+    vec3 outward = vLocal / max(d, 0.001);
+    for (int i = 0; i < 3; i++) {
+      float behind = uHits[i].x * ${RIPPLE.speed.toFixed(1)} - d;
+      slope += uHits[i].y * exp(-${RIPPLE.decay.toFixed(1)} * uHits[i].x - ${RIPPLE.trail.toFixed(1)} * max(behind, 0.0)) * smoothstep(-0.06, 0.04, behind) * sin(behind * ${RIPPLE.waves.toFixed(1)}) / (0.5 + d);
+    }
+    vec3 n = normalize(vec3(0.0, 1.0, 0.0) + outward * (slope + uRise * (0.12 * edge + smoothstep(0.84, 1.0, edge))));
+    vec3 v = normalize(vWorld - cameraPosition), r = reflect(v, n);
+    r.y = abs(r.y);
+    vec2 uv = gl_FragCoord.xy / uResolution.xy;
+    vec3 seen = uFlat ? texture2D(uMirror, vec2(uv.x + n.x * 0.12, 1.0 - uv.y - n.z * 0.2), 2.5).rgb : room(vWorld, r);
+    float shine = fresnel(-dot(n, v)), fade = 1.0 - smoothstep(0.94, 1.0, edge), rim = smoothstep(0.86, 0.94, edge) * uRim;
+    // 波の山は光を集めて明るく、谷は暗い。器に沿って反った縁は、明るい線に見える
+    float alpha = min(1.0, shine + uBody + 0.5 * abs(slope) + 0.45 * rim);
+    vec3 color = seen * shine + uTint * uBody + 0.47 * max(slope, 0.0) + 0.42 * rim;
+    // 薄い色を画面の明るさに直してから重ねると白く濁るので、濃さで割って直し、あとで掛け戻す
+    gl_FragColor = display(vec4(color / alpha, 1.0)) * alpha * fade;
+  }`;
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+// 影を落とす物は動かないので、器を並べたとき（arrange）に 1 回だけ描く
+Object.assign(renderer.shadowMap, { enabled: true, type: THREE.PCFShadowMap, autoUpdate: false });
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 1, 90);
+// 毎コマ描く物のレイヤー。ほかの物（レイヤー 0）は動かないので、一度だけ描いて使い回す
+// WATER_LAYER: 瓶・水・滴・窓の雨（水がずらして読む景色には写さない）、SHAKE_LAYER: 揺れる缶（その景色にも写す）
+const WATER_LAYER = 1, SHAKE_LAYER = 2;
+// WATER_LAYER に入れ、描く順番を決める
+function onWater(mesh, order) {
+  mesh.layers.set(WATER_LAYER);
+  mesh.renderOrder = order;
+  return mesh;
+}
+
+const sun = new THREE.DirectionalLight(SUN.color, SUN.intensity);
+sun.position.set(...SUN.from);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow, { radius: 8, normalBias: 0.02 });
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -5, near: 1, far: 24 });   // 上がテーブルの手前の側
+scene.add(sun, new THREE.HemisphereLight(0xf2f5f4, 0xb59c7c, 0.6));
+for (const light of scene.children) light.layers.enable(SHAKE_LAYER);   // 毎コマ描く缶にも光を当てる
+
+// 動かない景色を撮った絵（plate）と、テーブルの面で上下を返して撮った絵（mirror。水たまりに、少しぼかして映す）。大きさを変えたときに撮り直す
+const plate = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+const mirror = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+// 動かない景色の奥行き（still）と色（uStill。画面に描いたものを写す）。毎コマ、これを画面いっぱいに貼ってから、動く物を重ねる
+const still = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType) });
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: { uStill: { value: null }, uDepth: { value: still.depthTexture } }, depthFunc: THREE.AlwaysDepth,
+  vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `uniform sampler2D uStill, uDepth;
+    void main() {
+      gl_FragColor = texelFetch(uStill, ivec2(gl_FragCoord.xy), 0);
+      gl_FragDepth = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r;
+    }`,
+}));
+backdrop.frustumCulled = false;
+scene.add(onWater(backdrop, -1));
+
+// つやに映り込む部屋: 壁と床、奥と、手前の左右の窓（鍋の側面に映るように、低い所まで広げる）。
+// 床に伸びた窓の光は、深く見下ろす縦長の構図で、鍋の側面に映る
+{
+  const room = new THREE.Scene();
+  for (const [size, at, color, gain] of [[[12, 8, 12], [0, 0, 0], 0xd6cdbd, 0.3], [[12, 0.1, 12], [0, -1.5, 0], 0x7a5c40, 0.5],
+    [[5, 4, 0.1], [-1.5, 2.2, -5.6], 0xfffaf0, 3.2], [[0.1, 3.6, 1.6], [-5.4, 0.4, 3.4], 0xfffaf0, 3.4], [[1.1, 3.4, 0.1], [2.4, 0.2, 5.6], 0xfffaf0, 2.2],
+    [[2.4, 0.1, 1], [-3, -1.42, 1.9], 0xfffaf0, 2.1], [[0.8, 0.1, 2.6], [1.3, -1.42, 3.1], 0xfffaf0, 1.5]]) {
+    const material = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(gain), side: THREE.DoubleSide });
+    room.add(new THREE.Mesh(new THREE.BoxGeometry(...size).translate(...at), material));
+  }
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(room, 0.03).texture;
+}
+
+// ---- 状態 ----
+let pos = 0;                         // 曲の位置（16 分音符）
+let bpm = START_BPM;
+let isTall, places;                  // 縦長の構図か、いまの構図での器の置き場所（PLACES と同じ形）。arrange で決める
+const cycles = [];                   // 巡ごとの、役の出入り（先へ進むたびに足す）
+const sounds = new Map();            // 音源の名前 → 作った音（AudioBuffer）の一覧
+let rainBuffer = null;
+let audio = null;                    // Web Audio の部品（最初に音を出すときに作る）
+let soundOn = false;
+let nextStep = 0;                    // 次に組む 16 分音符の位置
+
+// ---- 音源 ----
+// 音源（器と水たまり）。1 つの音源は 1 つの高さだけを鳴らし、和音は、漏れる音源の入れ替わりで変わる。
+// 曲の初めに要るものから並べる（音を作る順番になる）
+const sourceName = (part, chord) => `${part.kind}:${part.notes[chord]}`;
+const SOURCES = new Map();           // 名前（`種類:高さ`）→ { name, kind, note }
+for (const chord of new Set(CHORDS)) {
+  for (const part of [...PARTS].sort((a, b) => FIRST_PARTS.includes(b.id) - FIRST_PARTS.includes(a.id))) {
+    const name = sourceName(part, chord);
+    if (part.notes[chord] && !SOURCES.has(name)) SOURCES.set(name, { name, kind: part.kind, note: part.notes[chord] });
+  }
+}
+
+// ---- 曲の進み ----
+const stepSec = () => 60 / bpm / 4;   // 16 分音符の長さ（秒）
+const chordAt = (step) => CHORDS[Math.floor((step % CYCLE) / UNIT)];
+
+// 巡 n の役の出入りを決める。on: 巡の頭で鳴っている役、changes: 巡の中での出入り、rests: 休ませた役
+function planCycle(n) {
+  const prev = cycles[n - 1];
+  const on = new Set(prev ? partsAfter(prev, CYCLE) : FIRST_PARTS);
+  const changes = [];
+  const phase = n % CYCLES_PER_WAVE;
+  if (phase === 0) {
+    // 休んでいる役を、一巡の中に等間隔に（小節の頭で）足していく
+    const adds = ADD_ORDER.filter((id) => !on.has(id));
+    adds.forEach((id, i) => changes.push({ at: Math.round(CYCLE / BAR * (i + 1) / (adds.length + 1)) * BAR, id, on: true }));
+    return { on, changes, rests: [] };
+  }
+  const ids = PARTS.map((p) => p.id);
+  let rests;
+  if (phase === CYCLES_PER_WAVE - 1) {
+    rests = ids.filter((id) => !QUIET_PARTS.includes(id));
+  } else {
+    // 2〜3 の役を休ませる。前の巡で休んだ役は続けて休ませない
+    const pool = ids.filter((id) => !NEVER_REST.includes(id) && !prev.rests.includes(id));
+    rests = Array.from({ length: 2 + randInt(2) }, () => pool.splice(randInt(pool.length), 1)[0]);
+  }
+  // まとめて替えず、1 小節に 1 つずつ替える（戻る役と休む役を交互に）
+  const back = ids.filter((id) => !on.has(id) && !rests.includes(id));
+  const leave = rests.filter((id) => on.has(id));
+  for (let at = 0; back.length || leave.length; ) {
+    if (leave.length) { changes.push({ at, id: leave.shift(), on: false }); at += BAR; }
+    if (back.length) { changes.push({ at, id: back.shift(), on: true }); at += BAR; }
+  }
+  return { on, changes, rests };
+}
+
+// 巡の中の位置 at で鳴っている役
+function partsAfter(cycle, at) {
+  const on = new Set(cycle.on);
+  for (const c of cycle.changes) if (c.at <= at) on[c.on ? 'add' : 'delete'](c.id);
+  return on;
+}
+
+// 位置 step で漏れている役の一覧（MAX_PARTS まで）
+function playingParts(step) {
+  const n = Math.floor(step / CYCLE);
+  while (cycles.length <= n) cycles.push(planCycle(cycles.length));
+  const on = partsAfter(cycles[n], step % CYCLE);
+  return PARTS.filter((p) => on.has(p.id) && p.notes[chordAt(step)]).slice(0, MAX_PARTS);
+}
+
+// 位置 step（整数）で当たる滴の一覧
+function hitsAt(step) {
+  const chord = chordAt(step);
+  return playingParts(step)
+    .filter((p) => step >= p.offset && (step - p.offset) % (p.every[chord] ?? p.every) === 0)
+    .map((part) => ({ part, source: SOURCES.get(sourceName(part, chord)) }));
+}
+
+// ---- 再生位置 ----
+// 右上の再生位置（確かめる用）: 一巡の中の小節と拍、何番目の波と巡の種類・和音、波の中の経過時間（いまのテンポでの長さ）、いま漏れている役の数、BPM
+const positionEl = document.getElementById('position');
+function updatePosition() {
+  const step = Math.floor(pos), wave = CYCLE * CYCLES_PER_WAVE;
+  const phase = Math.floor(step / CYCLE) % CYCLES_PER_WAVE;
+  const kind = phase === 0 ? 'build' : phase === CYCLES_PER_WAVE - 1 ? 'quiet' : 'rest';
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  positionEl.textContent = `bar ${Math.floor(step % CYCLE / BAR) + 1} / ${CYCLE / BAR}  beat ${Math.floor(step % BAR / (BAR / 4)) + 1}\n`
+    + `#${Math.floor(step / wave) + 1} ${kind}  ${phase + 1}/${CYCLES_PER_WAVE}  chord ${chordAt(step)}\n`
+    + `${mmss(step % wave * stepSec())} / ${mmss(wave * stepSec())}  parts ${playingParts(step).length}  bpm ${bpm}`;
+}
+
+// ---- 遠景 ----
+// 田舎家の台所。窓・流し・戸棚・壁に掛けた道具を、板の座標（長さの単位はほかと同じ。y は上向き）で描いてからぼかす
+function paintBackdrop() {
+  const { width, bottom, top, scale } = BOARD, r = seededRandom(5), g = newCanvas(width * scale, (top - bottom) * scale);
+  g.setTransform(scale, 0, 0, -scale, width / 2 * scale, top * scale);
+  const shade = (x0, y0, x1, y1, ...stops) => {
+    const gradient = g.createLinearGradient(x0, y0, x1, y1);
+    stops.forEach((c, i) => gradient.addColorStop(i / (stops.length - 1), c));
+    return gradient;
+  };
+  // 漆喰の壁と、窓の外の雨空・庭。庭は、遠くほど白くかすむ
+  boxes(g, shade(-23, 0, 23, 0, '#8f846c', '#b3a78c', '#c2b69b', '#a3967b', '#857962'), [-23, -6, 46, 19]);
+  for (let i = 0; i < 60; i++) disc(g, -23 + 46 * r(), -2 + 15 * r(), 0.6 + 2 * r(), 0.4 + r(), i % 2 ? 'rgba(255,250,235,0.10)' : 'rgba(150,130,100,0.07)');
+  boxes(g, shade(0, 14, 0, 3, '#eef2f5', '#dfe5e9', '#c3cecd'), [-10, 3, 12, 11]);
+  for (let i = 0; i < 70; i++) disc(g, -10 + 12 * r(), 3 + 3.6 * r() ** 1.5, 0.6 + 1.1 * r(), 0.4 + 0.7 * r(), ['#869d80', '#6c8566', '#9cae94', '#587053'][i % 4]);
+  boxes(g, shade(0, 8, 0, 3, 'rgba(205,215,221,0.5)', 'rgba(196,207,211,0.2)'), [-10, 2.9, 12, 11]);
+  // 木の窓枠と窓台、窓辺の鉢植え
+  boxes(g, '#7b6046', [-10.6, 2.6, 0.7, 11], [1.9, 2.6, 0.7, 11], [-4.25, 2.8, 0.5, 11], [-10, 7.9, 12, 0.32]);
+  boxes(g, '#a2845f', [-11.2, 2.2, 14.4, 0.6]);
+  boxes(g, '#5c452f', [-11.2, 2, 14.4, 0.25]);
+  for (const [x, s] of [[-8.8, 1], [-7.2, 0.8], [0.6, 1.1]]) {
+    boxes(g, '#b06f4c', [x - 0.45 * s, 2.8, 0.9 * s, s]);
+    for (let i = 0; i < 22; i++) disc(g, x + (r() - 0.5) * 1.5 * s, 2.9 + s + r() * 1.2 * s, 0.22 * s, 0.17 * s, i % 3 ? '#688a58' : '#93ad78');
+  }
+  // 塗装の戸棚と台、陶器の流し、真鍮の蛇口
+  boxes(g, '#82917b', [-16, -6, 24, 6.6]);
+  for (let x = -16; x < 8; x += 3) { boxes(g, '#6f7c69', [x + 0.15, -6, 0.1, 6.4]); boxes(g, '#8d9c86', [x + 0.5, -4.6, 2.1, 4.2]); }
+  boxes(g, '#8b6a47', [-16.2, 0.5, 24.4, 0.55]);
+  boxes(g, '#503a27', [-16.2, 0.4, 24.4, 0.18]);
+  boxes(g, shade(0, 1.2, 0, -1.5, '#f6f4ee', '#e9e6dc', '#c9c4b6'), [-7.6, -1.5, 7, 2.75]);
+  boxes(g, '#7d7868', [-7.6, 0.45, 7, 0.26], [-7.75, -1.5, 0.15, 2.7], [-0.6, -1.5, 0.15, 2.7]);   // 流しの縁の下と両脇の陰
+  line(g, '#7d5f2c', 0.34, [[-4.1, 1.2], [-4.1, 3.6], [-4.3, 4.1], [-4.9, 4.3], [-5.5, 4], [-5.6, 3.2]]);
+  boxes(g, '#7d5f2c', [-4.9, 1.2, 1.6, 0.35], [-5, 1.5, 0.4, 0.5], [-3.6, 1.5, 0.4, 0.5]);
+  // 台の上の壺と木べら、やかん
+  line(g, '#8a6844', 0.22, [[5.6, 2], [5.2, 4]]); line(g, '#a9855c', 0.22, [[6, 2], [6.2, 4.3]]); line(g, '#75563a', 0.22, [[6.3, 2], [6.9, 3.8]]);
+  boxes(g, '#d8cfb8', [5.1, 1, 1.7, 1.7]);
+  boxes(g, '#5f7f93', [5.1, 2.1, 1.7, 0.25]);
+  disc(g, -12.6, 1.9, 1.15, 0.95, '#8c8a80'); disc(g, -12.6, 2.8, 0.5, 0.2, '#5c5a52'); line(g, '#5c5a52', 0.22, [[-13.4, 2.6], [-13.2, 3.7], [-12, 3.7], [-11.8, 2.6]]);
+  // 窓の脇に掛けた布巾と、壁に吊るして乾かしているハーブ
+  boxes(g, '#e6e0d0', [3.1, 2.9, 1.3, 3]);
+  boxes(g, '#a5554a', [3.1, 3.3, 1.3, 0.2], [3.1, 3.7, 1.3, 0.1]);
+  for (const [x, y, color] of [[-13.2, 6.7, '#6f7f52'], [-11.9, 6.6, '#85769a'], [13.6, 6.1, '#7b8a5a']]) {
+    for (let i = 0; i < 26; i++) { const a = (r() - 0.5) * 0.9, length = 1.3 + 0.9 * r(); line(g, i % 3 ? color : '#a39a6c', 0.09, [[x, y], [x + Math.sin(a) * length, y - Math.cos(a) * length]]); }
+    boxes(g, '#8a6844', [x - 0.2, y - 0.5, 0.4, 0.2]);
+  }
+  // 右の壁: 棚の皿と壺、その下に掛けた銅の鍋とおたま
+  boxes(g, '#98795a', [4.6, 7.2, 9.4, 0.35]);
+  boxes(g, '#6d543c', [4.6, 7, 9.4, 0.2], [4.9, 6.1, 8.6, 0.1]);
+  for (const x of [5.5, 7, 8.4]) { disc(g, x, 8.35, 0.8, 0.8, '#efece2'); disc(g, x, 8.35, 0.5, 0.5, '#d3d6d0'); }
+  boxes(g, '#a9714e', [9.8, 7.55, 1, 1.5], [11.2, 7.55, 0.8, 1.1]);
+  for (const [x, s] of [[5.8, 0.95], [7.8, 0.78], [9.5, 0.64]]) {
+    boxes(g, '#5b4433', [x - 0.09, 6.1 - s * 1.6, 0.18, s * 1.6]);
+    disc(g, x, 6.1 - s * 2.4, s, s, '#a8633d');
+    disc(g, x - s * 0.25, 6.1 - s * 2.15, s * 0.55, s * 0.5, '#cf9066');
+  }
+  for (const [x, length] of [[11, 2.1], [11.9, 2.5], [12.8, 1.9]]) { boxes(g, '#7a766c', [x - 0.06, 6.1 - length, 0.12, length]); disc(g, x, 6.1 - length, 0.3, 0.36, '#98938a'); }
+  // 両端の戸棚と、窓からの光のにじみ
+  boxes(g, '#8d9c92', [15, -6, 9, 18], [-24, -6, 10, 15.5]);
+  boxes(g, '#67746d', [15, -6, 0.3, 18], [-14.4, -6, 0.4, 15.5]);
+  spot(g, -4, 8.5, 14, '240,246,250', 0.34);
+  return blurCanvas(g);
+}
+// 半分に縮めることを繰り返してから、同じ段を戻して引き伸ばし、ぼかす（canvas の filter は Safari で使えないことがある）
+function blurCanvas(g, steps = BOARD.blur) {
+  const sizes = Array.from({ length: steps + 1 }, (_, i) => [g.canvas.width >> i, g.canvas.height >> i]);
+  for (const [w, h] of [...sizes.slice(1), ...sizes.reverse().slice(1)]) {
+    const next = newCanvas(w, h);
+    next.drawImage(g.canvas, 0, 0, w, h);
+    g = next;
+  }
+  return g;
+}
+// 板の座標の四角に、絵を貼って置く
+function addBoard(x, y, w, h, z, material) {
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial(material));
+  mesh.position.set(x + w / 2, y + h / 2, z);
+  scene.add(mesh);
+  return mesh;
+}
+const boardTexture = canvasTexture(paintBackdrop());
+addBoard(-BOARD.width / 2, BOARD.bottom, BOARD.width, BOARD.top - BOARD.bottom, BOARD.z, { map: boardTexture });
+
+// 窓の雨。遠近 2 枚の筋の模様を、窓の形に切り抜いて下へ流す
+const windowRain = WINDOW_RAIN.map(({ tile: [w, h], seconds, opacity }, i) => {
+  const r = seededRandom(71 + i), g = newCanvas(256, 256), mask = newCanvas(12 * 16, 10 * 16);   // mask は長さ 1 あたり 16 画素
+  for (let k = 0; k < 60; k++) {
+    const x = r() * 256, y = r() * 256, size = 3 + 3 * r(), alpha = 0.2 + 0.45 * r();
+    for (const top of [y - 256, y, y + 256]) spot(g, x, top, size, '255,255,255', alpha, { squash: 14 });   // 上下につながるように描く
+  }
+  boxes(mask, '#000', [0, 0, 192, 160]);
+  boxes(mask, '#666', [5, 128, 83, 24], [104, 128, 83, 24]);   // 下は、窓辺の鉢植えに掛かるので薄く
+  boxes(mask, '#fff', [5, 0, 83, 72], [104, 0, 83, 72], [5, 85, 83, 43], [104, 85, 83, 43]);
+  const map = canvasTexture(g, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, repeat: new THREE.Vector2(12 / w, 10 / h) });
+  onWater(addBoard(-10, 3, 12, 10, BOARD.z + 0.1, { map, alphaMap: new THREE.CanvasTexture(blurCanvas(mask, 2).canvas), transparent: true, opacity, depthWrite: false }), 0);
+  return { map, seconds };
+});
+function updateWindowRain(now) {
+  for (const { map, seconds } of windowRain) map.offset.y = now / 1000 / seconds % 1;
+}
+
+// ---- テーブルと布巾 ----
+const tabletop = new THREE.Group();
+scene.add(tabletop);
+// PLACES・CLOTHS の 1 項目の、いまの構図での値
+const forView = ({ tall, ...wide }) => ({ ...wide, ...(isTall && tall) });
+// 器の根元の陰と、瓶を通った光を描く。テーブルと布巾の模様のどちらにも、同じ関数で重ねる（g の座標は x・z に合わせておく）
+function paintLight(g) {
+  const dx = -SUN.from[0] / SUN.from[1], dz = -SUN.from[2] / SUN.from[1];   // 高さ 1 の影の伸び
+  for (const { x, z, r, h, shape, level } of Object.values(places)) {
+    if (h) spot(g, x, z, r * 1.35, '40,24,12', 0.75, { inner: 0.63 });
+    if (!shape) continue;
+    const { profile } = BOTTLES[shape], radius = profile[1][0], top = profile.at(-1)[1];
+    spot(g, x, z, radius * 1.7, '40,26,14', 0.55, { inner: 0.4 });
+    // ガラスの影は淡い。水のある所までは、集まった光の明るい筋が中を通る
+    for (let y = 0; y < top; y += top / 40) spot(g, x + dx * y, z + dz * y, profileRadius(profile, y) * (1.15 + y * 0.08), '44,32,20', 0.055, { inner: 0.4 });
+    g.globalCompositeOperation = 'screen';
+    for (let y = 0.1; y < level * 1.15; y += level / 32) spot(g, x + dx * y, z + dz * y, radius * (0.6 - 0.26 * y / level), '250,238,208', 0.075);
+    g.globalCompositeOperation = 'source-over';
+  }
+}
+
+function paintTable() {
+  const { width, back, front, planks, scale } = TABLE, depth = front - back, plank = depth / planks, left = -width / 2, r = seededRandom(11);
+  const g = newCanvas(width * scale, depth * scale), dark = (alpha) => `rgba(20,12,7,${alpha})`, pale = (alpha) => `rgba(200,184,158,${alpha})`;
+  g.setTransform(scale, 0, 0, scale, -left * scale, -back * scale);
+  for (let k = 0; k < planks; k++) {
+    const z0 = back + k * plank, tone = 0.8 + 0.3 * r(), seed = r() * 100, anyX = () => left + width * r(), anyZ = () => z0 + plank * r();
+    g.save();
+    g.beginPath(); g.rect(left, z0, width, plank); g.clip();
+    boxes(g, `rgb(${[107, 84, 63].map((v) => Math.round(v * tone))})`, [left, z0, width, plank]);
+    // 日に焼けて灰色に褪せた所と、手の脂で濃くなった所
+    for (let i = 0; i < 26; i++) spot(g, anyX(), anyZ(), 0.8 + 2.4 * r(), r() < 0.55 ? '168,160,146' : '44,28,18', 0.12 + 0.2 * r(), { squash: 0.22 });
+    // 木目は、板ごとのうねりに沿わせ、節のまわりではよけて膨らませる
+    const knots = [0, 1].map(() => ({ x: anyX(), z: z0 + plank * (0.2 + 0.6 * r()), s: 0.1 + 0.12 * r() }));
+    const bend = (x, z) => knots.reduce((sum, q) => sum + Math.sign(z - q.z) * q.s * 1.1 * Math.exp(-(((x - q.x) / q.s / 5) ** 2) - ((z - q.z) / q.s / 2.4) ** 2),
+      z + 0.16 * (noise2(x * 0.16 + seed, z * 0.6) - 0.5) + 0.03 * (noise2(x * 0.9, z * 2 + seed) - 0.5));
+    const grain = (x, z, length, step) => Array.from({ length: Math.ceil(length / step) }, (_, i) => [x + i * step, bend(x + i * step, z)]);
+    for (let i = 0; i < 260; i++) {
+      line(g, r() < 0.66 ? dark(0.08 + 0.3 * r() ** 2) : pale(0.05 + 0.15 * r()), 0.008 + 0.03 * r() ** 2, grain(left + width * (r() * 1.3 - 0.3), z0 - 0.1 + (plank + 0.2) * r(), 3 + 14 * r(), 0.2));
+    }
+    for (const q of knots) for (let i = 6; i > 0; i--) disc(g, q.x, q.z, q.s * 0.24 * i, q.s * 0.15 * i, i % 2 ? 'rgba(50,28,16,0.5)' : 'rgba(104,68,42,0.5)');
+    // 割れ。木目に沿って、真ん中ほど広く開いている
+    for (let i = 0; i < 7; i++) {
+      const points = grain(anyX(), anyZ(), 0.8 + 3.5 * r(), 0.05), wide = 0.02 + 0.035 * r() ** 2;
+      points.forEach(([x, z], n) => boxes(g, dark(0.85), [x, z, 0.06, wide * Math.sin(Math.PI * n / points.length) * (0.7 + 0.6 * noise2(x * 4, k))]));
+    }
+    // 継いだ所（隣の板とは左右にずらす）と、錆びた釘、虫食いの穴
+    const joint = left + width * ((k % 2 ? 0.28 : 0.6) + 0.16 * r());
+    boxes(g, dark(0.85), [joint, z0, 0.03, plank]);
+    for (const x of [joint - 0.22, joint + 0.25]) for (const t of [0.22, 0.78]) { spot(g, x, z0 + plank * t, 0.2, '38,20,11', 0.7); disc(g, x, z0 + plank * t, 0.045, 0.045, '#2c2420'); }
+    for (let i = 0; i < 22; i++) disc(g, anyX(), anyZ(), 0.02, 0.02, dark(0.85));
+    g.restore();
+    // 継ぎ目の縁は、こすれて明るく、ところどころ欠けている
+    boxes(g, pale(0.2), [left, z0 + 0.04, width, 0.05], [left, z0 + plank - 0.09, width, 0.05]);
+    boxes(g, dark(0.92), [left, z0 - 0.025, width, 0.05]);
+    for (let i = 0; i < 26; i++) disc(g, anyX(), z0, 0.05 + 0.22 * r() ** 2, 0.03 + 0.03 * r(), dark(0.92));
+  }
+  // 染み、包丁の跡、輪じみ
+  const anyX = () => left + width * r(), anyZ = () => back + depth * r();
+  for (let i = 0; i < 110; i++) spot(g, anyX(), anyZ(), 0.3 + 1.3 * r(), r() < 0.65 ? '30,18,10' : '190,180,160', 0.2);
+  for (let i = 0; i < 420; i++) {
+    const x = anyX(), z = anyZ(), a = (r() - 0.5) * 1.6 + (r() < 0.3 ? 1.2 : 0), length = 0.1 + 0.8 * r() ** 2;
+    line(g, i % 2 ? pale(0.3) : dark(0.4), 0.007 + 0.008 * r(), [[x, z], [x + Math.cos(a) * length, z + Math.sin(a) * length]]);
+  }
+  const ring = (x, z, radius, from = 0, to = TAU) => Array.from({ length: 64 }, (_, i) => lerp(from, to, i / 63)).map((a) => [x + Math.cos(a) * radius(a), z + Math.sin(a) * radius(a)]);
+  for (const [x, z, s] of [[-2.6, 5.4, 0.55], [2.9, 5.3, 0.5], [3.5, 5.1, 0.5], [0.9, 4.6, 0.5]]) line(g, dark(0.24), 0.05, ring(x, z, () => s, x, x + 5));
+  // 水たまりのまわりの、濡れて濃くなった所
+  const puddle = places['puddle:55'];
+  for (const size of [1, 1.15, 1.35]) {
+    line(g, dark(0), 0.01, ring(puddle.x, puddle.z, (a) => blobRadius(a, PUDDLE_SEED) * puddle.r * size));
+    g.fillStyle = dark(0.2); g.fill();   // 上の線（見えない）と同じ形を塗る
+  }
+  paintLight(g);
+  return canvasTexture(g);
+}
+function layTable() {
+  const { width, back, front, planks } = TABLE, plank = (front - back) / planks, map = paintTable();
+  const material = new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 2.2, roughness: 0.74 });
+  for (let k = 0; k < planks; k++) {
+    const geometry = new RoundedBoxGeometry(width, 0.5, plank - 0.03, 3, 0.05).translate(0, -0.25 - 0.012 * hash(k, 1), back + (k + 0.5) * plank);
+    const { position, uv } = geometry.attributes;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, position.getX(i) / width + 0.5, 1 - (position.getZ(i) - back) / (front - back));
+    solid(geometry, material, tabletop);
+  }
+}
+
+// 布巾。洗いざらしの生成りの麻に、縁の線。器の載る所だけ平らにし、ほかは皺を寄せる
+function layCloth(cloth, index) {
+  if (isTall && !cloth.tall) return;
+  const { x, z, w, d, turn, stripe } = forView(cloth);
+  const scale = 150, r = seededRandom(21 + index), g = newCanvas(w * scale, d * scale), things = Object.values(places).filter((p) => p.h);
+  g.setTransform(scale, 0, 0, scale, w / 2 * scale, d / 2 * scale);
+  boxes(g, '#d9cfb9', [-w / 2, -d / 2, w, d]);
+  // 縁に沿った 4 本の帯（inset: 縁からの距離、size: 幅）
+  const border = (color, inset, size) => boxes(g, color, ...[-1, 1].flatMap((s) => [[s * (w / 2 - inset) - size / 2, -d / 2, size, d], [-w / 2, s * (d / 2 - inset) - size / 2, w, size]]));
+  for (let t = -Math.max(w, d) / 2; t < Math.max(w, d) / 2; t += 2 / scale) {   // 縦糸と横糸の太さのむら
+    const color = () => (r() < 0.5 ? `rgba(255,250,236,${0.22 * r()})` : `rgba(120,100,72,${0.2 * r()})`);
+    boxes(g, color(), [t, -d / 2, 2 / scale, d]);
+    boxes(g, color(), [-w / 2, t, w, 2 / scale]);
+  }
+  border(stripe + '80', 0.24, 0.07);
+  border(stripe + '80', 0.37, 0.03);
+  border('rgba(110,90,60,0.35)', 0.08, 0.016);   // 縫い目
+  for (let i = 0; i < 14; i++) spot(g, (r() - 0.5) * w, (r() - 0.5) * d, 0.15 + 0.5 * r(), '145,110,66', 0.13, { inner: 0.8 });
+  g.rotate(turn); g.translate(-x, -z);   // ここから、テーブルの座標
+  // 器の縁から染みた所と、滴の散った所は、濡れて濃い
+  for (const p of things) for (let i = 0; i < 26; i++) {
+    const a = r() * TAU, far = r() ** 2, s = 0.28 * (1 - far) * (0.5 + r()) + 0.03;
+    disc(g, p.x + Math.cos(a) * (p.r + 0.75 * far), p.z + Math.sin(a) * (p.r + 0.75 * far), s, s, 'rgba(96,78,54,0.16)');
+  }
+  paintLight(g);
+
+  const geometry = new THREE.PlaneGeometry(w, d, Math.round(w * 22), Math.round(d * 22)).rotateX(-Math.PI / 2).rotateY(turn).translate(x, 0, z), { position } = geometry.attributes;
+  const fold = (px, pz, a, k) => (1 - Math.abs(2 * noise2((px * Math.cos(a) + pz * Math.sin(a)) * k + 9, (pz * Math.cos(a) - px * Math.sin(a)) * k * 0.28 + 9) - 1)) ** 5;
+  for (let i = 0; i < position.count; i++) {
+    const px = position.getX(i), pz = position.getZ(i), loose = Math.min(...things.map((p) => smooth(Math.hypot(px - p.x, pz - p.z), p.r, p.r + 0.6)));
+    position.setY(i, 0.025 + loose * (0.13 * fold(px, pz, 0.7 + index, 1.1) + 0.09 * fold(px, pz, -0.6, 1.5) + 0.03 * noise2(px * 5, pz * 5)));
+  }
+  geometry.computeVertexNormals();
+  solid(geometry, new THREE.MeshStandardMaterial({ map: canvasTexture(g), roughness: 0.95, side: THREE.DoubleSide }), tabletop);
+}
+
+// ---- 器 ----
+// 使い込んだ面の模様。paint で柄を描いてから、むら（[色, 濃さ, 大きさ, 数]）を散らす。縫い目は奥にあって見えない
+function wornTexture(seed, base, mottle, { aspect = 1, paint = () => {} } = {}) {
+  const size = 512, width = size * aspect, g = newCanvas(width, size), r = seededRandom(seed);
+  boxes(g, base, [0, 0, width, size]);
+  paint(g, width, size, r);
+  for (const [color, alpha, s, count] of mottle) for (let i = 0; i < count * aspect; i++) spot(g, r() * width, r() * size, s * size * (0.4 + r()), color, alpha * r(), { inner: 0.2 });
+  return canvasTexture(g);
+}
+const metal = (color, roughness, map) => new THREE.MeshStandardMaterial({ color, roughness, map, metalness: 1 });
+const iron = metal(0x3a3633, 0.55), brass = metal(0xa98347, 0.42), wire = metal(0x8d8a84, 0.4);
+const rubber = new THREE.MeshStandardMaterial({ color: 0xb3624a, roughness: 0.8 });
+// 銅。側面は磨いた筋があり、火の当たった底に近いほど黒ずむ（画像の上が底）
+const copperSide = metal(0xffffff, 0.22, wornTexture(31, '#e39a6c', [['110,56,34', 0.3, 0.16, 18], ['255,190,140', 0.3, 0.12, 24], ['96,60,48', 0.35, 0.02, 40]], { aspect: 4, paint: (g, width, size, r) => {
+  for (let i = 0; i < 300; i++) boxes(g, i % 2 ? 'rgba(255,200,150,0.06)' : 'rgba(80,40,24,0.05)', [0, r() * size, width, 1 + r() * 2]);
+  for (let i = 0; i < 30; i++) boxes(g, `rgba(52,30,21,${0.07 * (1 - i / 30)})`, [0, 0, width, i / 30 * size * 0.6]);
+} }));
+const copperBase = metal(0xffffff, 0.52, wornTexture(32, '#a8694a', [['40,26,20', 0.6, 0.12, 50], ['220,146,104', 0.5, 0.06, 50], ['20,14,12', 0.6, 0.03, 70]]));
+const tinBase = metal(0xffffff, 0.5, wornTexture(41, '#a8a398', [['128,74,40', 0.6, 0.06, 50], ['90,84,76', 0.4, 0.08, 40], ['206,200,186', 0.4, 0.05, 30]]));
+const tube = (points, radius) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => vec(...p))), points.length * 8, radius, 8);
+const hoop = (radius, thickness) => new THREE.TorusGeometry(radius, thickness, 8, 40).rotateX(Math.PI / 2);
+const lid = (radius) => new THREE.CircleGeometry(radius, 64).rotateX(-Math.PI / 2);
+// へこみ。半径を少しだけ変える（使い込んだ金物の、でこぼこの照り返し）
+function dent(geometry, amount, seed) {
+  const { position } = geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const p = vec().fromBufferAttribute(position, i), a = Math.atan2(p.z, p.x), at = (q, s) => noise2(Math.cos(a) * q + seed + p.y * s, Math.sin(a) * q + seed) - 0.5;
+    const k = 1 + amount * (at(1.6, 1.1) + 0.5 * at(4, 3.5));
+    position.setXYZ(i, p.x * k, p.y, p.z * k);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+// 水面。縁が 1 になる値を uv に持つ、円い網。radius(a) は、向き a での半径
+function waterMesh(hits, { radius, body = 0.16, tint = WATER.film, rise = 0.35, rim = 0.12, flat = false }) {
+  const geometry = new THREE.RingGeometry(0, 1, 72, 10).rotateX(-Math.PI / 2), { position, uv } = geometry.attributes;
+  for (let i = 0; i < uv.count; i++) {
+    const x = position.getX(i), z = position.getZ(i), size = radius(Math.atan2(z, x));
+    uv.setX(i, Math.hypot(x, z));
+    position.setXYZ(i, x * size, 0, z * size);
+  }
+  return onWater(new THREE.Mesh(geometry, waterMaterial(WATER_FRAGMENT, { uHits: hits, uBody: body, uTint: new THREE.Color(tint), uRise: rise, uRim: rim, uFlat: flat }, CLEAR)), 4);
+}
+const newHits = () => [0, 1, 2].map(() => new THREE.Vector2(9, 0));
+const CLEAR = { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
+// 気泡・擦り傷・水の垂れた跡。黒地に白で描く（縦は、瓶の底から口まで）
+const glassWear = wornTexture(61, '#000', [['255,255,255', 0.12, 0.1, 35]], { aspect: 2, paint: (g, width, size, r) => {
+  for (let i = 0; i < 120; i++) boxes(g, gray(255, 0.04 + 0.1 * r()), [r() * width, r() * 300, 1 + 2 * r(), 40 + 160 * r()]);
+  for (let i = 0; i < 80; i++) { const x = r() * width, y = r() * size; line(g, gray(255, 0.08 + 0.2 * r()), 1, [[x, y], [x + 6 + 30 * r(), y + (r() - 0.5) * 30]]); }
+  for (let i = 0; i < 70; i++) disc(g, r() * width, r() * size, 2, 2.7, gray(255, 0.2 + 0.35 * r()));
+} });
+const shared = { uBoard: boardTexture, uPlate: plate.texture, uMirror: mirror.texture, uWear: glassWear, uResolution: vec() };
+function waterMaterial(fragment, uniforms, options) {
+  const values = Object.entries({ ...shared, ...uniforms }).map(([name, value]) => [name, { value }]);
+  return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: COMMON_GLSL + fragment, uniforms: Object.fromEntries(values), ...options });
+}
+
+const lensMaterial = (tint, lens, rim = 0, hits = newHits()) => waterMaterial(LENS_FRAGMENT, { uTint: new THREE.Color(tint), uLens: new THREE.Vector2(...lens), uRim: rim, uHits: hits });
+const porcelain = new THREE.MeshStandardMaterial({ roughness: 0.28, color: 0xe9e3d5 });   // 瓶の栓
+// ボウルの白い釉薬と、藍のスポンジ押しの花・点の列・縁の線。画像の下が縁で、胴は下から 0.63 まで。円周のほうが長いので、横を 0.6 倍に縮めて描くと丸く見える
+const glaze = new THREE.MeshStandardMaterial({ roughness: 0.28, map: wornTexture(51, '#eee8da', [['190,165,120', 0.22, 0.08, 30], ['255,255,250', 0.3, 0.06, 20]], { aspect: 2, paint: (g, width, size, r) => {
+  const indigo = '#3f5f8e';
+  for (let i = 0; i < 20; i++) { const s = i % 2 ? 0.72 : 1; flower(g, (i + 1) / 20 * width, size * (i % 2 ? 0.66 : 0.83), 15 * s, 25 * s, indigo, '#c9a24a'); }
+  for (let i = 0; i < 60; i++) disc(g, (i + 0.5) / 60 * width, size * 0.535, 3.5, 6, indigo);
+  boxes(g, indigo, [0, size * 0.94, width, size * 0.03]);
+  for (let i = 0; i < 140; i++) {   // 細かいひび
+    let x = r() * width, y = r() * size, a = r() * TAU;
+    line(g, `rgba(120,98,70,${0.12 + 0.2 * r()})`, 0.7, Array.from({ length: 8 }, () => { a += (r() - 0.5) * 1.3; return [x += Math.cos(a) * 13, y += Math.sin(a) * 13]; }));
+  }
+  for (let i = 0; i < 5; i++) disc(g, r() * width, size * 0.98, 5 + 6 * r(), 4, 'rgba(150,118,84,0.9)');   // 縁の欠け
+} }) });
+
+// 音源の種類ごとに、器を group に組み、水面の高さ（hitY）と、水面の形や色（waterMesh に渡す値）を返す
+const BUILD = {
+  // 伏せた銅の鍋
+  pot(group, { r, h, handle }, seed) {
+    solid(dent(lathe([[r, 0.03], [r * 1.035, 0.02, 0.02], [r * 1.035, 0.09, 0.02], [r, 0.12, 0.02], [r * 0.96, h, 0.16], [r * 0.75, h]], 160), 0.03, seed), copperSide, group);
+    solid(lid(r * 0.83), copperBase, group, 0, h + 0.003);
+    const grip = new THREE.Group();
+    group.add(grip);
+    if (handle === 'loops') {
+      grip.rotation.y = -0.25;
+      for (const s of [-1, 1]) solid(tube([[s * r * 0.95, 0.63, -0.42], [s * (r + 0.2), 0.61, -0.38], [s * (r + 0.36), 0.58, 0], [s * (r + 0.2), 0.61, 0.38], [s * r * 0.95, 0.63, 0.42]], 0.06), brass, grip);
+    } else {
+      // 鉄の長い柄（長さは鍋の大きさに比例）。縁の近くに付き、先へ行くほど下がる
+      grip.rotation.y = -handle;
+      solid(tube([[r * 0.96, 0.29, 0], [r * 1.45, 0.27, 0], [r * 2.15, 0.21, 0], [r * 2.67, 0.16, 0]], 0.08), iron, grip);
+      solid(hoop(0.13, 0.045), iron, grip, r * 2.77, 0.15);
+      solid(new RoundedBoxGeometry(0.06, 0.3, 0.5, 2, 0.03), iron, grip, r * 0.98, 0.32);
+      for (const z of [-0.16, 0.16]) solid(new THREE.SphereGeometry(0.045, 10, 8), brass, grip, r * 0.98 + 0.04, 0.32, z);
+    }
+    return { hitY: h + 0.012, radius: (a) => blobRadius(a, seed) * r * 0.5, rise: 0.7 };
+  },
+  // 伏せた空き缶。塗装は色あせ、縁から錆びる。帯の中に、唐草と小花の柄
+  can(group, { r, h, paint: [color, band] }, seed) {
+    const map = wornTexture(seed + 42, color, [['235,225,200', 0.28, 0.1, 40], ['60,44,30', 0.25, 0.05, 40]], { aspect: 2, paint: (g, width, size, rand) => {
+      boxes(g, band, [0, size * 0.3, width, size * 0.36], [0, size * 0.26, width, 7], [0, size * 0.69, width, 7]);
+      // 波打つ蔓から、上下に交互に渦が巻き、渦の中に花が咲く
+      const n = 10, mid = size * 0.48, vine = (x) => mid + 34 * Math.sin(x / width * TAU * n / 2);
+      line(g, color, 5, Array.from({ length: 129 }, (_, i) => [i / 128 * width, vine(i / 128 * width)]));
+      for (let i = 0; i < n; i++) {
+        const x = (i + 0.5) / n * width, side = i % 2 ? 1 : -1, y = mid + side * 22;
+        line(g, color, 4, Array.from({ length: 24 }, (_, k) => [x + Math.cos(k * 0.24 - 2.6) * 34, y + side * Math.sin(k * 0.24 - 2.6) * 34]));
+        flower(g, x, y, 11, 11, color, band);
+        for (const s of [-1, 1]) disc(g, x + s * 40, vine(x + s * 40) - side * 14, 13, 5, color, s * side * 0.7);
+      }
+      for (let i = 0; i < 260; i++) {   // 塗装のはげと錆は、縁の近くに多い
+        const edge = rand() ** 3 * 0.3, s = 1 + 9 * rand() ** 3;
+        disc(g, rand() * width, (i % 2 ? edge : 1 - edge) * size, s * 1.4, s, i % 3 ? `rgba(122,64,32,${0.4 + 0.5 * rand()})` : 'rgba(170,164,150,0.7)');
+      }
+    } });
+    const profile = [[r * 0.97, 0], [r * 1.03, 0.01, 0.02], [r * 1.03, 0.07, 0.02], [r, 0.09, 0.01], [r, h - 0.09, 0.01], [r * 1.03, h - 0.07, 0.02], [r * 1.03, h, 0.02], [r * 0.95, h, 0.02], [r * 0.94, h - 0.07]];
+    solid(dent(lathe(profile, 72), 0.012, seed), new THREE.MeshStandardMaterial({ map, metalness: 0.15, roughness: 0.5 }), group);
+    solid(lid(r * 0.96), tinBase, group, 0, h - 0.06);
+    return { hitY: h - 0.035, radius: () => r * 0.945 };
+  },
+  // 伏せたボウル
+  cup(group, { r, h }) {
+    const foot = r * 0.46;   // 高台の半径
+    solid(lathe([[r * 0.94, 0.02], [r, 0, 0.03], [r * 0.99, 0.1, 0.05], [r * 0.8, h * 0.62, 0.35], [foot * 1.06, h * 0.86, 0.06], [foot, h, 0.025], [foot * 0.8, h, 0.025], [foot * 0.76, h * 0.88, 0.03], [0, h * 0.86]], 64), glaze, group);
+    return { hitY: h * 0.93, radius: () => foot * 0.8, body: 0.1 };
+  },
+  puddle: (group, { r }) => ({ hitY: 0.012, radius: (a) => blobRadius(a, PUDDLE_SEED) * r, body: 0.2, rise: 0.6, flat: true }),
+  // 瓶。ガラスの殻（裏と表）と、レンズとして描く中の水、首の金具
+  bottle(group, { shape, level, turn = 0 }, seed, hits) {
+    const { profile, tint } = BOTTLES[shape], r = profile[1][0], inner = (y) => profileRadius(profile, y) - 0.04;
+    const shell = lathe(profile, 64), uTint = new THREE.Color(tint), water = new THREE.Color(WATER.tint);
+    for (const [side, order] of [[THREE.BackSide, 2], [THREE.FrontSide, 5]]) group.add(onWater(new THREE.Mesh(shell, waterMaterial(GLASS_FRAGMENT, { uTint }, { ...CLEAR, side })), order));
+    const inside = [[0, 0.07], [r - 0.04, 0.07, 0.06], ...Array.from({ length: 13 }, (_, i) => lerp(0.16, level, i / 12)).map((y) => [inner(y), y])];
+    group.add(onWater(new THREE.Mesh(lathe(inside, 64), lensMaterial(uTint.clone().lerp(new THREE.Color(0xffffff), 0.35).multiply(water), [r * 0.23, 0.02], 0, hits)), 3));
+    const fittings = new THREE.Group();
+    fittings.rotation.y = turn;
+    group.add(fittings);
+    if (shape === 'swing') {
+      // 首の針金の輪と、外して横に下げた陶器の栓
+      solid(hoop(0.175, 0.016), wire, fittings, 0, 2.79);
+      for (const s of [-1, 1]) solid(tube([[0.17, 2.79, s * 0.06], [0.3, 2.69, s * 0.1], [0.36, 2.41, s * 0.12], [0.33, 2.29, 0]], 0.014), wire, fittings);
+      const plug = solid(lathe([[0, -0.1], [0.1, -0.1, 0.02], [0.12, 0, 0.03], [0.17, 0.02, 0.02], [0.17, 0.1, 0.04], [0, 0.14]], 32), porcelain, fittings, 0.47, 2.32);
+      plug.rotation.z = -1.9;
+      solid(hoop(0.12, 0.028), rubber, plug);
+    } else if (shape === 'jar') {
+      // 首のゴムの輪と、留め具の針金。蓋は外してある
+      solid(hoop(0.435, 0.028), rubber, fittings, 0, 1.25);
+      solid(hoop(0.42, 0.016), wire, fittings, 0, 1.19);
+      solid(tube([[-0.16, 1.19, 0.41], [-0.15, 0.95, 0.53], [0, 0.82, 0.55], [0.15, 0.95, 0.53], [0.16, 1.19, 0.41]], 0.016), wire, fittings);
+    }
+    return { hitY: level, radius: () => inner(level), body: 0.22, tint: water.multiply(new THREE.Color(0xa2ada9)), rim: 0.7 };
+  },
+};
+// 音源ごとに、器と水面を置く。source に、器（group）、当たった揺れ（hits）、滴の当たる高さ（hitY）と位置（at。arrange で決める）を足す
+[...SOURCES.values()].forEach((source, i) => {
+  const place = PLACES[source.name], group = new THREE.Group(), hits = newHits();
+  scene.add(group);
+  const { hitY, ...look } = BUILD[source.kind](group, place, i + 1, hits), water = waterMesh(hits, look);
+  water.position.y = hitY;
+  if (source.kind === 'can') group.traverse((o) => o.layers.set(SHAKE_LAYER));
+  group.add(water);
+  Object.assign(source, { group, hits, hitY, at: vec() });
+});
+
+// 構図に合わせて器を並べ、テーブルと布巾を作り直す（模様に、器の陰と染みを描き込んであるため）
+function arrange(tall) {
+  isTall = tall;
+  places = Object.fromEntries(Object.entries(PLACES).map(([name, place]) => [name, forView(place)]));
+  for (const { name, group, at, hitY } of SOURCES.values()) {
+    const { x, z, h, spin = 0 } = places[name];
+    group.position.set(x, h ? 0.03 : 0, z);   // 高さ h のある物（伏せた器）は、布巾の上
+    group.rotation.y = -spin;
+    at.copy(group.position).y += hitY;
+  }
+  for (const { geometry, material } of tabletop.children) { geometry.dispose(); material.map.dispose(); material.dispose(); }
+  tabletop.clear();
+  layTable();
+  CLOTHS.forEach(layCloth);
+  renderer.shadowMap.needsUpdate = true;
+}
+
+// ---- 滴 ----
+// しずくの形。下は丸く、上は細くとがる（高さ -0.4〜1.6）
+const dropShape = new THREE.LatheGeometry(Array.from({ length: 19 }, (_, i) => {
+  const y = i < 8 ? -0.4 * Math.cos(i / 8 * Math.PI / 2) : (i - 8) / 10 * 1.6;
+  return new THREE.Vector2(y < 0 ? Math.sqrt(1 - (y / 0.4) ** 2) : Math.max(0, Math.cos(y / 1.6 * Math.PI / 2)) ** 1.5, y);
+}), 16);
+const drops = onWater(new THREE.InstancedMesh(dropShape, lensMaterial(WATER.tint, [0.06, 0.2], 0.75), MAX_DROPS), 6);
+drops.frustumCulled = false;
+scene.add(drops);
+const dropMatrix = new THREE.Matrix4();
+function putDrop(x, y, z, width, height = width * 0.7) {
+  if (drops.count < MAX_DROPS) drops.setMatrixAt(drops.count++, dropMatrix.makeScale(width, height, width).setPosition(x, y, z));
+}
+
+// 耳に届いている曲の位置。組んだ音は、余裕と出力の遅れの分だけ後に鳴る
+const heardPos = () => (soundOn ? pos - (AUDIO_LATENCY + (audio.ctx.outputLatency || audio.ctx.baseLatency || 0)) / stepSec() : pos);
+
+// 落ちてくる滴、跳ねる粒、波紋を、曲の位置から計算し直す
+function updateDrops() {
+  const now = heardPos(), sec = stepSec(), count = new Map();
+  drops.count = 0;
+  for (const { hits } of SOURCES.values()) for (const hit of hits) hit.set(9, 0);
+  for (let step = Math.max(0, Math.ceil(now - RIPPLE_SEC / sec)); step < now + Math.sqrt(2 * DROP_TOP / GRAVITY) / sec; step++) {
+    for (const { part, source } of hitsAt(step)) {
+      const { at, hits } = source, age = (now - step) * sec, nth = count.get(source) ?? 0;
+      const fallen = Math.sqrt(2 * (DROP_TOP - at.y) / GRAVITY) + age;   // 落ち始めてからの時間
+      if (age >= 0) {
+        hits[nth % hits.length].set(age, SPLASHES[source.kind].wave);
+        count.set(source, nth + 1);
+        splash(source, step * 16 + PARTS.indexOf(part), age);
+        if (source.kind === 'can') source.group.rotation.z = CAN_SHAKE.angle * Math.exp(-CAN_SHAKE.decay * age) * Math.sin(CAN_SHAKE.rate * age);
+      } else if (fallen > 0) putDrop(at.x, DROP_TOP - GRAVITY / 2 * fallen * fallen, at.z, DROP_RADIUS, DROP_RADIUS + GRAVITY * fallen * DROP_BLUR_SEC);
+    }
+  }
+  drops.instanceMatrix.needsUpdate = true;
+}
+// 跳ねる粒と、瓶の水面に立つ柱。粒ごとのばらつきは key から決めるので、動きを覚えておかずに、いつでも計算し直せる
+function splash({ kind, at }, key, age) {
+  const { count, out, up, size } = SPLASHES[kind], t = kind === 'bottle' ? age - JET.start : age;
+  for (let i = 0; t > 0 && i < count; i++) {
+    const a = TAU * hash(key, i), away = lerp(...out, hash(key, i + 20)) * t, y = lerp(...up, hash(key, i + 40)) * t - GRAVITY / 2 * t * t;
+    if (y > 0) putDrop(at.x + Math.cos(a) * away, at.y + y, at.z + Math.sin(a) * away, lerp(...size, hash(key, i + 60)));
+  }
+  if (kind === 'bottle' && t > 0 && t < JET.seconds) {
+    const height = JET.height * Math.sin(Math.PI * t / JET.seconds);
+    putDrop(at.x, at.y + height * 0.2, at.z, JET.radius, height * 0.5);
+  }
+}
+
+// ---- カメラ ----
+// いまの構図でカメラを置く。side = -1 なら、テーブルの面で上下を返した位置から見る
+function aimCamera(side) {
+  const { from, to, aspect } = VIEWS[isTall ? 'tall' : 'wide'], flip = vec(1, side, 1), target = vec(...to);
+  camera.position.set(...from).sub(target).multiplyScalar(Math.max(1, aspect / camera.aspect)).add(target).multiply(flip);
+  camera.lookAt(target.multiply(flip));
+}
+function resize() {
+  const tall = innerHeight > innerWidth;
+  if (tall !== isTall) arrange(tall);
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  // half: 大きさを半分にする回数
+  const draw = (target, side, half, ...layers) => {
+    aimCamera(side);
+    tabletop.visible = side > 0;   // 水たまりに映る景色からは、テーブルを外す
+    camera.layers.disableAll();
+    for (const layer of layers) camera.layers.enable(layer);
+    target?.setSize(size.x >> half, size.y >> half);
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+  };
+  // 水たまりに映る景色、瓶と滴がずらして読む景色、動かない景色の奥行きと色を、この順に撮る。
+  // 影は最初の 1 枚で描かれる。そのときテーブルを外しているので、板と布巾は影を落とさない（順番を替えると、見た目が変わる）
+  draw(mirror, -1, 1, 0, SHAKE_LAYER);
+  draw(plate, 1, 1, 0, SHAKE_LAYER);
+  draw(still, 1, 0, 0);
+  draw(null, 1, 0, 0);
+  const { uStill } = backdrop.material.uniforms;
+  uStill.value?.dispose();
+  uStill.value = new THREE.FramebufferTexture(size.x, size.y);
+  renderer.copyFramebufferToTexture(new THREE.Vector2(), uStill.value);
+  camera.layers.set(WATER_LAYER);
+  camera.layers.enable(SHAKE_LAYER);
+  shared.uResolution.set(size.x, size.y, vec(...VIEWS.wide.from).length() / camera.position.length());
+}
+
+// ---- 器の音 ----
+// 減衰する正弦波を y に足す。t60 は 60dB 落ちる秒数
+function addRing(y, f, t60, gain, start = 0, attack = 0.001) {
+  const s = Math.round(start * SR);
+  for (let i = s; i < y.length; i++) {
+    const t = (i - s) / SR;
+    y[i] += gain * Math.sin(TAU * f * t) * Math.exp(-T60 * t / t60) * Math.min(1, t / attack);
+  }
+}
+
+// 水中の泡の音を y に足す。鳴りながら高さが上がる
+function addBubble(y, f, t60, gain, start) {
+  const s = Math.round(start * SR), beta = T60 / t60;
+  let phase = 0;
+  for (let i = s; i < y.length; i++) {
+    const t = (i - s) / SR;
+    phase += TAU * f * (1 + BUBBLE_RISE * beta * Math.min(t, t60 * 1.2)) / SR;
+    y[i] += gain * Math.sin(phase) * Math.exp(-beta * t) * Math.min(1, t / 0.0015);
+  }
+}
+
+// lo〜hi Hz のあたりに絞った短い雑音を y に足す。周波数ごとに乱数の大きさ・位相の正弦波を重ねて作る
+function addNoise(y, lo, hi, t60, gain, start = 0) {
+  const n = Math.round(SR * Math.max(0.02, t60 * 1.5)), x = new Float32Array(n);
+  const center = Math.sqrt(lo * hi), width = Math.log(hi / lo) / 2;
+  for (let k = 1; k < n / 2; k++) {
+    const w = Math.exp(-((Math.log(k * SR / n / center) / width) ** 2));
+    if (w < 0.01) continue;
+    // 正弦波は、1 標本ごとの回転で求める（Math.sin を呼び続けるより速い）
+    let re = w * gauss(), im = w * gauss();
+    const c = Math.cos(TAU * k / n), d = Math.sin(TAU * k / n);
+    for (let i = 0; i < n; i++) {
+      x[i] += re;
+      [re, im] = [re * c - im * d, re * d + im * c];
+    }
+  }
+  unitLevel(x);
+  const s = Math.round(start * SR);
+  for (let i = 0; i < n && s + i < y.length; i++) {
+    const t = i / SR;
+    y[s + i] += gain * x[i] * Math.exp(-T60 * t / t60) * Math.min(1, t / 0.0005);
+  }
+}
+
+// 滴が押す力。1 − cos の長い力に、触れた瞬間の短い力を足す（長い力だけだと高い成分が消え、電子音のようになるため）
+function contactForce(contact, sharp) {
+  const force = new Float64Array(Math.max(3, Math.floor(SR * contact)));
+  for (const [sec, area] of [[contact, 1], [contact / 5, sharp]]) {
+    const n = Math.max(3, Math.floor(SR * sec));
+    for (let i = 0; i < n; i++) force[i] += area / n * (1 - Math.cos(TAU * (i + 0.5) / n));
+  }
+  return force;
+}
+
+// たたかれた固い物の響き
+function struck(f, { modes, damp, contact, sharp, pair, glide, seconds }) {
+  const x = new Float32Array(Math.round(SR * seconds));
+  const place = uniform(0.15, 0.75);   // 滴の当たる位置（0: 中心、1: 縁）。1 滴ごとの違いはこれで出す
+  for (const [ratio, gain, centered] of modes) {
+    if (f * ratio > 15000) continue;
+    const g = gain * (centered ? 1.1 - 0.45 * place : 0.45 + 1.1 * place);
+    const c = damp[0] + damp[1] * (TAU * f * ratio) ** 2;
+    for (const [q, w] of [[1, 0.72], [pair, 0.28]]) {
+      let phase = 0;
+      for (let i = 0; i < x.length; i++) {
+        const t = i / SR;
+        phase += TAU * f * ratio * q * (1 + glide * Math.exp(-t / 0.06)) / SR;
+        x[i] += g * w * Math.sin(phase) * Math.exp(-c * t / 2);
+      }
+    }
+  }
+  // 力の形で揺らす。基音の大きさは変えず、高い成分との比だけを変える
+  const force = contactForce(contact, sharp);
+  let re = 0, im = 0;
+  force.forEach((v, i) => { re += v * Math.cos(TAU * f * i / SR); im += v * Math.sin(TAU * f * i / SR); });
+  const k = 1 / Math.hypot(re, im), y = new Float32Array(x.length);
+  for (let i = 0; i < y.length; i++) {
+    let sum = 0;
+    for (let j = 0; j < force.length && j <= i; j++) sum += force[j] * x[i - j];
+    y[i] = sum * k;
+  }
+  return y;
+}
+
+// 瓶の響き。着水 → くぼみが育つ間 → 泡の順に鳴る
+function addBottle(y, f, { bubbleDelay, bubble, echo, air, glass, fizz }) {
+  for (let i = 0; i <= echo.count; i++) addBubble(y, f * bubble.ratio, bubble.t60, bubble.gain * echo.decay ** i, bubbleDelay + echo.gap * i);
+  for (const [ratio, t60, gain] of air) addRing(y, f * ratio, t60, gain, bubbleDelay + 0.002, 0.005);
+  for (const [ratio, t60, gain] of glass) addRing(y, f * ratio, t60, gain);
+  addBubble(y, fizz.hz * (f / 587) ** 0.35 * uniform(0.94, 1.06), fizz.t60, fizz.gain, bubbleDelay);
+}
+
+// 水たまりの水音。遅れて散る粒と、浅い水の小さな泡
+function addPuddle(y, { count, gain, start, spread }) {
+  for (let i = 0; i < count; i++) addNoise(y, 2500, 8000, 0.01, uniform(...gain), start + randExp(spread, rng));
+  addRing(y, 1450, 0.03, 0.12, 0.012, 0.002);
+}
+
+// 1 打を作る。いちばん大きい 50 ミリ秒の大きさを揃え、終わりを滑らかに消す
+function makeHit({ kind, note }) {
+  const voice = VOICES[kind], f = midiHz(note), w = Math.round(SR * 0.05);
+  const y = voice.modes ? struck(f, voice) : new Float32Array(Math.round(SR * voice.seconds));
+  for (const [lo, hi, t60, gain, start = 0, jitter = 0] of voice.splash) addNoise(y, lo, hi, t60, gain, jitter ? start + uniform(0, jitter) : start);
+  if (voice.bubble) addBottle(y, f, voice);
+  if (voice.spray) addPuddle(y, voice.spray);
+  let sum = 0, max = 0;
+  for (let i = 0; i < y.length; i++) {
+    sum += y[i] ** 2 - (i >= w ? y[i - w] ** 2 : 0);
+    max = Math.max(max, sum);
+  }
+  const k = 0.16 / Math.sqrt(max / w);
+  for (let i = 0; i < y.length; i++) y[i] *= k * Math.min(1, (y.length - i) / w);
+  return toBuffer([y]);
+}
+
+// ---- 背景の雨 ----
+// 遠くの雨の「サー」。高さの帯ごとに別々に、ゆっくり強まり弱まりさせる（そろえて揺らすと、波や風に聞こえるため）
+function makeFarRain() {
+  const n = RAIN.seconds * SR, common = Float32Array.from({ length: n }, gauss);
+  // 揺れは、繰り返しの長さで割り切れる周期の波を重ねて作る
+  const swells = [0, 1, 2].map(() => {
+    const waves = [1, 2, 3, 5, 8, 13].map((k) => [TAU * k / n, TAU * rng()]);
+    return (i) => 1 + RAIN.swell * waves.reduce((sum, [w, p]) => sum + Math.sin(w * i + p), 0) / Math.sqrt(waves.length / 2);
+  });
+  return [0, 1].map(() => {
+    const y = common.map((v) => 0.5 * v + 0.87 * gauss());
+    for (const hz of [250, 250]) filterOnePole(y, hz, { high: true, loop: true });   // 低い音は鍋と重なるので削る
+    for (const hz of [2600, 7000]) filterOnePole(y, hz, { loop: true });
+    const low = filterOnePole(y.slice(), 700, { loop: true }), mid = filterOnePole(y.slice(), 1800, { loop: true });
+    let gains;
+    for (let i = 0; i < n; i++) {
+      if (i % 480 === 0) gains = swells.map((f, b) => RAIN.farBands[b] * f(i));
+      y[i] = gains[0] * low[i] + gains[1] * (mid[i] - low[i]) + gains[2] * (y[i] - mid[i]);
+    }
+    return unitLevel(y);
+  });
+}
+
+// 近くの屋根や窓をたたく粒。1 粒ずつ、大きさ・遠さ・左右を決めて置く。大きい粒ほど少なく、低く、強い。
+// 固い物に当たった短い音にし、音程を残さない（残すと、流れる水の泡の音に聞こえるため）
+function makeNearRain() {
+  const n = RAIN.seconds * SR, out = [new Float32Array(n), new Float32Array(n)];
+  for (let k = RAIN.seconds * RAIN.dropsPerSec; k > 0; k--) {
+    const size = RAIN.dropMm[0] + randExp(RAIN.dropMm[1], rng);
+    const hz = RAIN.dropHz / size * Math.exp(0.3 * gauss());   // 当たる物の違いで、高さはばらつく
+    const amp = size * size / Math.sqrt(uniform(1, 25));        // 遠さは 1〜5（遠い所ほど広いので、遠い粒が多い）
+    const side = uniform(0, TAU / 4), start = Math.floor(rng() * n), decay = hz / RAIN.dropCycles / SR;
+    // 減衰する正弦波を漸化式で作る。終わりを越えた分は頭へ回す
+    const r = Math.exp(-decay), b1 = 2 * r * Math.cos(TAU * hz / SR), b2 = -r * r;
+    const len = Math.ceil(T60 / decay);
+    for (let i = 0, y1 = amp * r * Math.sin(TAU * hz / SR), y2 = 0; i < len; i++) {
+      const at = start + i < n ? start + i : start + i - n;
+      out[0][at] += Math.cos(side) * y1;
+      out[1][at] += Math.sin(side) * y1;
+      [y1, y2] = [b1 * y1 + b2 * y2, y1];
+    }
+  }
+  // 飛び抜けた粒は抑える（曲の滴と紛れるため）
+  return out.map((y) => unitLevel(unitLevel(y).map((v) => Math.tanh(v / 3))));
+}
+
+// 外の雨。遠くの雨に、近くの粒を重ねる
+function makeRain() {
+  const far = makeFarRain(), near = makeNearRain(), level = 0.02 / Math.hypot(1, RAIN.dropMix);
+  return toBuffer(far.map((y, c) => y.map((v, i) => level * (v + RAIN.dropMix * near[c][i]))));
+}
+
+// ---- 演奏 ----
+// 音を 1 つずつ、合間を空けて作る（まとめて作ると、その間ページが固まるため）。雨は、曲の初めに要る音のあとに作る
+function prepareSounds() {
+  const tasks = [];
+  for (const source of SOURCES.values()) {
+    sounds.set(source.name, []);
+    for (let i = 0; i < VARIATIONS; i++) tasks.push(() => sounds.get(source.name).push(makeHit(source)));
+  }
+  tasks.splice(FIRST_PARTS.length * VARIATIONS, 0, () => { rainBuffer = makeRain(); if (audio) startRain(); });
+  const run = () => {
+    tasks.shift()();
+    if (tasks.length) setTimeout(run);
+  };
+  run();
+}
+
+// ctx を渡すと、それに組む（確かめるときに OfflineAudioContext を渡す）
+function initAudio(ctx = new AudioContext()) {
+  const master = new GainNode(ctx, { gain: MASTER_GAIN });
+  master.connect(ctx.destination);
+  // 小さな部屋の響き。減衰する雑音を畳み込む
+  const n = Math.round(SR * REVERB.t60 * 1.2);
+  const impulse = [0, 1].map(() => {
+    const y = Float32Array.from({ length: n }, (_, i) => gauss() * Math.exp(-T60 * i / SR / REVERB.t60));
+    filterOnePole(filterOnePole(y, REVERB.cutoff), REVERB.cutoff);
+    return unitLevel(y).map((v) => v / Math.sqrt(n));
+  });
+  const reverb = new ConvolverNode(ctx, { disableNormalization: true, buffer: toBuffer(impulse) });
+  reverb.connect(new GainNode(ctx, { gain: REVERB.wet })).connect(master);
+  const rain = new GainNode(ctx, { gain: 0 });
+  rain.connect(master);
+  audio = { ctx, master, reverb, rain, bus: null, pans: null, queue: [], last: 0 };
+  newBus();
+  startRain();
+}
+
+// 滴の音の束を作り直す。前の束は短く消して外す（組んであった音も一緒に消える）
+function newBus() {
+  const { ctx } = audio;
+  if (audio.bus) {
+    const old = audio.bus;
+    old.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
+    setTimeout(() => old.disconnect(), 300);
+  }
+  audio.queue = [];
+  audio.bus = new GainNode(ctx);
+  audio.bus.connect(audio.master);
+  audio.bus.connect(audio.reverb);
+  audio.pans = new Map(PARTS.map((p) => {
+    const pan = new StereoPannerNode(ctx, { pan: p.pan });
+    pan.connect(audio.bus);
+    return [p.id, pan];
+  }));
+}
+
+function startRain() {
+  if (!rainBuffer || audio.rainSource) return;
+  audio.rainSource = new AudioBufferSourceNode(audio.ctx, { buffer: rainBuffer, loop: true });
+  audio.rainSource.connect(audio.rain);
+  audio.rainSource.start();
+}
+
+// 音を出す・止めるのに合わせて、雨を滑らかに大きく・小さくする
+function updateRain() {
+  if (!audio) return;
+  audio.rain.gain.setTargetAtTime(soundOn ? RAIN.gain : 0, audio.ctx.currentTime, soundOn ? 0.5 : 0.1);
+}
+
+// 位置 step の滴の音を、時刻 t に組む
+function scheduleStep(step, t) {
+  for (const { part, source } of hitsAt(step)) {
+    const list = sounds.get(source.name);
+    if (!list.length) continue;       // まだ作っていない音は鳴らさない（ページを開いた直後だけ）
+    const src = new AudioBufferSourceNode(audio.ctx, { buffer: list[Math.floor(rng() * list.length)] });
+    src.connect(new GainNode(audio.ctx, { gain: part.gain * uniform(...HIT_GAIN) })).connect(audio.pans.get(part.id));
+    src.start(Math.max(0, t + HIT_JITTER_SEC * gauss()));
+    audio.queue.push({ step, src });
+  }
+}
+
+function scheduleSound() {
+  if (!soundOn) return;
+  const now = audio.ctx.currentTime;
+  audio.queue = audio.queue.filter((q) => q.step >= pos);
+  for (; nextStep < pos + LOOKAHEAD_SEC / stepSec(); nextStep++) {
+    const t = now + (nextStep - pos) * stepSec() + AUDIO_LATENCY;
+    if (t >= now) scheduleStep(nextStep, t);   // タイマーが遅れて過ぎてしまった所は飛ばす
+  }
+}
+
+// 組んであって、まだ鳴っていない音を、いまのテンポで組み直す。鳴り始めた音は、そのまま響かせる
+function rescheduleSound() {
+  if (!soundOn) return;
+  for (const q of audio.queue) if (q.step >= pos) q.src.disconnect();
+  audio.queue = [];
+  nextStep = Math.min(nextStep, Math.ceil(pos));
+  scheduleSound();   // 次の tick を待つと、すぐ次の滴が間に合わずに抜ける
+}
+
+const soundEl = document.getElementById('sound');
+function toggleSound() {
+  if (!audio) initAudio();
+  soundOn = !soundOn;
+  if (soundOn) {
+    audio.ctx.resume();
+    audio.last = audio.ctx.currentTime;
+    nextStep = Math.ceil(pos);         // 止めている間も進んでいた曲の、続きから鳴らす
+  } else {
+    newBus();
+  }
+  updateRain();
+  soundEl.querySelector('.on').style.display = soundOn ? '' : 'none';
+  soundEl.querySelector('.off').style.display = soundOn ? 'none' : '';
+  soundEl.setAttribute('aria-label', soundOn ? '音を止める' : '音を出す');
+}
+
+// ---- 強度 ----
+// 曲の中の位置は変えず、その先の進み方だけを変える
+function setBpm(n) {
+  advance();   // いまの時刻までは、前のテンポで進めておく
+  bpm = clamp(n, MIN_BPM, MAX_BPM);
+  rescheduleSound();
+}
+
+// ---- メインループ ----
+let last = performance.now();
+// 曲の位置を、いまの時刻まで進める
+function advance() {
+  const now = performance.now();
+  let dt = (now - last) / 1000;
+  last = now;
+  // 音を出している間は、音の時計で進める
+  if (soundOn) {
+    const t = audio.ctx.currentTime;
+    dt = t - audio.last;
+    audio.last = t;
+  }
+  pos += dt / stepSec();
+}
+
+let nextDraw = 0;                    // 次に描いてよい時刻 (ms)
+function tick(now) {
+  // MAX_FPS より速くは描かない。描いてよい時刻は一定の間隔で進め、画面の更新の間隔の揺れで 1 回飛ばさないよう少し余裕を持たせる
+  if (now < nextDraw - 2) return;
+  nextDraw = Math.max(nextDraw + 1000 / MAX_FPS, now);
+  advance();
+  scheduleSound();
+  updatePosition();
+  updateWindowRain(now);
+  updateDrops();
+  renderer.render(scene, camera);
+}
+// タブが隠れると描く処理は止まるので、曲だけをタイマーで進める
+setInterval(() => { if (document.hidden) { advance(); scheduleSound(); } }, 500);
+
+// ---- 入力・UI ----
+setupControls({
+  changeScene: null,   // シーン切替は無い
+  intensity: {
+    up: () => setBpm(bpm + BPM_STEP),
+    down: () => setBpm(bpm - BPM_STEP),
+    level: () => (bpm - MIN_BPM) / (MAX_BPM - MIN_BPM),
+  },
+  keys: { KeyM: toggleSound },
+  onResize: resize,
+});
+// フォーカスを外し（残すと Space でも押される）、ダブルクリックで全画面にしない
+soundEl.addEventListener('click', () => { soundEl.blur(); toggleSound(); });
+soundEl.addEventListener('dblclick', (e) => e.stopPropagation());
+
+// ---- 開始 ----
+prepareSounds();
+resize();
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
