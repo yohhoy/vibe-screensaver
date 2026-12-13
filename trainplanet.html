@@ -28,17 +28,26 @@ const { TAU, clamp, rand, randIn, randInt, randIntIn, pick, seededRandom, IS_TOU
 
 // ---- 設定 ----
 // 長さの単位は惑星の半径。惑星の中心が原点で、カメラは +z の側にある。
-// 惑星に載る物（地表・小物・汽車・煙）を 1 つのグループにまとめて回す。光は動かさず、カメラは機関車へ寄るときだけ近づく
+// 惑星に載る物（地表・小物・汽車・煙）を 1 つのグループにまとめて回す。光は動かさず、カメラは機関車や目印へ寄るときだけ近づく
 
 // カメラ
 const CAM_FOV = 30;
 const PLANET_SIZE = { height: 1, width: 0.76 };   // 全体の構図で、惑星の直径が画面の高さ・幅に占める割合（小さくなるほうに合わせる）
-const PLANET_DROP = 0.2;          // 全体の構図で、惑星の中心を画面の中心より下げる量（惑星の直径に掛ける）。地平線から飛び出す小物と煙の場所を空ける
-const TRAIN_ELEVATION = 46;       // 機関車を置く位置。惑星の中心から見て、カメラの向きから上へ（度）
-const CLOSE_FRAME = 0.52;         // 寄った構図で、機関車から画面の短い辺の端までの長さ
-const VIEW_CYCLE = { wide: 42, move: 9, close: 20 };   // 全体の構図・寄る（戻る）途中・寄った構図の長さ（秒）
-const YAW_SWAY = 30;              // 汽車を見る向きの振れ（±度。0 が真横、負が斜め前から）
-const YAW_PERIOD = 67;            // その周期（秒）
+const PLANET_DROP = 0.28;         // 全体の構図で、惑星の中心を画面の中心より下げる量（惑星の直径に掛ける）。地平線から飛び出す目印と煙の場所を空ける
+const TRAIN_ELEVATION = 46;       // 全体の構図で、機関車を置く位置。惑星の中心から見て、カメラの向きから上へ（度）
+const CLOSE_ELEVATION = 64;       // 機関車に寄る構図で、機関車を置く位置（TRAIN_ELEVATION と同じ測り方。大きいほど横から見る）
+const CLOSE_CENTER = 1.18;        // 機関車に寄る構図で、画面の中心に置く高さ（惑星の中心から機関車の向きへ）
+const CLOSE_FRAME = 0.44;         // 機関車に寄る構図で、画面の中心から短い辺の端までの長さ
+const LANDMARK_ELEVATION = 68;    // 目印の構図で、目印を置く位置（TRAIN_ELEVATION と同じ測り方。大きいほど横から見て、空を背に立つ）
+const LANDMARK_CENTER = 1.06;     // 目印の構図で、画面の中心に置く高さ（惑星の中心から目印の向きへ）
+const LANDMARK_FRAME = 0.66;      // 目印の構図で、画面の中心から短い辺の端までの長さ
+const LANDMARK_ORBIT = 420;       // 目印の構図で、汽車が一周する間に目印のまわりを回る角度（度）。正で汽車と同じ向き
+// 構図を移る所。汽車の位置（目印の正面を 0 とし、線路一周を 1 とする）で決め、VIEW_LAPS 周で一巡する。from〜to がその構図で、前後の move の間に移る。ほかの所は全体の構図
+const VIEW_LAPS = 4;
+const LANDMARK_VIEW = { from: -0.06, to: 0.09, move: 0.2 };   // 目印の構図
+const CLOSE_VIEW = { from: 1.9, to: 2.1, move: 0.27 };        // 機関車に寄る構図。目印の構図の 2 周あとに、目印のそばを通る所（間の周は、目印のそばでも全体の構図のまま）
+const START_RANGE = [3.28, 3.52]; // 走り出す位置の範囲（同じ測り方）。全体の構図で始まり、次に目印の構図が来る所にする
+const YAW_SWAY = 30;              // 汽車を見る向きの振れ（±度。0 が真横、負が斜め前から）。一周で 1 往復し、目印の正面で真横になる
 const FOLLOW_BACK = 0.5;          // 汽車の向きを、この距離だけ後ろの線路から求める（長いほど、カーブで遅れて向きを変える）
 
 // 汽車
@@ -94,11 +103,13 @@ const WIDE_OVERLAP = 0.05;        // 大きな絵（池・ワッフル・輪の�
 
 // 小物の置き方
 const TRACK_CLEAR = 0.14;         // 線路の中心から小物の縁までの最小の距離。枕木の端（0.12 ほど）との間に、地面を見せる
+const WIDE_SHIFT = 0.25;          // 目印や大きな絵を置く広い所の中心を、線路からいちばん離れた点から、囲みの真ん中の線路へ寄せる距離
 const HEIGHT_MARGIN = 0.12;       // 小物の高さに掛けて TRACK_CLEAR に足す距離。高い物ほど線路から離す
 const TRACK_REACH = 0.5;          // 線路の中心から小物の中心までの最大の距離。目印の小物には掛けない
 // 目印のまわり（中心から radius までの、線路の奥側）には、高さが height までの小物だけを count 個、互いに離して置く。
-// 目印を囲む線路（0.8〜1.05 離れる）から、目印をさえぎらずに見せる。height は機関車の高さ（0.19 ほど）より低くする
-const LANDMARK_OPEN = { radius: 1, height: 0.175, count: [6, 8] };
+// 目印を囲む線路（0.75〜0.8 離れる）から、目印をさえぎらずに見せる。height は機関車の高さ（0.19 ほど）より低くする。
+// 目印の構図で見えるのは、置いた数の半分ほど（残りは目印の裏側）
+const LANDMARK_OPEN = { radius: 1, height: 0.175, count: [8, 10] };
 
 const SHADOW_SIZE = IS_TOUCH ? 1024 : 2048;
 const MAX_FPS = 60;
@@ -136,7 +147,7 @@ const SCENES = [
     room: { wall: '#d8bfa6', window: '#fff2dc', power: 5 },
     paper: '#4a2b20', fills: ['#8f4355', '#85583f', '#763c4b'], fillRatio: 0.55, rail: '#f6e6c2',
     train: { body: '#7fdcc0', trim: '#fff6e4', chimney: '#f58bb0', cars: [['#fbe57a', '#f58bb0'], ['#c3a4ee', '#fff6e4']], window: '#a5d8f5' },
-    landmark: { build: buildCake, r: 0.21, scale: 1.1 },
+    landmark: { build: buildCake, r: 0.21, scale: 1.3 },
     props: [
       { build: buildCandy, groups: 6, per: [2, 3], spread: 0.24, r: 0.073, h: 0.24, scale: [0.75, 1.15], face: true, behind: true },
       { build: buildCupcake, groups: 6, per: [1, 2], spread: 0.2, r: 0.06, h: 0.17, scale: [0.9, 1.25] },
@@ -156,7 +167,7 @@ const SCENES = [
     night: true,   // 窓や灯りを光らせる
     paper: '#1a1b26', fills: ['#363f86', '#5a3684', '#2c5288'], fillRatio: 0.42, rail: '#f3f1ea',
     train: { body: '#f8c630', trim: '#e8453a', chimney: '#3f5fc8', cars: [['#e8453a', '#f3f1ea'], ['#57c4ee', '#f8c630']], window: '#ffe9a0' },
-    landmark: { build: buildLaunchPad, r: 0.19, scale: 1.15 },
+    landmark: { build: buildLaunchPad, r: 0.19, scale: 1.25 },
     props: [
       { build: buildDome, groups: 6, per: [2, 3], spread: 0.3, r: 0.115, h: 0.13, scale: [0.65, 1.1] },
       { build: buildCrystal, groups: 6, per: [1, 2], spread: 0.22, r: 0.08, h: 0.11, scale: [0.85, 1.2] },
@@ -333,8 +344,7 @@ function buildBackground([top, bottom]) {
 let sceneIndex = 0;
 let speed = BASE_SPEED;       // 走る速さ（倍率。強度）
 let speedNow = BASE_SPEED;    // ならした速さ
-let travel = 0;               // 編成の真ん中の、線路に沿った位置（0〜trackLength）
-let viewTime = 0;             // 構図の移り変わりの時刻（秒）
+let travel = 0;               // 編成の真ん中の、線路に沿った位置（0〜trackLength の VIEW_LAPS 倍）
 let smokeCarry = 0;           // 次の煙の玉までに進んだ距離
 let puffs = [];               // 煙の玉 { up, drift, radius, rise, age, life }
 
@@ -372,8 +382,12 @@ function nearTrack(dir) {
   const behind = trackTangent(index / TRACK_SAMPLES * trackLength).cross(trackPoints[index]).dot(dir) < 0;
   return { distance: Math.acos(Math.min(1, best)), point: trackPoints[index], behind };
 }
-// 線路からいちばん離れた 4 か所
-const WIDE_SPOTS = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y]) => vec(x, y, 0).normalize());
+// 線路が三方から囲む広い所 4 つ。線路のうち、囲みの真ん中に当たる位置 front と、どの側の線路からもほぼ同じだけ離れた点 dir。
+// 線路からいちばん離れた点（xy 平面の斜め 45 度）は front から遠いので、WIDE_SHIFT だけ寄せる
+const WIDE_AREAS = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y], i) => {
+  const front = (i * 2 + 1) / 8 * trackLength, far = vec(x, y, 0).normalize();
+  return { front, dir: far.applyAxisAngle(far.clone().cross(trackPoint(front)).normalize(), WIDE_SHIFT) };
+});
 
 // ---- 積み木の形 ----
 // 同じ形は使い回す。円柱・箱などは底の中心、球と輪は中心が原点。
@@ -387,7 +401,7 @@ const cached = (key, make) => {
   }
   return geometryCache.get(key);
 };
-// 半径 r の丸い物の一周の分割数。寄った構図で、輪郭の角が 1 画素ほどに収まる数にする（小さい物ほど粗い）
+// 半径 r の丸い物の一周の分割数。機関車に寄る構図で、輪郭の角が 1 画素ほどに収まる数にする（小さい物ほど粗い）
 const roundSegments = (r) => clamp(Math.ceil(90 * Math.sqrt(r)), 8, 28);
 // 回転体。profile は [半径, 高さ] の並び（下から上へ）、segments は一周の分割数
 const lathe = (profile, segments = roundSegments(Math.max(...profile.map(([x]) => x)))) => new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), segments);
@@ -726,7 +740,7 @@ function buildCrystal(put) {   // 木の台に、太く短い六角の柱を 2�
 // ---- 小物の配置 ----
 let propGroup = null;
 let placed = [];        // 置いた小物と描いた絵 { dir, r }。互いに重ならないように使う
-let landmarkDir = null;
+let landmark = null;    // 目印を置いた所（WIDE_AREAS の 1 つ）
 const isFree = (dir, r, gap = 0.01) => placed.every((p) => angleBetween(p.dir, dir) > p.r + r + gap);
 
 // 地表の点 dir に、上を惑星の外へ向けて置く行列。facing を渡すと、正面（+z）をその点へ向ける
@@ -745,8 +759,8 @@ function buildProps(s) {
     placed.push({ dir, r: def.r * scale });
     def.build(blockKit(bins, propMatrix(dir, scale, facing), scale, s.night));
   };
-  landmarkDir = pick(WIDE_SPOTS.filter((spot) => nearTrack(spot).behind)).clone();   // 目印は、線路の奥側の 2 か所のどちらかに置く
-  place(s.landmark, landmarkDir, s.landmark.scale, nearTrack(landmarkDir).point);
+  landmark = pick(WIDE_AREAS.filter(({ dir }) => nearTrack(dir).behind));   // 目印は、線路の奥側の 2 か所のどちらかに置く
+  place(s.landmark, landmark.dir, s.landmark.scale, trackPoint(landmark.front));
   placed[0].r += 0.09;   // 目印のすぐそばは、低い小物も置かずに空ける
   const facing = ({ face }, dir) => {   // 正面を向ける先の点。向きを問わない小物では undefined
     const { point, behind } = nearTrack(dir);
@@ -755,7 +769,7 @@ function buildProps(s) {
   // open は、目印のまわりに置くとき true。ほかの所に置く小物は、目印のまわりを避ける
   const fits = (def, dir, scale, open = false) => {
     const { distance, behind } = nearTrack(dir);
-    if ((behind && angleBetween(dir, landmarkDir) < LANDMARK_OPEN.radius) !== open) return false;
+    if ((behind && angleBetween(dir, landmark.dir) < LANDMARK_OPEN.radius) !== open) return false;
     return distance > TRACK_CLEAR + (def.r + def.h * HEIGHT_MARGIN) * scale && distance < TRACK_REACH && (behind || !def.behind);
   };
   for (const def of s.props) {
@@ -778,7 +792,7 @@ function buildProps(s) {
   const low = s.props.filter((def) => def.h * def.scale[0] < LANDMARK_OPEN.height), spots = [];   // 目印のまわりの、低い小物
   for (let i = randIntIn(LANDMARK_OPEN.count); i > 0; i--) {
     const def = pick(low), scale = Math.min(randIn(def.scale), LANDMARK_OPEN.height / def.h);
-    const dir = farDirection(spots, (d) => fits(def, d, scale, true) && isFree(d, def.r * scale), 80);
+    const dir = farDirection(spots, (d) => fits(def, d, scale, true) && isFree(d, def.r * scale), 300);   // 置ける所は地表の 5% ほどしか無いので、多めに探す
     if (!dir) continue;
     spots.push(dir);
     place(def, dir, scale, facing(def, dir));
@@ -922,9 +936,9 @@ function hatchShape(dir, frame, r, edge, width, color, rim) {
 }
 
 // ---- 地表の絵 ----
-// 線路から離れた広い所のうち、目印の無い 3 か所に、大きな絵を 1 つずつ描く。size は半径の範囲（小物に WIDE_OVERLAP より深く重なるときは縮める）、draw は (dir, r, 番号) を受け取る
-function drawWideSpots(size, draw) {
-  WIDE_SPOTS.filter((spot) => !spot.equals(landmarkDir)).forEach((dir, i) => {
+// 線路が三方から囲む広い所のうち、目印の無い 3 か所に、大きな絵を 1 つずつ描く。size は半径の範囲（小物に WIDE_OVERLAP より深く重なるときは縮める）、draw は (dir, r, 番号) を受け取る
+function drawWideAreas(size, draw) {
+  WIDE_AREAS.filter((area) => area !== landmark).forEach(({ dir }, i) => {
     const r = Math.min(randIn(size), ...placed.map((p) => angleBetween(p.dir, dir) - p.r + WIDE_OVERLAP));
     placed.push({ dir, r });
     draw(dir, r, i);
@@ -991,16 +1005,16 @@ function drawTrack({ rail }) {
 function drawCastleGround() {
   // 堀: 青の太い輪を塗り重ね、短い波線を載せる
   const moat = 0.325;
-  for (const [r, w] of [[moat - 0.022, 0.034], [moat + 0.02, 0.036], [moat, 0.03]]) crayon(lineLayer, wobblyCircle(landmarkDir, r, 0.02), w, tint(muted('#2f78c8'), 0.03));
-  const frame = tangentFrame(landmarkDir);
+  for (const [r, w] of [[moat - 0.022, 0.034], [moat + 0.02, 0.036], [moat, 0.03]]) crayon(lineLayer, wobblyCircle(landmark.dir, r, 0.02), w, tint(muted('#2f78c8'), 0.03));
+  const frame = tangentFrame(landmark.dir);
   for (let i = 0; i < 15; i++) {
     const a = i / 15 * TAU + rand(-0.08, 0.08), r = moat + rand(-0.016, 0.016);
     crayon(lineLayer, Array.from({ length: 9 }, (_, k) => {
       const b = a + (k - 4) * 0.026, d = r + 0.008 * Math.sin(k * Math.PI / 2);
-      return aroundGround(landmarkDir, frame, d, b);
+      return aroundGround(landmark.dir, frame, d, b);
     }), 0.009, muted('#a8dcf5'));
   }
-  drawWideSpots([0.24, 0.31], (dir, r) => {   // 池: ゆがんだ丸に、短い波線
+  drawWideAreas([0.24, 0.31], (dir, r) => {   // 池: ゆがんだ丸に、短い波線
     const pond = tangentFrame(dir, rand(0, TAU)), p = rand(0, TAU), q = rand(0, TAU);
     hatchShape(dir, pond, r, (a) => r * (0.83 + 0.11 * Math.sin(a * 2 + p) + 0.06 * Math.sin(a * 3 + q)), 0.036, muted('#1f8fd0'), muted('#86cdf0'));
     for (const [x, y] of [[-0.3, 0.36], [0.22, 0.2], [-0.12, -0.04], [0.34, -0.2], [-0.26, -0.38]])
@@ -1030,7 +1044,7 @@ function drawSweetsGround(isBare) {
       if (i === n || !clear) { crayon(lineLayer, run, 0.02, tint(muted('#fbeed2'), 0.02)); run = []; }
     }
   };
-  drawWideSpots([0.22, 0.27], (dir, r) => {   // ワッフル: 丸い生地に、格子の線
+  drawWideAreas([0.22, 0.27], (dir, r) => {   // ワッフル: 丸い生地に、格子の線
     const frame = tangentFrame(dir, rand(0, TAU));
     hatchShape(dir, frame, r, (a) => r * (0.97 + 0.02 * Math.sin(a * 3)), 0.034, muted('#c98a3c'), muted('#f3cf8e'));
     for (let k = -2; k <= 2; k++) {
@@ -1039,10 +1053,10 @@ function drawSweetsGround(isBare) {
       for (const points of [line, line.map(([x, y]) => [y, x])]) crayonAt(dir, frame, points, 0.016, tint(muted('#f3cf8e'), 0.02));
     }
   });
-  for (const spot of WIDE_SPOTS) {
-    const r = spot.equals(landmarkDir) ? 0.33 : rand(0.35, 0.42);
-    wave(spot, r);
-    placed.push({ dir: spot, r: r + 0.03 });   // 波とその内側には、ほかの絵を描かない
+  for (const area of WIDE_AREAS) {
+    const r = area === landmark ? 0.33 : rand(0.35, 0.42);
+    wave(area.dir, r);
+    placed.push({ dir: area.dir, r: r + 0.03 });   // 波とその内側には、ほかの絵を描かない
   }
   scatter(40, [0.066, 0.097], (dir, r) => {   // 包み紙のキャンディ: 丸い飴の両端に、ひねった包み紙
     const color = pick(['#8fd6f2', '#fbe07a', '#93e0c8', '#f9a3c3']), frame = tangentFrame(dir, rand(0, TAU));
@@ -1061,10 +1075,10 @@ function drawSweetsGround(isBare) {
 }
 function drawSpaceGround() {
   // 軌道: 発射台を囲む点線の輪に、小さな惑星を 3 つ載せる。小物を置かずに空けた所に収め、隠れないようにする
-  const orbit = 0.27, pad = tangentFrame(landmarkDir, rand(0, TAU)), onOrbit = (turn) => aroundGround(landmarkDir, pad, orbit, turn * TAU);
+  const orbit = 0.27, pad = tangentFrame(landmark.dir, rand(0, TAU)), onOrbit = (turn) => aroundGround(landmark.dir, pad, orbit, turn * TAU);
   for (let i = 0; i < 21; i++) crayon(lineLayer, [0, 0.28, 0.56].map((k) => onOrbit((i + k) / 21)), 0.014, tint(muted('#a9e2f5'), 0.03));
   [['#f0a35a', 0.04], ['#e583ad', 0.03], ['#58b9c9', 0.035]].forEach(([color, r], i) => scribbleDot(onOrbit((i + rand(-0.2, 0.2)) / 3), r, color));
-  drawWideSpots([0.24, 0.3], (dir, r, i) => {   // 輪のある惑星: 縞のある丸に、斜めの輪。輪の奥側は丸に隠す
+  drawWideAreas([0.24, 0.3], (dir, r, i) => {   // 輪のある惑星: 縞のある丸に、斜めの輪。輪の奥側は丸に隠す
     const [color, stripe, ring] = [['#f0a35a', '#f8d59a', '#fbf1d0'], ['#e583ad', '#f7c3d8', '#a9e2f5'], ['#58b9c9', '#a8e4e4', '#ffe28a']][i].map(muted);
     const frame = tangentFrame(dir, rand(0, TAU)), body = r * 0.56;
     hatchShape(dir, frame, body, () => body, 0.03, color, color);
@@ -1220,29 +1234,48 @@ function updateSmoke(dt, moved) {
 }
 
 // ---- カメラ ----
-const worldBasis = new THREE.Matrix4(), planetBasis = new THREE.Matrix4();
-const trainUp = vec(0, Math.sin(TRAIN_ELEVATION * DEG), Math.cos(TRAIN_ELEVATION * DEG));   // 機関車を置く向き（カメラから見て固定）
-// 寄り具合（0: 全体の構図、1: 寄った構図）
-function closeness() {
-  const { wide, move, close } = VIEW_CYCLE, t = viewTime % (wide + close + move * 2);
-  return THREE.MathUtils.smootherstep(t, wide, wide + move) - THREE.MathUtils.smootherstep(t, wide + move + close, wide + close + move * 2);
+const upAt = (elevation) => vec(0, Math.sin(elevation * DEG), Math.cos(elevation * DEG));
+const landmarkUp = upAt(LANDMARK_ELEVATION);   // 目印を置く向き（カメラから見て固定）
+const lastTurn = new THREE.Quaternion();   // 前のコマの、目印の構図から汽車を追う構図までの回転
+
+// 汽車の位置 x で、その構図になっている度合い（0〜1。移る途中は中間の値）
+const viewAmount = (x, { from, to, move }) => THREE.MathUtils.smootherstep(x, from - move, from) - THREE.MathUtils.smootherstep(x, to, to + move);
+// 地表の点 up を worldUp に、そこでの向き front を画面の右（yaw だけ奥・手前へ振る）に向ける、惑星の回転
+function planetPose(up, front, worldUp, yaw) {
+  const basis = (x, y) => new THREE.Matrix4().makeBasis(x, y, x.clone().cross(y));
+  const flat = front.clone().addScaledVector(up, -front.dot(up)).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(basis(vec(1, 0, 0).applyAxisAngle(worldUp, yaw), worldUp).multiply(basis(flat, up).transpose()));
 }
 function updateView() {
-  // 先頭の機関車が trainUp に来て、ならした進む向きが画面の右（yaw だけ奥・手前へ振る）に向くよう、惑星を回す
-  const s = travel + CAR_PITCH, up = trackPoint(s), front = up.clone().sub(trackPoint(s - FOLLOW_BACK));
-  front.addScaledVector(up, -front.dot(up)).normalize();
-  planetBasis.makeBasis(front, up, front.clone().cross(up));
-  const yaw = -YAW_SWAY * DEG * Math.cos(viewTime / YAW_PERIOD * TAU + 0.9);
-  const worldFront = vec(1, 0, 0).applyAxisAngle(trainUp, yaw);
-  worldBasis.makeBasis(worldFront, trainUp, worldFront.clone().cross(trainUp));
-  planet.quaternion.setFromRotationMatrix(worldBasis.multiply(planetBasis.transpose()));
+  const s = travel + CAR_PITCH;   // 機関車の位置
+  const laps = THREE.MathUtils.euclideanModulo((s - landmark.front) / trackLength + 1, VIEW_LAPS) - 1;   // 目印の正面から数えた周。目印の構図の途中（0 の前後）で値が飛ばないよう、-1 から数える
+  const landmarkAmount = viewAmount(laps, LANDMARK_VIEW), closeAmount = viewAmount(laps, CLOSE_VIEW);
+  const trainUp = upAt(THREE.MathUtils.lerp(TRAIN_ELEVATION, CLOSE_ELEVATION, closeAmount));   // 機関車を置く向き（カメラから見て。機関車に寄るときだけ変える）
+  const yaw = -YAW_SWAY * DEG * Math.sin(laps * TAU);
+  // 汽車を追う構図では、先頭の機関車の、ならした進む向きに合わせる。目印の構図では、目印を軸に惑星を回し、目印のまわりを回り込んで見せる
+  const up = trackPoint(s);
+  const followPose = planetPose(up, up.clone().sub(trackPoint(s - FOLLOW_BACK)), trainUp, yaw);
+  const orbit = LANDMARK_ORBIT * DEG * ((LANDMARK_VIEW.from + LANDMARK_VIEW.to) / 2 - laps);   // 構図の真ん中で、目印の正面が手前に来る
+  const landmarkPose = planetPose(landmark.dir, trackTangent(landmark.front), landmarkUp, orbit);
+  // 移る途中は、2 つの向きの間を回す。移り始めに近いほうの回り方を選び、途中で汽車が進んで反対回りが近くなっても、そのまま続ける（選び直すと絵が飛ぶ）
+  const turn = followPose.multiply(landmarkPose.clone().invert());
+  if ((landmarkAmount > 0 && landmarkAmount < 1 ? turn.dot(lastTurn) : turn.w) < 0) turn.set(-turn.x, -turn.y, -turn.z, -turn.w);
+  lastTurn.copy(turn);
+  const angle = 2 * Math.acos(clamp(turn.w, -1, 1)), axis = vec(turn.x, turn.y, turn.z).normalize();
+  planet.quaternion.setFromAxisAngle(axis, angle * (1 - landmarkAmount)).multiply(landmarkPose);
 
   const half = Math.tan(CAM_FOV * DEG / 2);   // 画面の高さの半分を見込む角（tan）
   const planetHalf = half * Math.min(PLANET_SIZE.height, PLANET_SIZE.width * camera.aspect);   // 惑星の半径を見込む角（tan）
   const distance = 1 / Math.sin(Math.atan(planetHalf)), drop = PLANET_DROP * 2 * planetHalf * distance;
-  const c = closeness(), closeDistance = CLOSE_FRAME / (half * Math.min(1, camera.aspect)), train = trainUp.clone().multiplyScalar(1.07);   // train は車体の中ほどの高さ
-  camera.position.set(0, drop, distance).lerp(vec(0, 0, closeDistance).add(train), c);
-  camera.lookAt(vec(0, drop, 0).lerp(train, c));
+  const target = vec(0, drop, 0);
+  camera.position.set(0, drop, distance);
+  const approach = (point, frame, amount) => {   // point から画面の短い辺の端までが frame になる所へ、amount だけ寄る
+    camera.position.lerp(vec(0, 0, frame / (half * Math.min(1, camera.aspect))).add(point), amount);
+    target.lerp(point, amount);
+  };
+  approach(trainUp.clone().multiplyScalar(CLOSE_CENTER), CLOSE_FRAME, closeAmount);
+  approach(landmarkUp.clone().multiplyScalar(LANDMARK_CENTER), LANDMARK_FRAME, landmarkAmount);
+  camera.lookAt(target);
 }
 
 // ---- シーン切替 ----
@@ -1265,8 +1298,7 @@ function setScene(index) {
   buildTrain(s);
   buildProps(s);
   buildGround(s);   // 小物を避けて描くので、小物のあとに
-  travel = rand(0, trackLength);
-  viewTime = 0;
+  travel = landmark.front - CAR_PITCH + randIn(START_RANGE) * trackLength;
   smokeCarry = 0;
   puffs = [];
   for (let t = 0; t < SMOKE_LIFE[1]; t += 1 / 30) advance(1 / 30);   // 煙がたなびいている状態から始める
@@ -1284,7 +1316,7 @@ function setSpeed(value) {
 function advance(dt) {
   speedNow += (speed - speedNow) * (1 - Math.exp(-dt / SPEED_EASE));
   const moved = dt * speedNow * trackLength / LAP_SECONDS;
-  travel = (travel + moved) % trackLength;
+  travel = (travel + moved) % (trackLength * VIEW_LAPS);
   updateSmoke(dt, moved);
 }
 let last = performance.now();
@@ -1296,7 +1328,6 @@ function tick(now) {
   // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
   const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
   last = now;
-  viewTime += dt;
   advance(dt);
   updateTrain();
   updateView();
