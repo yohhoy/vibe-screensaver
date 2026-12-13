@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// 音を鳴らす作品（bolero）の音を WAV に書き出す。曲の回を選ぶか、video-export で撮った動画と同じ範囲（曲の位置と秒数）を選ぶ。
-// --base を付けると、変更前の版も同じ回を書き出し、前後をつないだ聴き比べ用の WAV と、差の大きさを出す。
+// 音を鳴らす作品（bolero・leakykit）の音を WAV に書き出す。曲の回・巡を選ぶか、video-export で撮った動画と同じ範囲（曲の位置と秒数）を選ぶ。
+// --base を付けると、変更前の版も同じ回・巡を書き出し、前後をつないだ聴き比べ用の WAV と、差の大きさを出す。
 // --video を付けると、書き出した音をその動画に重ねて、音付きの動画を作る。使い方と例は docs/video.md。
 //
 //   node tools/audio-export.mjs bolero --statements 11,18 [--base HEAD|kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs bolero --seek 0.97 --seconds 8 [--video 動画.mp4] [--out 出力先.wav] [--open]
+//   node tools/audio-export.mjs leakykit --statements 1,5 [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //
 // 実時間で録音せず、ページの中で OfflineAudioContext に組んで書き出す（音ずれ・取りこぼしが無い）。作品の HTML も作業ツリーも変更しない。
 // 依存は Google Chrome と、--base を付けたときの git・tar、--video を付けたときの ffmpeg。
@@ -12,34 +13,101 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { KEPT_DIR, ROOT, checkoutBase, connectCdp, launchChrome, run, stopChrome } from './common.mjs';
+import { KEPT_DIR, ROOT, SEEDED_RANDOM, checkoutBase, connectCdp, launchChrome, run, stopChrome } from './common.mjs';
 
 // ---- 設定 ----
-const SOUND_PAGES = ['bolero'];   // 音を鳴らす作品。ページに initAudio(ctx)・newBus・scheduleBar(bar, t0)・BAR_SEC・timeline が要る
 const SAMPLE_RATE = 48000;
 const TAIL_BARS = 2;              // 最後の回のあとに足す余韻（小節）
-const STATEMENT_TAIL_SEC = 1;     // 回を書き出すとき、次の回の頭のあとに足す響きの長さ（秒）
-const PRE_BARS = 1;               // --seek で、書き出す範囲の前に組んでおく小節の数（前から鳴っている音の続きと響きを入れ、書き出すときに切り落とす）
+const RANGE_TAIL_SEC = 1;         // 回・巡を書き出すとき、終わりのあとに足す響きの長さ（秒）
+const PRE_BARS = 1;               // --seek と、leakykit の --statements で、書き出す範囲の前に組んでおく小節の数（前から鳴っている音の続きと響きを入れ、書き出すときに切り落とす）
 const LEAD_SEC = 0.05;            // 組み始める時刻（秒）。0 ちょうどに置いた音が欠けないよう、少し後ろから組んで切り落とす
 const GAP_SEC = 1.5;              // 聴き比べ用の WAV で、前と後の間に置く無音（秒）
 const SAME_DB = -80;              // 差の RMS が後の音に対してこの値（dB）以下なら「一致」とする。同じ版でも書き出すたびに -100 dB ほどの揺れが出る
 const AAC_BITRATE = '192k';       // 音付きの動画の音の質
 const MARK = '// ---- 開始 ----';   // この節の前に、書き出しに使う関数をページの外へ出す行を差し込む
 
-const USAGE = `使い方: node tools/audio-export.mjs <作品名> (--statements 11,18 | --seek F --seconds S) [オプション]
+// 音を鳴らす作品。どの式もページの中で実行する
+//   unit: --statements で選ぶ区切りの呼び名
+//   unused: この作品では使えない引数
+//   expose: 作品から外（window.__audio）へ出すもの
+//   ready: 書き出せるようになったか
+//   plan: 範囲（job）から、書き出す長さ sec（秒）、組み始めから範囲の始まりまでの時間 skip（秒）、小節の数 bars、
+//         OfflineAudioContext に音を組む関数 play(ctx) を決める
+const SOUND_PAGES = {
+  bolero: {
+    unit: '回',
+    unused: ['bpm'],
+    expose: '{ initAudio, newBus, scheduleBar, BAR_SEC, get timeline() { return timeline; } }',
+    ready: '!!window.__audio',
+    // 範囲を決める式は、作品の seekPiece と同じ
+    plan: `(job) => {
+      const { initAudio, newBus, scheduleBar, BAR_SEC, timeline: t } = __audio;
+      let p0, end, sec, pre = 0;   // 始まりと終わりの位置（小節）、書き出す長さ（秒）、前に組む小節の数
+      if (job.statement) {
+        const starts = t.segs.filter((s) => s.kind === 'melody').reduce((a, s) => (a[s.st] ??= s.start, a), []);
+        if (job.statement > starts.length) throw new Error('回は ' + starts.length + ' まで');
+        p0 = starts[job.statement - 1];
+        end = starts[job.statement] ?? t.musicEnd + ${TAIL_BARS};
+        sec = (end - p0) * BAR_SEC + ${RANGE_TAIL_SEC};
+      } else {
+        p0 = t.musicStart + job.seek * (t.musicEnd - t.musicStart);
+        sec = job.seconds;
+        end = p0 + sec / BAR_SEC;
+        pre = ${PRE_BARS};
+      }
+      const b0 = Math.max(0, Math.floor(p0) - pre);
+      const play = (ctx) => {
+        initAudio(ctx);
+        newBus();
+        for (let b = b0; b < Math.min(end, t.musicEnd); b++) scheduleBar(b, ${LEAD_SEC} + (b - b0) * BAR_SEC);
+      };
+      return { sec, skip: ${LEAD_SEC} + (p0 - b0) * BAR_SEC, bars: end - p0, play };
+    }`,
+  },
+  leakykit: {
+    unit: '巡',
+    unused: ['seek', 'seconds', 'video'],
+    expose: `{ initAudio, scheduleStep, playingParts, setBpm, stepSec, rng, sounds, cycles, VARIATIONS, RAIN, BAR, CYCLE, MIN_BPM, MAX_BPM,
+      get audio() { return audio; }, get rainBuffer() { return rainBuffer; } }`,
+    ready: '!!window.__audio?.rainBuffer && [...__audio.sounds.values()].every((list) => list.length === __audio.VARIATIONS)',
+    plan: `(job) => {
+      const a = __audio, p0 = (job.statement - 1) * a.CYCLE, end = p0 + a.CYCLE, s0 = Math.max(0, p0 - ${PRE_BARS} * a.BAR);
+      if (job.bpm && !(job.bpm >= a.MIN_BPM && job.bpm <= a.MAX_BPM)) throw new Error('--bpm は ' + a.MIN_BPM + '〜' + a.MAX_BPM);
+      if (job.bpm) a.setBpm(job.bpm);
+      const stepSec = a.stepSec();
+      const play = (ctx) => {
+        // 役の出入りと 1 滴ごとの揺れを種の最初から引き直し、同じ巡がいつも同じ演奏になるようにする
+        __reseedRandom();
+        a.rng.reseed();
+        a.cycles.length = 0;
+        a.playingParts(end);
+        a.initAudio(ctx);
+        a.audio.rain.gain.value = a.RAIN.gain;
+        for (let s = s0; s < end; s++) a.scheduleStep(s, ${LEAD_SEC} + (s - s0) * stepSec);
+      };
+      return { sec: a.CYCLE * stepSec + ${RANGE_TAIL_SEC}, skip: ${LEAD_SEC} + (p0 - s0) * stepSec, bars: a.CYCLE / a.BAR, play };
+    }`,
+  },
+};
 
-書き出す範囲（どちらか 1 つ）:
-  --statements N,N  回（1 から数える）。回の旋律の頭から次の回の旋律の頭まで（最後の回は曲の終わりと余韻 ${TAIL_BARS} 小節まで）
+const USAGE = `使い方: node tools/audio-export.mjs bolero (--statements 11,18 | --seek F --seconds S) [オプション]
+        node tools/audio-export.mjs leakykit --statements 1,5 [--bpm N] [オプション]
+
+書き出す範囲（bolero は --statements か --seek のどちらか 1 つ）:
+  --statements N,N  曲の区切りの番号（1 から数える）
+                    bolero は回。回の旋律の頭から次の回の旋律の頭まで（最後の回は曲の終わりと余韻 ${TAIL_BARS} 小節まで）
+                    leakykit は巡。1 は音を足していく巡、2〜4 は役が休む巡、5 は静かな巡で、以後繰り返す
   --seek F          曲の位置（0..1。作品の seekPiece と同じ）から、--seconds 秒。video-export に
   --seconds S       --warmup 0 --at "0:seekPiece(F)" --seconds S を渡して撮った動画と、同じ範囲になる
+  --bpm N           leakykit の強度（四分音符の BPM）。既定は作品の最初の強度
 オプション:
   --base 版         比べる版（--statements のみ）。git のコミット、作品の HTML のパス、kept（video-compare --keep で控えた版）のどれか。
                     付けると、前後をつないだ聴き比べ用の WAV（前 → 無音 ${GAP_SEC} 秒 → 後）と差の大きさを出す
   --video PATH      書き出した音をこの動画に重ね、<出力先>.mp4 を作る（--seek のみ）
-  --out PATH        出力先（既定 <作品名>-audio.wav）。--statements では回ごとに <出力先>-st11.wav のように名前を付ける
+  --out PATH        出力先（既定 <作品名>-audio.wav）。--statements では回・巡ごとに <出力先>-st11.wav のように名前を付ける
                     （--base では -st11.before.wav・-st11.after.wav・-st11.ab.wav）
   --open            できたものを開く（--base では聴き比べ用の WAV だけ、--video では音付きの動画だけ）
-対応する作品: ${SOUND_PAGES.join(', ')}`;
+対応する作品: ${Object.keys(SOUND_PAGES).join(', ')}`;
 
 // ---- 外部のコマンド ----
 const ffmpeg = (args) => run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
@@ -52,6 +120,7 @@ function parseOptions() {
       statements: { type: 'string' },
       seek: { type: 'string' },
       seconds: { type: 'string' },
+      bpm: { type: 'string' },
       base: { type: 'string' },
       video: { type: 'string' },
       out: { type: 'string' },
@@ -60,13 +129,17 @@ function parseOptions() {
   });
   if (positionals.length !== 1) throw new Error(USAGE);
   const page = positionals[0];
-  if (!SOUND_PAGES.includes(page)) throw new Error(`音を鳴らす作品ではない: ${page}\n${USAGE}`);
+  if (!Object.hasOwn(SOUND_PAGES, page)) throw new Error(`音を鳴らす作品ではない: ${page}\n${USAGE}`);
+  const { unit, unused } = SOUND_PAGES[page];
+  for (const name of unused) if (values[name] !== undefined) throw new Error(`${page} では --${name} を使えない\n${USAGE}`);
+  const bpm = values.bpm === undefined ? undefined : Number(values.bpm);
+  if (bpm !== undefined && !(bpm > 0)) throw new Error(`--bpm は正の数 1 つ: ${values.bpm}`);
   let jobs;
   if (values.statements && values.seek === undefined) {
     const statements = values.statements.split(',').map(Number);
     if (statements.some((n) => !Number.isInteger(n) || n < 1)) throw new Error(`--statements は 1 以上の整数をカンマで並べる: ${values.statements}`);
     if (values.video) throw new Error('--video は --seek と一緒に使う');
-    jobs = statements.map((n) => ({ name: `-st${n}`, label: `${n} 回目`, statement: n }));
+    jobs = statements.map((n) => ({ name: `-st${n}`, label: `${n} ${unit}目${bpm ? `・BPM ${bpm}` : ''}`, statement: n, bpm }));
   } else if (values.seek !== undefined && !values.statements) {
     const seek = Number(values.seek), seconds = Number(values.seconds);
     if (!(seek >= 0 && seek <= 1)) throw new Error(`--seek は 0..1: ${values.seek}`);
@@ -88,13 +161,24 @@ function parseOptions() {
 }
 
 // ---- 書き出す版を用意する ----
-// root の版の作品の HTML に、書き出しに使う関数をページの外へ出す行を差し込み、common.js・common.css と一緒に
+// 作品のスクリプトより先に実行し、同じ版からはいつも同じ音ができるようにする。Date.now は、sideRandom の最初の種になる
+const PRELUDE = `<script>
+(() => {
+${SEEDED_RANDOM}
+  Date.now = () => 0;
+  window.__reseedRandom = reseedRandom;
+})();
+</script>`;
+
+// root の版の作品の HTML に、乱数を固定する処理と、書き出しに使う関数をページの外へ出す行を差し込み、common.js・common.css と一緒に
 // dir の下の新しいフォルダに置く
 function preparePage(root, page, dir) {
   dir = mkdtempSync(path.join(dir, 'page-'));
   let html = readFileSync(path.join(root, `${page}.html`), 'utf8');
   if (!html.includes(MARK)) throw new Error(`${page}.html に「${MARK}」の節が無い`);
-  html = html.replace(MARK, 'window.__audio = { initAudio, newBus, scheduleBar, BAR_SEC, get timeline() { return timeline; } };\n' + MARK);
+  if (!/<body[^>]*>/.test(html)) throw new Error(`${page}.html に <body> が無い`);
+  html = html.replace(/<body[^>]*>/, (tag) => `${tag}\n${PRELUDE}`)
+    .replace(MARK, () => `window.__audio = ${SOUND_PAGES[page].expose};\n${MARK}`);
   for (const f of ['common.js', 'common.css']) copyFileSync(path.join(root, f), path.join(dir, f));
   const file = path.join(dir, `${page}.html`);
   writeFileSync(file, html);
@@ -102,28 +186,11 @@ function preparePage(root, page, dir) {
 }
 
 // ---- 書き出し ----
-// ページの中で、範囲（job）の始まりの位置 p0（小節）と長さを決め、p0 の PRE 小節前から OfflineAudioContext に組んで、
-// p0 からの長さだけを 16 ビットのステレオの標本にする。範囲を決める式は、作品の seekPiece と同じ
-const RENDER = `async (job) => {
-  const { initAudio, newBus, scheduleBar, BAR_SEC, timeline: t } = __audio;
-  let p0, end, sec, pre = 0;   // 始まりと終わりの位置（小節）、書き出す長さ（秒）、前に組む小節の数
-  if (job.statement) {
-    const starts = t.segs.filter((s) => s.kind === 'melody').reduce((a, s) => (a[s.st] ??= s.start, a), []);
-    if (job.statement > starts.length) throw new Error('回は ' + starts.length + ' まで');
-    p0 = starts[job.statement - 1];
-    end = starts[job.statement] ?? t.musicEnd + ${TAIL_BARS};
-    sec = (end - p0) * BAR_SEC + ${STATEMENT_TAIL_SEC};
-  } else {
-    p0 = t.musicStart + job.seek * (t.musicEnd - t.musicStart);
-    sec = job.seconds;
-    end = p0 + sec / BAR_SEC;
-    pre = ${PRE_BARS};
-  }
-  const b0 = Math.max(0, Math.floor(p0) - pre), skip = ${LEAD_SEC} + (p0 - b0) * BAR_SEC;
+// ページの中で、範囲（job）を少し前から OfflineAudioContext に組み、範囲の長さだけを 16 ビットのステレオの標本にする
+const RENDER = `async (job, plan) => {
+  const { sec, skip, bars, play } = plan(job);
   const ctx = new OfflineAudioContext(2, Math.ceil(${SAMPLE_RATE} * (skip + sec)), ${SAMPLE_RATE});
-  initAudio(ctx);
-  newBus();
-  for (let b = b0; b < Math.min(end, t.musicEnd); b++) scheduleBar(b, ${LEAD_SEC} + (b - b0) * BAR_SEC);
+  play(ctx);
   const buf = await ctx.startRendering();
   const from = Math.round(skip * ${SAMPLE_RATE}), n = Math.round(sec * ${SAMPLE_RATE});
   const L = buf.getChannelData(0), R = buf.getChannelData(1), pcm = new Int16Array(n * 2);
@@ -137,11 +204,12 @@ const RENDER = `async (job) => {
   const u8 = new Uint8Array(pcm.buffer);
   let s = '';
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
-  return { b64: btoa(s), peak, bars: end - p0 };
+  return { b64: btoa(s), peak, bars };
 }`;
 
 // ページを開き、範囲ごとに組んだ音を返す
-async function render(file, jobs) {
+async function render(file, page, jobs) {
+  const { ready, plan } = SOUND_PAGES[page];
   const { chrome, wsUrl } = await launchChrome('audio-export');
   try {
     const list = await (await fetch(`http://${new URL(wsUrl).host}/json/list`)).json();
@@ -153,14 +221,14 @@ async function render(file, jobs) {
       if (r.exceptionDetails) throw new Error(`ページ: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
       return r.result.value;
     };
-    for (let i = 0; !(await evaluate('!!window.__audio')); i++) {
+    for (let i = 0; !(await evaluate(ready)); i++) {
       if (cdp.errors.length) throw new Error(`ページ: ${cdp.errors[0]}`);
-      if (i > 150) throw new Error('ページが読み込めない（30 秒）');
+      if (i > 150) throw new Error('ページの音の用意が終わらない（30 秒）');
       await new Promise((r) => setTimeout(r, 200));
     }
     const results = [];
     for (const job of jobs) {
-      const { b64, peak, bars } = await evaluate(`(${RENDER})(${JSON.stringify(job)})`);
+      const { b64, peak, bars } = await evaluate(`(${RENDER})(${JSON.stringify(job)}, ${plan})`);
       results.push({ ...job, pcm: Buffer.from(b64, 'base64'), peak, bars });
     }
     return results;
@@ -200,7 +268,7 @@ function difference(a, b) {
 }
 
 const level = (r) => `最大 ${r.peak.toFixed(3)}${r.peak > 1 ? '（警告: 1 を超え、WAV では頭が切れる）' : ''}・RMS ${dB(rms(r.pcm) / 32767)} dB`;
-const title = (r) => r.statement ? `${r.label}（${r.bars} 小節）` : r.label;
+const title = (r) => r.seek === undefined ? `${r.label}（${r.bars} 小節）` : r.label;
 
 // ---- 本体 ----
 async function main() {
@@ -209,7 +277,7 @@ async function main() {
   const dir = mkdtempSync(path.join(tmpdir(), 'audio-export-'));
   const opened = [];
   try {
-    const after = await render(preparePage(ROOT, page, dir), jobs);
+    const after = await render(preparePage(ROOT, page, dir), page, jobs);
     if (!base) {
       for (const r of after) {
         const file = `${out}${r.name}.wav`;
@@ -226,7 +294,7 @@ async function main() {
       }
     } else {
       const root = await checkoutBase(base, page, dir);
-      const before = await render(preparePage(root, page, dir), jobs);
+      const before = await render(preparePage(root, page, dir), page, jobs);
       const gap = Buffer.alloc(Math.round(GAP_SEC * SAMPLE_RATE) * 4);
       for (const [i, a] of after.entries()) {
         const b = before[i];
