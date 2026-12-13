@@ -46,7 +46,7 @@ const LANDMARK_ORBIT = 420;       // 目印の構図で、汽車が一周する�
 const VIEW_LAPS = 4;
 const LANDMARK_VIEW = { from: -0.06, to: 0.09, move: 0.2 };   // 目印の構図
 const CLOSE_VIEW = { from: 1.9, to: 2.1, move: 0.27 };        // 機関車に寄る構図。目印の構図の 2 周あとに、目印のそばを通る所（間の周は、目印のそばでも全体の構図のまま）
-const START_RANGE = [3.28, 3.52]; // 走り出す位置の範囲（同じ測り方）。全体の構図で始まり、次に目印の構図が来る所にする
+const START_RANGE = [3.28, 3.52]; // 起動時に走り出す位置の範囲（同じ測り方）。全体の構図で始まり、次に目印の構図が来る所にする
 const YAW_SWAY = 30;              // 汽車を見る向きの振れ（±度。0 が真横、負が斜め前から）。一周で 1 往復し、目印の正面で真横になる
 const FOLLOW_BACK = 0.5;          // 汽車の向きを、この距離だけ後ろの線路から求める（長いほど、カーブで遅れて向きを変える）
 
@@ -80,14 +80,23 @@ const SMOKE_LIFE = [1.3, 4];      // 寿命の範囲（秒）
 const SMOKE_RADIUS = [0.028, 0.046];
 const SMOKE_RISE = [0.17, 0.26];  // 消えるまでに昇る高さ
 
-// 隠し要素（外れた連結）。shake・hop・notice・start・rest は秒
-// interval: 現れる間隔 [指数分布の平均, 下限, 上限]（秒）、shake: 外れる前に編成がガタガタ揺れる時間、rattle: その揺れの最大（左右の傾き・前後の傾き 度、跳ねる高さ）と速さ（回/秒）、
-// hop: 外れるときとつなぐときに、客車の前が跳ねて下りるまでの時間、tilt: 跳ねる角度（度）、drag: 外れた客車の減速（距離/秒²。小さいと、跳ねている間に輪が棒から離れない）、
-// gap: 機関車が離れる距離、brake: 機関車が止まるまでの距離、notice: 止まってから戻り始めるまで、back: 戻る速さ（外れたときの速さに掛ける）、
-// start: 戻り始めに速さが乗るまでの時間、touch: 客車の手前で速さを落とし始める距離の目安、
-// jolt: つないだときに客車が押される距離、rest: つないでから走り出すまで
-const UNCOUPLE = { interval: [600, 300, 1200], shake: 1.6, rattle: { roll: 3, pitch: 1.2, lift: 0.004, rate: 5.5 }, hop: 0.55, tilt: 10, drag: 0.2, gap: CAR_PITCH * 2, brake: 0.1, notice: 2.0, back: 0.65, start: 0.6, touch: 0.08,
-  jolt: 0.009, rest: 0.9 };
+// 隠し要素（外れた連結）。時間は秒、距離の単位はほかと同じ
+const UNCOUPLE = {
+  interval: [600, 300, 1200],     // 現れる間隔 [指数分布の平均, 下限, 上限]
+  shake: 2.5,                     // 外れる前に、編成がガタガタ揺れる時間
+  rattle: { roll: 3, pitch: 1.2, lift: 0.004, rate: 5.5 },   // その揺れの最大（左右の傾き・前後の傾き 度、跳ねる高さ）と速さ（回/秒）
+  hop: 0.55,                      // 外れるときとつなぐときに、客車の前が跳ねて下りるまでの時間
+  tilt: 10,                       // 跳ねる角度（度）
+  drag: 0.2,                      // 外れた客車の減速（距離/秒²）。小さいと、跳ねている間に輪が棒から離れない
+  gap: CAR_PITCH * 2,             // 機関車が離れる距離
+  brake: 0.1,                     // 機関車がブレーキをかけてから止まるまでの距離
+  notice: 2.0,                    // 止まってから戻り始めるまでの時間
+  back: 0.65,                     // 戻る速さ（外れたときの速さに掛ける）
+  start: 0.5,                     // 戻り始めに速さが乗るまでの時間
+  touch: 0.08,                    // 客車の手前で速さを落とし始める距離の目安
+  jolt: 0.009,                    // つないだときに客車が押される距離
+  rest: 1.2,                      // つないでから走り出すまでの時間
+};
 
 // 線路。テニスボールの縫い目の形
 const SEAM = 0.25;                // 縫い目のうねりの大きさ（0 で大円、0.5 に近いほど隣の線路に近づく）
@@ -129,10 +138,15 @@ const SHADOW_SIZE = IS_TOUCH ? 1024 : 2048;
 const MAX_FPS = 60;
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
 
-// シーンの定義。props は小物の種類ごとの置き方:
-// groups: まとまりの数、per: 1 つのまとまりの個数、spread: まとまりの広がり、r・h: 1 倍のときに占める範囲の半径（皿・羽・入口など、張り出す所の先まで）とおよその高さ、scale: 大きさの範囲、face: true は正面を線路へ、'camera' はカメラの側（線路の奥側では線路へ、手前側では線路と反対）へ向ける、behind: カメラから見て線路の奥側だけに置く
-// backdrop は背景の部屋の色。wall は壁の上と下、glow は窓から差し込む光（x・y・r は 1600×900 の座標。夜は省く）、shade は四隅の陰の色と濃さ
-// draw は線路以外の絵を描く関数、fillRatio は塗りつぶす範囲の割合、train の cars は 2 両の [屋根, 窓の下の帯] の色、mark は車輪の印の色（省くと trim。trim が木地に紛れるときに指定する）
+// シーンの定義
+// - backdrop: 背景の部屋の色。wall は壁の上と下、glow は窓から差し込む光（x・y・r は 1600×900 の座標。夜は省く）、shade は四隅の陰の色と濃さ
+// - fillRatio: 塗りつぶす範囲の割合、draw: 線路以外の絵を描く関数
+// - train: cars は 2 両の [屋根, 窓の下の帯] の色、mark は車輪の印の色（省くと trim。trim が木地に紛れるときに指定する）
+// - props: 小物の種類ごとの置き方
+//   - groups: まとまりの数、per: 1 つのまとまりの個数、spread: まとまりの広がり、scale: 大きさの範囲
+//   - r・h: 1 倍のときに占める範囲の半径（皿・羽・入口など、張り出す所の先まで）と、およその高さ
+//   - face: true は正面を線路へ、'camera' はカメラの側（線路の奥側では線路へ、手前側では線路と反対）へ向ける
+//   - behind: カメラから見て線路の奥側だけに置く
 const SCENES = [
   {
     name: 'Castle',
@@ -593,7 +607,7 @@ function haloDisc(r, scale, length = 1, x = 0) {
 }
 
 // ---- Castle の小物 ----
-const ROOF_COLORS = ['#e2453a', '#3f7fd8', '#f28ab0', '#f2b632'];
+const RED = '#e2453a', BLUE = '#3f7fd8', PINK = '#f28ab0', YELLOW = '#f2b632', ROOF_COLORS = [RED, BLUE, PINK, YELLOW];
 const WINDOW_BLUE = '#5f86b8', LEAF = ['#9ed44a', '#b9dd55', '#84c84a'];
 const FLAG = [[0, 0], [0.062, 0.018], [0, 0.036]];
 function putConeTower(put, x, z, r, h, roof, flag, wall = WOOD_LIGHT) {
@@ -618,12 +632,12 @@ function buildCastle(put) {
   }
   put(box(0.115, 0.17, 0.05), WOOD, 0, -0.03, half + 0.006);   // 門
   put(slab(archPoints(0.066, 0.092), 0.01, 0.002), WOOD_DARK, 0, 0.004, half + 0.034);
-  put(slab([[-0.083, 0], [0.083, 0], [0, 0.072]], 0.074, 0.005, 0.009), '#e2453a', 0, 0.138, half + 0.006);
+  put(slab([[-0.083, 0], [0.083, 0], [0, 0.072]], 0.074, 0.005, 0.009), RED, 0, 0.138, half + 0.006);
   put(box(0.17, 0.2, 0.13, 0.007), WOOD_LIGHT, 0, -0.02, -0.02);   // 中の館と、高さの違う塔
-  put(box(0.185, 0.016, 0.145), '#f28ab0', 0, 0.178, -0.02);
-  putConeTower(put, 0, -0.025, 0.046, 0.33, '#3f7fd8', '#e2453a');
-  putConeTower(put, -0.085, 0.03, 0.033, 0.235, '#f28ab0', '#f2b632');
-  putConeTower(put, 0.08, -0.065, 0.033, 0.28, '#e2453a', '#3f7fd8');
+  put(box(0.185, 0.016, 0.145), PINK, 0, 0.178, -0.02);
+  putConeTower(put, 0, -0.025, 0.046, 0.33, BLUE, RED);
+  putConeTower(put, -0.085, 0.03, 0.033, 0.235, PINK, YELLOW);
+  putConeTower(put, 0.08, -0.065, 0.033, 0.28, RED, BLUE);
 }
 function buildHouse(put) {
   const roof = pick(ROOF_COLORS), wall = pick([WOOD_LIGHT, WOOD]);
@@ -650,11 +664,11 @@ function buildWindmill(put) {
   put.glass(smallBall(0.0135), GLASS_RED, 0, y, z + 0.006);
 }
 function buildStall(put) {   // 市場の屋台
-  const color = pick(['#e2453a', '#3f7fd8']);
+  const color = pick([RED, BLUE]);
   put(box(0.1, 0.05, 0.05), WOOD, 0, -0.012, 0.008);
   for (const s of [-1, 1]) put(box(0.01, 0.12, 0.01, 0.002), WOOD_DARK, s * 0.045, -0.012, -0.03);
   for (let i = -2; i <= 2; i++) put(box(0.025, 0.012, 0.1, 0.002), i % 2 ? '#fbf4e2' : color, i * 0.025, 0.1, 0, { rx: 0.35 });   // 手前へ傾けた縞の屋根
-  ['#f08a3a', '#e2453a', '#9ed44a'].forEach((fruit, i) => put(smallBall(0.0125), fruit, (i - 1) * 0.03, 0.045, 0.018));
+  ['#f08a3a', RED, '#9ed44a'].forEach((fruit, i) => put(smallBall(0.0125), fruit, (i - 1) * 0.03, 0.045, 0.018));
 }
 
 // ---- Sweets の小物 ----
@@ -795,7 +809,7 @@ function buildCrystal(put) {   // 木の台に、太く短い六角の柱を 2�
 // ---- 小物の配置 ----
 let propGroup = null;
 let placed = [];        // 置いた小物と描いた絵 { dir, r }。互いに重ならないように使う
-let landmark = null;    // 目印を置いた所（WIDE_AREAS の 1 つ）
+let landmark = null;    // 目印を置く所（WIDE_AREAS の 1 つ）。起動時に選び、シーンを替えても変えない
 const isFree = (dir, r, gap = 0.01) => placed.every((p) => angleBetween(p.dir, dir) > p.r + r + gap);
 
 // 地表の点 dir に、上を惑星の外へ向けて置く行列。facing を渡すと、正面（+z）をその点へ向ける
@@ -814,7 +828,7 @@ function buildProps(s) {
     placed.push({ dir, r: def.r * scale });
     def.build(blockKit(bins, propMatrix(dir, scale, facing), scale, s.night));
   };
-  landmark = pick(WIDE_AREAS.filter(({ dir }) => nearTrack(dir).behind));   // 目印は、線路の奥側の 2 か所のどちらかに置く
+  landmark ??= pick(WIDE_AREAS.filter(({ dir }) => nearTrack(dir).behind));   // 目印は、線路の奥側の 2 か所のどちらかに置く。構図は目印と汽車の位置で決まるので、置き直すとシーンを替えたときに構図が飛ぶ
   place(s.landmark, landmark.dir, s.landmark.scale, trackPoint(landmark.front));
   placed[0].r += 0.09;   // 目印のすぐそばは、低い小物も置かずに空ける
   const facing = ({ face }, dir) => {   // 正面を向ける先の点。向きを問わない小物では undefined
@@ -875,8 +889,7 @@ const groundMaterial = (map) => {
   return material;
 };
 const groundTextures = FACES.map(() => canvasTexture(newCanvas(GROUND_SIZE)));
-const ground = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 36, 36, 36),
-  groundTextures.map(groundMaterial));
+const ground = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 36, 36, 36), groundTextures.map(groundMaterial));
 {
   const { position, normal } = ground.geometry.attributes, p = vec();
   for (let i = 0; i < position.count; i++) {
@@ -959,6 +972,7 @@ function crayon(layer, points, width, color) {
 const crayonAt = (dir, frame, points, width, color) => crayon(lineLayer, points.map(([x, y]) => onGround(dir, frame, x, y)), width, color);
 // 色を少しだけ明るく・暗くする（同じ色のクレヨンの、塗り重ねの差）
 const tint = (hex, amount) => `#${new THREE.Color(hex).offsetHSL(0, 0, rand(-amount, amount)).getHexString()}`;
+// 描いた絵の色。クレヨンの色 hex をくすませる（DRAW_MUTE）
 const muted = (hex) => {
   const hsl = new THREE.Color(hex).getHSL({});
   return `#${new THREE.Color().setHSL(hsl.h, hsl.s * DRAW_MUTE.saturation, hsl.l * DRAW_MUTE.lightness).getHexString()}`;
@@ -1343,7 +1357,10 @@ function updateView() {
 // ---- 隠し要素（外れた連結） ----
 // カメラの基準の travel は客車に合わせて止め、機関車だけを uncouple.gap だけ先へ離す
 const uncoupleRandom = sideRandom();
-let uncouple = null;         // 外れている間の状態 { t（外れてからの秒数。負なら外れる前の揺れ）, pace（外れたときの速さ。距離/秒）, gap（機関車が客車から離れている距離）, lift（客車の前の跳ね 0〜1）, since（つないでからの秒数。負ならつなぐ前）}。無ければ null
+// 外れている間の状態。無ければ null
+// { t: 外れてからの秒数（負なら外れる前の揺れ）, pace: 外れたときの速さ（距離/秒）, gap: 機関車が客車から離れている距離,
+//   lift: 客車の前の跳ね（0〜1）, since: つないでからの秒数（負ならつなぐ前） }
+let uncouple = null;
 let uncoupleWait = randomInterval(UNCOUPLE.interval, uncoupleRandom);   // 次に外れるまでの秒数
 
 function startUncouple() {
@@ -1404,11 +1421,8 @@ function setScene(index) {
   buildTrain(s);
   buildProps(s);
   buildGround(s);   // 小物を避けて描くので、小物のあとに
-  travel = landmark.front - CAR_PITCH + randIn(START_RANGE) * trackLength;
-  smokeCarry = 0;
-  puffs = [];
+  // 汽車の位置と煙は、あえて引き継ぐ。同じ汽車が走り続けたまま、まわりの世界だけが入れ替わって見える
   uncouple = null;
-  for (let t = 0; t < SMOKE_LIFE[1]; t += 1 / 30) advance(1 / 30);   // 煙がたなびいている状態から始める
   sceneNameEl.textContent = s.name;
 }
 const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
@@ -1467,6 +1481,8 @@ setupControls({
 
 // ---- 開始 ----
 setScene(randInt(SCENES.length));
+travel = landmark.front - CAR_PITCH + randIn(START_RANGE) * trackLength;
+for (let t = 0; t < SMOKE_LIFE[1]; t += 1 / 30) advance(1 / 30);   // 煙がたなびいている状態から始める
 renderer.setAnimationLoop(tick);
 </script>
 </body>

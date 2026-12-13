@@ -322,6 +322,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [汽車の小惑星](https://yohhoy.github.io/vibe-screensaver/trainplanet.html)
+
+[<img src="docs/images/trainplanet.jpg" width="480" alt="汽車の小惑星">](https://yohhoy.github.io/vibe-screensaver/trainplanet.html)
+
+クレヨンで描かれた小さな丸い惑星の上を、積み木の汽車が走り続けます。地平線の向こうから、積み木の景色が次々に現れます。
+
+シーン切替: 次の惑星 / 強度: 汽車の速さ
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどき機関車と客車の連結が外れ、機関車が客車を置いて先へ行ってしまいます。しばらくすると気づいて戻り、つなぎ直します。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
