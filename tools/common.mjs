@@ -73,17 +73,22 @@ export async function launchChrome(name) {
 }
 
 // Chrome を終わらせ、終わるまで待つ。重い WebGL のページのあとなどで終了の合図（SIGTERM）に応じないことがあり、
-// そのままだと標準エラーの管が開いたままで Node も終われないので、少し待って強制的に終わらせる
+// そのままだと Node も終われないので、waitMs 待っても終わらなければ強制的に終わらせる。
+// waitMs の 3 秒は、応じるときは 0.1 秒ほどで終わる（42 秒の動画のあとで実測）のに対して十分に長く、応じないときに待たされても気にならない長さ。
+//
+// Chrome は起動の 19 秒後（Chromium の chrome/browser/updater/scheduler.cc）から GoogleUpdater を裏で起動する。
+// これが標準エラーの管を受け継ぎ、Chrome の終了後も数十秒から数分持ち続ける。管が開いている間は Node が終われないので、
+// Chrome が終わったらこちらから閉じる。起動から 19 秒たたずに終わる短い撮影では起きない
 export async function stopChrome(chrome, waitMs = 3000) {
   chrome.removeAllListeners('exit');
-  if (chrome.exitCode !== null || chrome.signalCode !== null) return;
-  const exited = new Promise((resolve) => chrome.once('exit', resolve));
-  chrome.kill();
-  const timer = new Promise((resolve) => setTimeout(() => resolve('timeout'), waitMs));
-  if (await Promise.race([exited, timer]) === 'timeout') {
-    chrome.kill('SIGKILL');
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise((resolve) => chrome.once('exit', resolve));
+    chrome.kill();
+    const timer = setTimeout(() => chrome.kill('SIGKILL'), waitMs);
     await exited;
+    clearTimeout(timer);   // 残すと、その時間だけ Node の終了が遅れる
   }
+  chrome.stderr.destroy();
 }
 
 // console の引数を 1 行の文面にする。オブジェクトは中身でなく型の名前（Object など）になるので、中身は JSON.stringify して渡す
