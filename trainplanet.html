@@ -111,17 +111,26 @@ const TRACK_REACH = 0.5;          // 線路の中心から小物の中心まで�
 // 目印の構図で見えるのは、置いた数の半分ほど（残りは目印の裏側）
 const LANDMARK_OPEN = { radius: 1, height: 0.175, count: [8, 10] };
 
+// 背景の部屋
+const BACKDROP_BLUR = 48;         // 部屋のぼかし（画素。背景の絵は 1280×720）
+const BACKDROP_SHELF = 0.65;      // 棚と積み木の濃さ（0..1）。濃いと、小物と紛れて目を引く
+const BACKDROP_ANCHOR = 0.14;     // 縦長の画面で、背景のどこを見せるか（0 で左端、1 で右端）。窓が入る所にする
+
 const SHADOW_SIZE = IS_TOUCH ? 1024 : 2048;
 const MAX_FPS = 60;
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
 
 // シーンの定義。props は小物の種類ごとの置き方:
 // groups: まとまりの数、per: 1 つのまとまりの個数、spread: まとまりの広がり、r・h: 1 倍のときに占める範囲の半径（皿・羽・入口など、張り出す所の先まで）とおよその高さ、scale: 大きさの範囲、face: true は正面を線路へ、'camera' はカメラの側（線路の奥側では線路へ、手前側では線路と反対）へ向ける、behind: カメラから見て線路の奥側だけに置く
+// backdrop は背景の部屋の色。wall は壁の上と下、glow は窓から差し込む光（x・y・r は 1600×900 の座標。夜は省く）、shade は四隅の陰の色と濃さ
 // draw は線路以外の絵を描く関数、fillRatio は塗りつぶす範囲の割合、train の cars は 2 両の [屋根, 窓の下の帯] の色
 const SCENES = [
   {
     name: 'Castle',
-    sky: ['#a9d6ea', '#e4f2f2'],
+    backdrop: {
+      wall: ['#9fcde2', '#d3e8ea'], glow: { color: '#fffbe8', alpha: 0.75, x: 330, y: 250, r: 900 }, shade: ['#3f7f9c', 0.34],
+      pane: '#ffffff', frame: '#b5d3dc', curtain: '#f3d48c', shelf: '#b99f86', toys: ['#e58a80', '#f0cf78', '#7fb0d8', '#9cc79a'],
+    },
     key: { color: '#fff6e6', intensity: 2.7, dir: [-0.75, 0.85, 0.75] },
     rim: { color: '#cfe6ff', intensity: 0.7, dir: [0.8, 0.5, -0.5] },
     ambient: ['#d8ecff', '#6f7a5a', 1.05],
@@ -140,7 +149,10 @@ const SCENES = [
   },
   {
     name: 'Sweets',
-    sky: ['#f7e3c4', '#fdf4e2'],
+    backdrop: {
+      wall: ['#dfbe93', '#e8d1ae'], glow: { color: '#f1e4c0', alpha: 0.8, x: 330, y: 250, r: 900 }, shade: ['#a66344', 0.34],
+      pane: '#f1e8cc', frame: '#d0ab81', curtain: '#de9e94', shelf: '#b68660', toys: ['#db9099', '#a0c6ae', '#e6ce88', '#baa3cd'],
+    },
     key: { color: '#ffe6c0', intensity: 2.4, dir: [-0.45, 1.1, 0.95] },
     rim: { color: '#ffd9e6', intensity: 0.7, dir: [0.8, 0.5, -0.5] },
     ambient: ['#fff0e0', '#a8806a', 1.35],
@@ -159,7 +171,10 @@ const SCENES = [
   },
   {
     name: 'Space',
-    sky: ['#2a2450', '#4a3f74'],
+    backdrop: {
+      wall: ['#27224c', '#3d3362'], shade: ['#120e2c', 0.5],
+      pane: '#495b94', frame: '#252146', curtain: '#433264', shelf: '#2c2445', toys: ['#6b3d54', '#705c37', '#37537b', '#415d5b'],
+    },
     key: { color: '#ffdcae', intensity: 2.9, dir: [-1.1, 0.45, 0.55] },
     rim: { color: '#7f8cff', intensity: 0.9, dir: [0.9, 0.5, -0.5] },
     ambient: ['#8d95e0', '#3a3560', 0.75],
@@ -322,15 +337,39 @@ function buildEnvironment({ wall, window, power }) {
   room.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
 }
 
-// 背景の無地のグラデーション（上から下へ）。8 ビットの段差が縞に見えないよう、わずかに粒を混ぜる
-function buildBackground([top, bottom]) {
-  const g = newCanvas(512);
-  const gradient = g.createLinearGradient(0, 0, 0, 512);
-  gradient.addColorStop(0, top);
-  gradient.addColorStop(1, bottom);
-  g.fillStyle = gradient;
-  g.fillRect(0, 0, 512, 512);
-  const image = g.getImageData(0, 0, 512, 512), next = seededRandom(1);
+// 背景。大きくぼけた子供部屋（左に光の差す窓、右に積み木の棚）を、1600×900 の座標で描く
+function buildBackground({ wall, glow, shade, pane, frame, curtain, shelf, toys }) {
+  const g = newCanvas(1280);
+  g.canvas.height = 720;
+  g.scale(0.8, 0.8);
+  // 影だけを画面に落として、ぼけた四角を描く（canvas の filter は Safari で使えないことがある）
+  g.shadowOffsetX = 2000;
+  g.shadowBlur = BACKDROP_BLUR;
+  const box = (color, x, y, w, h) => { g.shadowColor = color; g.fillRect(x - 2500, y, w, h); };
+  const tint = (color, alpha) => `rgba(${new THREE.Color(color).getStyle().match(/\d+/g).join()},${alpha})`;
+  const fill = (gradient, ...stops) => {
+    stops.forEach(([at, color]) => gradient.addColorStop(at, color));
+    g.fillStyle = gradient;
+    g.fillRect(0, 0, 1600, 900);
+  };
+  fill(g.createLinearGradient(0, 0, 0, 900), [0, wall[0]], [1, wall[1]]);
+  // 窓とカーテン
+  box(frame, 130, 50, 400, 470);
+  for (const x of [155, 340]) for (const y of [75, 295]) box(pane, x, y, 165, 200);
+  for (const x of [60, 490]) box(curtain, x, 20, 110, 560);
+  // 棚と、載せた積み木
+  g.globalAlpha = BACKDROP_SHELF;
+  box(shelf, 1230, 330, 330, 24);
+  box(shelf, 1230, 600, 330, 24);
+  [[1260, 90, 110], [1365, 70, 170], [1460, 80, 80], [1250, 80, 150], [1350, 110, 90], [1480, 60, 130]]
+    .forEach(([x, bw, bh], i) => box(toys[i % toys.length], x, (i < 3 ? 330 : 600) - bh, bw, bh));
+  g.globalAlpha = 1;
+  // 差し込む光と、四隅の陰
+  if (glow) fill(g.createRadialGradient(glow.x, glow.y, 0, glow.x, glow.y, glow.r), [0, tint(glow.color, glow.alpha)], [1, tint(glow.color, 0)]);
+  fill(g.createRadialGradient(760, 420, 420, 760, 420, 1050), [0, tint(shade[0], 0)], [1, tint(shade[0], shade[1])]);
+
+  // 8 ビットの段差が縞に見えないよう、わずかに粒を混ぜる
+  const image = g.getImageData(0, 0, 1280, 720), next = seededRandom(1);
   for (let i = 0; i < image.data.length; i += 4) {
     const d = (next() - 0.5) * 3;
     for (let c = 0; c < 3; c++) image.data[i + c] += d;
@@ -338,6 +377,13 @@ function buildBackground([top, bottom]) {
   g.putImageData(image, 0, 0);
   scene.background?.dispose();
   scene.background = canvasTexture(g);
+  fitBackground();
+}
+// 背景を、縦横比を保って画面いっぱいに写す
+function fitBackground() {
+  const ratio = innerWidth / innerHeight / (16 / 9), { repeat, offset } = scene.background;
+  repeat.set(Math.min(1, ratio), Math.min(1, 1 / ratio));
+  offset.set((1 - repeat.x) * BACKDROP_ANCHOR, (1 - repeat.y) / 2);
 }
 
 // ---- 状態 ----
@@ -1294,7 +1340,7 @@ function setScene(index) {
   ambientLight.groundColor.set(s.ambient[1]);
   ambientLight.intensity = s.ambient[2];
   buildEnvironment(s.room);
-  buildBackground(s.sky);
+  buildBackground(s.backdrop);
   buildTrain(s);
   buildProps(s);
   buildGround(s);   // 小物を避けて描くので、小物のあとに
@@ -1349,6 +1395,7 @@ setupControls({
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
+    fitBackground();
   },
 });
 
