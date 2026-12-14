@@ -217,6 +217,14 @@ const GRAIN = { stretch: 0.1, fade: 0.05 };         // 跳ねる粒を進む向�
 const CAN_SHAKE = { angle: 0.022, decay: 11, rate: 70 };   // 当たった缶の揺れ（傾き rad、収まる速さ、揺れの速さ rad/秒）
 // 窓の雨。遠近 2 枚の筋を重ねる。tile: 模様 1 枚の幅と高さ、seconds: 1 枚分を落ちる時間、opacity: 濃さ
 const WINDOW_RAIN = [{ tile: [4.5, 8], seconds: 0.72, opacity: 0.5 }, { tile: [2.6, 5], seconds: 0.6, opacity: 0.35 }];
+// 当たった器が返す光。t60: 消えるまでの時間（秒。音の余韻に合わせる）、gain: 強さ、reach: 上の縁（瓶は水面）から下へ届く長さ
+// 瓶は、水を gain 倍だけ明るくして、ガラスの色を tint だけ足す。delay: 当たってから光るまでの時間（秒）
+const GLOW = {
+  pot: { color: 0xffa070, t60: 2.3, gain: 0.39, reach: 0.3 },
+  can: { color: 0xe8ecec, t60: 0.6, gain: 0.66, reach: 0.18 },
+  cup: { color: 0xfff6e6, t60: 0.42, gain: 0.6, reach: 0.22 },
+  bottle: { t60: 0.5, gain: 1.14, reach: 1.1, tint: 0.096, delay: VOICES.bottle.bubbleDelay },
+};
 const JET = { start: 0.05, pull: 1.4, radius: 0.05 };   // 瓶の水面に一度立つ水の柱。当たってから立つまでの時間（秒）、引き戻される強さ（重力に対する倍率。1 より大きいと、先の粒がちぎれて離れる）、根元の半径
 
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
@@ -345,6 +353,8 @@ const COMMON_GLSL = `
     vec3 back = texture2D(uBoard, clamp((q - BOARD.xy) / BOARD.zw, 0.02, 0.98)).rgb;
     return mix(back, front, smoothstep(-0.25, 0.1, r.z));
   }
+  // 当たった光の強さ。当たった瞬間が最大で、すぐに半分ほどへ落ち、残りは余韻に合わせて引く
+  float flash(float age, float t60) { return age < 0.0 ? 0.0 : 0.55 * exp(-age / 0.06) + 0.45 * exp(-4.6 * age / t60); }
   float fresnel(float c) { return 0.03 + 0.97 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
   vec4 display(vec4 color) {
     gl_FragColor = color;
@@ -379,6 +389,7 @@ const GLASS_FRAGMENT = `
 // 瓶の中の水と、落ちる滴。動かない景色を一度だけ撮った絵（uPlate）を、レンズのようにずらして読む
 const LENS_FRAGMENT = `
   uniform vec2 uLens;   // ずらす量（画面の高さに対する割合）
+  uniform float uLevel;   // 水面の高さ（瓶だけ）
   uniform float uRim;   // 縁の暗さ（0〜1）。小さな滴は、明るい背景の前でも見えるように、縁を暗く締める
   void main() {
     vec3 v = normalize(vWorld - cameraPosition), n = normalize(vNormal), nv = mat3(viewMatrix) * n;
@@ -388,8 +399,27 @@ const LENS_FRAGMENT = `
     for (int i = 0; i < 3; i++) uv.x += 0.022 * uHits[i].y * exp(-3.0 * uHits[i].x) * sin(vWorld.y * 13.0 + uHits[i].x * 20.0);
     vec3 color = texture2D(uPlate, clamp(uv, 0.002, 0.998)).rgb * mix(uTint, uTint * uTint * 0.55, pow(1.0 - c, 2.0));
     color = mix(color, room(vWorld, reflect(v, n)), fresnel(c) * 0.7 * (1.0 - uRim));
+    // 瓶の水は、泡が鳴るのに合わせて明るくなる（水面に近いほど強い）
+    float lit = 0.0, below = max(0.0, uLevel - vLocal.y);
+    for (int i = 0; i < 3; i++) lit += flash(uHits[i].x - ${GLOW.bottle.delay.toFixed(3)}, ${GLOW.bottle.t60.toFixed(3)}) * exp(-below / ${GLOW.bottle.reach.toFixed(3)});
+    color = color * (1.0 + ${GLOW.bottle.gain.toFixed(3)} * lit) + uTint * ${GLOW.bottle.tint.toFixed(3)} * lit;
     color *= 1.0 - uRim * smoothstep(0.25, 0.9, 1.0 - c);
     gl_FragColor = display(vec4(color + uRim * 1.6 * smoothstep(0.8, 0.95, dot(nv, vec3(-0.36, 0.46, 0.81))), 1.0));
+  }`;
+// 伏せた器の縁の照り返し。器の面に重ねて足す。濡れた面のように、部屋の映り込みをさざ波で揺らす
+const GLOW_FRAGMENT = `
+  uniform vec4 uGlow;   // 余韻、強さ、届く長さ、上の面の高さ
+  void main() {
+    vec3 v = normalize(vWorld - cameraPosition), n = normalize(vNormal);
+    float down = max(0.0, uGlow.w - vLocal.y), light = 0.0, wave = 0.0;
+    for (int i = 0; i < 3; i++) {
+      float f = flash(uHits[i].x, uGlow.x);
+      light += f;
+      wave += f * sin(down * 38.0 - uHits[i].x * 30.0 + 2.0 * sin(atan(vLocal.z, vLocal.x) * 5.0));
+    }
+    n = normalize(n + vec3(0.0, 0.35 * wave, 0.0));
+    vec3 seen = room(vWorld, reflect(v, n));
+    gl_FragColor = display(vec4(uTint * (0.12 + seen) * light * uGlow.y * exp(-down / uGlow.z), 1.0));
   }`;
 // 水面（瓶の中・水たまり・伏せた器の底の薄い水）。vUv.x は、中心で 0、縁で 1
 const WATER_FRAGMENT = `
@@ -426,7 +456,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 1, 90);
 // 毎コマ描く物のレイヤー。ほかの物（レイヤー 0）は動かないので、一度だけ描いて使い回す
-// WATER_LAYER: 瓶・水・滴・窓の雨（水がずらして読む景色には写さない）、SHAKE_LAYER: 揺れる缶（その景色にも写す）
+// WATER_LAYER: 瓶・水・滴・窓の雨・器の照り返し（水がずらして読む景色には写さない）、SHAKE_LAYER: 揺れる缶（その景色にも写す）
 const WATER_LAYER = 1, SHAKE_LAYER = 2;
 // WATER_LAYER に入れ、描く順番を決める
 function onWater(mesh, order) {
@@ -895,7 +925,7 @@ function waterMaterial(fragment, uniforms, options) {
   return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: COMMON_GLSL + fragment, uniforms: Object.fromEntries(values), ...options });
 }
 
-const lensMaterial = (tint, lens, rim = 0, hits = newHits()) => waterMaterial(LENS_FRAGMENT, { uTint: new THREE.Color(tint), uLens: new THREE.Vector2(...lens), uRim: rim, uHits: hits });
+const lensMaterial = (tint, lens, rim = 0, hits = newHits(), level = 0) => waterMaterial(LENS_FRAGMENT, { uTint: new THREE.Color(tint), uLens: new THREE.Vector2(...lens), uRim: rim, uHits: hits, uLevel: level });
 const porcelain = new THREE.MeshStandardMaterial({ roughness: 0.28, color: 0xe9e3d5 });   // 瓶の栓
 // ボウルの白い釉薬と、藍のスポンジ押しの花・点の列・縁の線。画像の下が縁で、胴は下から 0.63 まで。円周のほうが長いので、横を 0.6 倍に縮めて描くと丸く見える
 const glaze = new THREE.MeshStandardMaterial({ roughness: 0.28, map: wornTexture(51, '#eee8da', [['190,165,120', 0.22, 0.08, 30], ['255,255,250', 0.3, 0.06, 20]], { aspect: 2, paint: (g, width, size, r) => {
@@ -975,7 +1005,7 @@ const BUILD = {
     const uTint = new THREE.Color(tint), water = new THREE.Color(WATER.tint);
     group.add(onWater(new THREE.Mesh(lathe(profile, 40), waterMaterial(GLASS_FRAGMENT, { uTint }, CLEAR)), 5));
     const inside = [[0, base], [r - wall, base, 0.06], ...Array.from({ length: 13 }, (_, i) => lerp(base + 0.09, level, i / 12)).map((y) => [inner(y), y])];
-    group.add(onWater(new THREE.Mesh(lathe(inside, 40), lensMaterial(uTint.clone().lerp(new THREE.Color(0xffffff), 0.35).multiply(water), [r * 0.23, 0.02], 0, hits)), 3));
+    group.add(onWater(new THREE.Mesh(lathe(inside, 40), lensMaterial(uTint.clone().lerp(new THREE.Color(0xffffff), 0.35).multiply(water), [r * 0.23, 0.02], 0, hits, level)), 3));
     const fittings = new THREE.Group();
     fittings.rotation.y = turn;
     group.add(fittings);
@@ -1019,6 +1049,12 @@ const BUILD = {
   water.position.y = hitY;
   if (source.kind === 'can') group.traverse((o) => o.layers.set(SHAKE_LAYER));
   group.add(water);
+  if (place.h) {   // 伏せた器の胴に、照り返しを重ねる
+    const { color, t60, gain, reach } = GLOW[source.kind];
+    const glow = waterMaterial(GLOW_FRAGMENT, { uHits: hits, uTint: new THREE.Color(color), uGlow: new THREE.Vector4(t60, gain, reach, place.h) },
+      { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    group.add(onWater(new THREE.Mesh(group.children[0].geometry, glow), 2));
+  }
   Object.assign(source, { group, hits, hitY, at: vec() });
 });
 
