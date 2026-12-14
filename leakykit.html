@@ -61,7 +61,7 @@ const { TAU, clamp, randInt, randExp, seededRandom, sideRandom, gray, IS_TOUCH, 
 // parts: 役。beats: 和音ごとに漏れる音源の高さ（無ければ休む）。[高さ, 小節] なら、2 小節のうちその小節（0 か 1）だけで落ちる。gain: 大きさ、pan: 左右（-1〜1）
 //   Am・Em は、低音が C・G のままの形（いちばん低い音には、いまある 3 つの鍋だけを使う）
 // sections: 構成。chords: 和音（2 小節ごと）、level: 滴の音の大きさの倍率、parts: 漏れる役と、その部分の何小節目からか（0 から数える。[から, まで] なら途中でやむ）
-//   rest: この中の 1 つの役を、巡ごとに選んで休ませる
+//   rest: この中の 1 つの役を、巡ごとに選んで休ませる、skip: 役ごとに、毎巡休む小節（その部分の何小節目か。0 から数える）
 const SCENES = [
   // 4/4 拍子
   {
@@ -150,12 +150,12 @@ const SCENES = [
     ],
     sections: [
       { name: 'intro', level: 0.63, chords: ['G', 'G', 'D', 'D', 'G', 'C', 'D', 'G'], parts: { low: 0, pah: 0, can: 4, pah2: 8 } },
-      { name: 'theme', level: 0.71, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'G', 'D', 'D', 'G', 'G', 'C', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0 }, rest: ['pah2', 'puddle'] },
-      { name: 'theme 2', level: 0.71, chords: ['C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0 }, rest: ['pah2', 'puddle', 'cup'] },
+      { name: 'theme', level: 0.71, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'G', 'D', 'D', 'G', 'G', 'C', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0 }, rest: ['pah2', 'puddle'], skip: { mel: [15, 31] } },
+      { name: 'theme 2', level: 0.71, chords: ['C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0 }, rest: ['pah2', 'puddle', 'cup'], skip: { mel: [15, 31] } },
       { name: 'trio', level: 0.65, chords: ['C', 'C', 'G', 'C', 'C', 'G', 'G', 'C', 'C', 'C', 'G', 'C', 'C', 'G', 'G', 'C'], parts: { low: 0, pah: 0, mel2: 0, cup: 8, pah2: 16 } },
-      { name: 'break', level: 0.68, chords: ['G', 'G', 'D', 'D', 'C', 'C', 'D', 'D', 'D', 'D'], parts: { low: 0, solo: 0, pah2: 8, cup: 12, fill: 16 } },
-      { name: 'climax', level: 0.78, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0, fill: 8 } },
-      { name: 'outro', level: 0.66, chords: ['G', 'D', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: [0, 15], pah: [0, 15], can: [0, 15], mel: [0, 15], cup: [0, 8], end: 15, end2: 15 } },
+      { name: 'break', level: 0.68, chords: ['G', 'G', 'D', 'D', 'C', 'C', 'D', 'D', 'D', 'D'], parts: { low: 0, solo: 0, pah2: [8, 19], cup: [12, 19], fill: [16, 19] } },
+      { name: 'climax', level: 0.78, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah: 16, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0, fill: 16 }, skip: { mel: [15, 31] } },
+      { name: 'outro', level: 0.66, chords: ['G', 'D', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: [0, 15], can: [0, 15], mel: [0, 15], cup: [0, 8], end: 15, end2: 15 } },
     ],
   },
 ];
@@ -676,7 +676,7 @@ function playingParts(step) {
   const rest = cycles[n][song.sections.indexOf(section)];
   return song.parts.filter(({ id, beats }) => {
     const [from = Infinity, to = Infinity] = [section.parts[id]].flat();
-    return beats[chord] && id !== rest && now >= from && now < to;
+    return beats[chord] && id !== rest && now >= from && now < to && !section.skip?.[id]?.includes(now);
   });
 }
 
