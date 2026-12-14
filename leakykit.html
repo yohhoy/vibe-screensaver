@@ -16,6 +16,8 @@
 <style>body.idle #position { opacity: 0; }</style>
 </head>
 <body>
+<!-- 再生を始める前に、絵だけを暗くする幕。操作ガイドや再生のアイコンより奥に置くため、先に書く -->
+<div id="dim" style="position: fixed; inset: 0; background: #000; pointer-events: none"></div>
 <div id="hud">
   <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める</span>
   <span class="touch-only">上下スワイプ: テンポ</span>
@@ -31,6 +33,14 @@
       <circle cx="12" cy="12" r="10.2"/><path d="M7 7l10 10" stroke="#2a2622" stroke-width="4"/><path d="M4.8 4.8l14.4 14.4"/></g>
   </svg>
 </button>
+<!-- 再生を始める前に重ねる、再生のアイコン（押すと曲を始める。右下の音のボタンと M キーでも始める） -->
+<div id="play" style="position: fixed; left: 50%; top: 50%; width: 30vmin; aspect-ratio: 1; transform: translate(-50%, -50%);
+  cursor: pointer">
+  <svg viewBox="0 0 100 100" width="100%" height="100%" aria-label="再生">
+    <!-- 丸から三角を抜いた形を、1 色で塗る -->
+    <path d="M50 4 A46 46 0 1 1 50 96 A46 46 0 1 1 50 4 Z M39 29 L73 50 L39 71 Z" fill="#f6ead6" fill-opacity="0.7" fill-rule="evenodd"/>
+  </svg>
+</div>
 <!-- 右上の再生位置 -->
 <div id="position" style="position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
   pointer-events: none; font: 12px/1.5 ui-monospace, Menlo, monospace; color: #eee; text-align: right; white-space: pre;
@@ -76,6 +86,9 @@ const SECTIONS = [
 // 和音の区切りごとの、和音と、どの部分の何小節目か
 const UNITS = SECTIONS.flatMap((section) => section.chords.map((chord, i) => ({ chord, section, bar: i * UNIT / BAR })));
 const CYCLE = UNIT * UNITS.length;
+const LEAD = 2 * BAR;                // 再生のアイコンを押してから曲の頭までの長さ。曲の頭と同じ並びを鳴らしながら、音を大きくしていく
+const STANDBY_REST = 0.3;            // 押す前に、拍ごとに落とす滴を休む割合（0〜1）
+const STANDBY_DIM = 0.3;             // 再生のアイコンを押す前に、画面を暗くする割合（0〜1。1 で真っ暗）。押してから曲の頭までに、0 へ戻す
 
 // 強度（四分音符の BPM）。1 回の操作で BPM_STEP ずつ足し引きする
 const MIN_BPM = 50, MAX_BPM = 120, START_BPM = 80, BPM_STEP = 10;
@@ -353,6 +366,7 @@ const COMMON_GLSL = `
   uniform sampler2D uBoard, uPlate, uMirror, uWear;
   uniform vec3 uResolution;   // 画面の幅と高さ、横長の構図と比べた器の見かけの大きさ
   uniform vec2 uHits[3];   // 当たってからの秒数と、波の高さ
+  uniform float uGlowLevel;   // 当たった光の強さの倍率（0〜1）
   uniform vec3 uTint, uFar;   // uFar: 遠景の板の位置
   varying vec3 vWorld, vNormal, vLocal;
   varying vec2 vUv;
@@ -366,7 +380,7 @@ const COMMON_GLSL = `
     return mix(back, front, smoothstep(-0.25, 0.1, r.z));
   }
   // 当たった光の強さ。当たった瞬間が最大で、すぐに半分ほどへ落ち、残りは余韻に合わせて引く
-  float flash(float age, float t60) { return age < 0.0 ? 0.0 : 0.55 * exp(-age / 0.06) + 0.45 * exp(-4.6 * age / t60); }
+  float flash(float age, float t60) { return age < 0.0 ? 0.0 : uGlowLevel * (0.55 * exp(-age / 0.06) + 0.45 * exp(-4.6 * age / t60)); }
   float fresnel(float c) { return 0.03 + 0.97 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
   vec4 display(vec4 color) {
     gl_FragColor = color;
@@ -537,7 +551,10 @@ scene.add(onWater(backdrop, -1));
 }
 
 // ---- 状態 ----
-let pos = 0;                         // 曲の位置（16 分音符）
+let pos = 0;                         // 曲の位置（16 分音符）。曲の頭が 0 で、その前の -LEAD〜0 は曲の頭と同じ並びを鳴らす
+let standby = true;                  // 読み込んでから、再生のアイコンを押すまで。その間の pos は曲の位置ではなく、ページを開いてからの長さ
+const standbySeed = Math.floor(sideRandom()() * 1000);   // 押す前に滴を落とす器の選び方
+let before = { shift: 0, end: -Infinity };   // 押したときに残っていた滴の続き。shift: 押す前の位置 - 今の位置、end: この位置（押す前の数え方）より前の滴だけを描く
 let bpm = START_BPM;
 let isTall, places;                  // 縦長の構図か、いまの構図での器の置き場所（PLACES と同じ形）。arrange で決める
 const cycles = [];                   // 巡ごとの、部分ごとに休ませる役（先へ進むたびに足す）
@@ -556,6 +573,10 @@ const SOURCES = new Map(Object.keys(PLACES).map((name) => {
 
 // ---- 曲の進み ----
 const stepSec = () => 60 / bpm / 4;   // 16 分音符の長さ（秒）
+// 曲の頭より前の位置を、曲の頭の同じ並びの位置にする
+const songStep = (step) => (step < 0 ? (step % LEAD + LEAD) % LEAD : step);
+// 曲の頭までの音と光の大きさ（0〜1）
+const fadeIn = (step) => clamp(1 + step / LEAD, 0, 1) ** 2;
 const unitAt = (step) => UNITS[Math.floor((step % CYCLE) / UNIT)];
 
 // 次の巡で、部分ごとに休ませる役を決める。直前に休んだ役は続けて休ませない
@@ -581,21 +602,29 @@ function playingParts(step) {
 
 // 位置 step（整数）で当たる滴の一覧
 function hitsAt(step) {
+  step = songStep(step);
   const { chord, section } = unitAt(step);
   return playingParts(step).flatMap((part) => part.beats[chord]
     .filter(([, every, offset]) => step >= offset && (step - offset) % every === 0)
     .map(([note]) => ({ part, source: SOURCES.get(`${part.kind}:${note}`), gain: part.gain * section.level })));
 }
 
+// 再生のアイコンを押す前に、位置 step で当たる滴。拍ごとに 1 つの器を選び、ときどき休む
+function standbyHitsAt(step) {
+  const pick = hash(step, standbySeed) / (1 - STANDBY_REST);
+  return step > 0 && step % (BAR / 4) === 0 && pick < 1 ? [{ source: [...SOURCES.values()][Math.floor(pick * SOURCES.size)] }] : [];
+}
+
 // ---- 再生位置 ----
 // 右上の再生位置（確かめる用）: 巡の中の小節と拍、何巡目か、部分の名前と順番、和音、巡の中の経過時間（いまのテンポでの長さ）、いま漏れている役の数、BPM
+// 曲の頭より前は standby と出し、拍だけを数える（再生のアイコンを押す前は、和音も役も無い）
 const positionEl = document.getElementById('position');
 function updatePosition() {
-  const step = Math.floor(pos), { chord, section } = unitAt(step);
+  const pre = standby || pos < 0, step = songStep(Math.floor(pos)), { chord, section } = unitAt(step);
   const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-  positionEl.textContent = `bar ${Math.floor(step % CYCLE / BAR) + 1} / ${CYCLE / BAR}  beat ${Math.floor(step % BAR / (BAR / 4)) + 1}\n`
-    + `#${Math.floor(step / CYCLE) + 1} ${section.name}  ${SECTIONS.indexOf(section) + 1}/${SECTIONS.length}  chord ${chord}\n`
-    + `${mmss(step % CYCLE * stepSec())} / ${mmss(CYCLE * stepSec())}  parts ${playingParts(step).length}  bpm ${bpm}`;
+  positionEl.textContent = `bar ${pre ? '-' : Math.floor(step % CYCLE / BAR) + 1} / ${CYCLE / BAR}  beat ${Math.floor(step % BAR / (BAR / 4)) + 1}\n`
+    + `${pre ? 'standby' : `#${Math.floor(step / CYCLE) + 1} ${section.name}  ${SECTIONS.indexOf(section) + 1}/${SECTIONS.length}`}  chord ${standby ? '-' : chord}\n`
+    + `${mmss(pre ? 0 : step % CYCLE * stepSec())} / ${mmss(CYCLE * stepSec())}  parts ${standby ? 0 : playingParts(step).length}  bpm ${bpm}`;
 }
 
 // ---- 遠景 ----
@@ -939,9 +968,10 @@ const glassWear = wornTexture(61, '#000', [['255,255,255', 0.12, 0.1, 35]], { as
   for (let i = 0; i < 70; i++) disc(g, r() * width, r() * size, 2, 2.7, gray(255, 0.2 + 0.35 * r()));
 } });
 const shared = { uBoard: boardTexture, uPlate: plate.texture, uMirror: mirror.texture, uWear: glassWear, uFar: distance.position, uResolution: vec() };
+const glowLevel = { value: 0 };   // どの素材でも同じものを使い、まとめて変える
 function waterMaterial(fragment, uniforms, options) {
   const values = Object.entries({ ...shared, ...uniforms }).map(([name, value]) => [name, { value }]);
-  return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: COMMON_GLSL + fragment, uniforms: Object.fromEntries(values), ...options });
+  return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: COMMON_GLSL + fragment, uniforms: { ...Object.fromEntries(values), uGlowLevel: glowLevel }, ...options });
 }
 
 const lensMaterial = (tint, lens, rim = 0, hits = newHits(), level = 0) => waterMaterial(LENS_FRAGMENT, { uTint: new THREE.Color(tint), uLens: new THREE.Vector2(...lens), uRim: rim, uHits: hits, uLevel: level });
@@ -1154,13 +1184,18 @@ function putDrop(x, y, z, width, height, tip = UP) {
 // 耳に届いている曲の位置。組んだ音は、余裕と出力の遅れの分だけ後に鳴る
 const heardPos = () => (soundOn ? pos - (AUDIO_LATENCY + (audio.ctx.outputLatency || audio.ctx.baseLatency || 0)) / stepSec() : pos);
 
+const fallSteps = () => Math.sqrt(2 * DROP_TOP / GRAVITY) / stepSec();   // 滴がテーブルまで落ちる時間（16 分音符）
+
 // 落ちてくる滴、跳ねる粒、波紋を、曲の位置から計算し直す
 function updateDrops() {
   const now = heardPos(), sec = stepSec(), count = new Map();
   drops.count = 0;
   for (const { hits } of SOURCES.values()) for (const hit of hits) hit.set(9, 0);
-  for (let step = Math.max(0, Math.ceil(now - RIPPLE_SEC / sec)); step < now + Math.sqrt(2 * DROP_TOP / GRAVITY) / sec; step++) {
-    for (const { part, source } of hitsAt(step)) {
+  glowLevel.value = standby ? 0 : fadeIn(now);
+  // 押すと位置が -LEAD へ飛ぶので、落ちている途中の滴や波紋が消えないよう、押す前の続きも描く。飛んだ先の最初の滴は、落ちてくる間が無いので描かない
+  const ranges = standby ? [[standbyHitsAt, now, 0, Infinity]] : [[hitsAt, now, 1 - LEAD, Infinity], [standbyHitsAt, now + before.shift, 0, before.end]];
+  for (const [hitsIn, now, from, to] of ranges) for (let step = Math.max(from, Math.ceil(now - RIPPLE_SEC / sec)); step < Math.min(to, now + fallSteps()); step++) {
+    for (const { part, source } of hitsIn(step)) {
       const { at, hits } = source, age = (now - step) * sec, nth = count.get(source) ?? 0;
       const fallen = Math.sqrt(2 * (DROP_TOP - at.y) / GRAVITY) + age;   // 落ち始めてからの時間
       const heightAt = (t) => DROP_TOP - GRAVITY / 2 * Math.max(0, t) ** 2;
@@ -1435,7 +1470,7 @@ function initAudio(ctx = new AudioContext()) {
   reverb.connect(new GainNode(ctx, { gain: REVERB.wet })).connect(master);
   const rain = new GainNode(ctx, { gain: 0 });
   rain.connect(master);
-  audio = { ctx, master, reverb, rain, bus: null, pans: null, queue: [], last: 0 };
+  audio = { ctx, master, reverb, rain, rainGain: 0, bus: null, pans: null, queue: [], last: 0 };
   newBus();
   startRain();
 }
@@ -1466,10 +1501,12 @@ function startRain() {
   audio.rainSource.start();
 }
 
-// 音を出す・止めるのに合わせて、雨を滑らかに大きく・小さくする
+// 音を出す・止めるのと、曲の頭までのフェードインに合わせて、雨を滑らかに大きく・小さくする
 function updateRain() {
-  if (!audio) return;
-  audio.rain.gain.setTargetAtTime(soundOn ? RAIN.gain : 0, audio.ctx.currentTime, soundOn ? 0.5 : 0.1);
+  const gain = soundOn ? RAIN.gain * fadeIn(pos) : 0;
+  if (gain === audio.rainGain) return;
+  audio.rainGain = gain;
+  audio.rain.gain.setTargetAtTime(gain, audio.ctx.currentTime, soundOn ? 0.5 : 0.1);
 }
 
 // 位置 step の滴の音を、時刻 t に組む
@@ -1478,7 +1515,7 @@ function scheduleStep(step, t) {
     const list = sounds.get(source.name);
     if (!list.length) continue;       // まだ作っていない音は鳴らさない（ページを開いた直後だけ）
     const src = new AudioBufferSourceNode(audio.ctx, { buffer: list[Math.floor(rng() * list.length)] });
-    src.connect(new GainNode(audio.ctx, { gain: gain * uniform(...HIT_GAIN) })).connect(audio.pans.get(part.id));
+    src.connect(new GainNode(audio.ctx, { gain: gain * fadeIn(step) * uniform(...HIT_GAIN) })).connect(audio.pans.get(part.id));
     src.start(Math.max(0, t + HIT_JITTER_SEC * gauss()));
     audio.queue.push({ step, src });
   }
@@ -1486,6 +1523,7 @@ function scheduleStep(step, t) {
 
 function scheduleSound() {
   if (!soundOn) return;
+  updateRain();
   const now = audio.ctx.currentTime;
   audio.queue = audio.queue.filter((q) => q.step >= pos);
   for (; nextStep < pos + LOOKAHEAD_SEC / stepSec(); nextStep++) {
@@ -1504,10 +1542,18 @@ function rescheduleSound() {
 }
 
 const soundEl = document.getElementById('sound');
+const playEl = document.getElementById('play');
 function toggleSound() {
   if (!audio) initAudio();
   soundOn = !soundOn;
   if (soundOn) {
+    // 待っている間なら、曲の LEAD 前へ移って曲を始める
+    if (standby) {
+      before = { shift: pos + LEAD, end: pos + fallSteps() };
+      pos = -LEAD;
+      standby = false;
+      playEl.style.display = 'none';
+    }
     audio.ctx.resume();
     audio.last = audio.ctx.currentTime;
     nextStep = Math.ceil(pos);         // 止めている間も進んでいた曲の、続きから鳴らす
@@ -1544,6 +1590,7 @@ function advance() {
   pos += dt / stepSec();
 }
 
+const dimEl = document.getElementById('dim');
 let nextDraw = 0;                    // 次に描いてよい時刻 (ms)
 function tick(now) {
   // MAX_FPS より速くは描かない。描いてよい時刻は一定の間隔で進め、画面の更新の間隔の揺れで 1 回飛ばさないよう少し余裕を持たせる
@@ -1554,6 +1601,7 @@ function tick(now) {
   updatePosition();
   updateWindowRain(now);
   updateDrops();
+  dimEl.style.opacity = STANDBY_DIM * (1 - glowLevel.value);   // 器の光と同じ進み方で、明るさを戻す
   renderer.render(scene, camera);
 }
 // タブが隠れると描く処理は止まるので、曲だけをタイマーで進める
@@ -1573,6 +1621,8 @@ setupControls({
 // フォーカスを外し（残すと Space でも押される）、ダブルクリックで全画面にしない
 soundEl.addEventListener('click', () => { soundEl.blur(); toggleSound(); });
 soundEl.addEventListener('dblclick', (e) => e.stopPropagation());
+playEl.addEventListener('click', toggleSound);
+playEl.addEventListener('dblclick', (e) => e.stopPropagation());
 
 // ---- 開始 ----
 prepareSounds();
