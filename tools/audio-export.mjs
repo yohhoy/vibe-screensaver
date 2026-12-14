@@ -5,7 +5,7 @@
 //
 //   node tools/audio-export.mjs bolero --statements 11,18 [--base HEAD|kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs bolero --seek 0.97 --seconds 8 [--video 動画.mp4] [--out 出力先.wav] [--open]
-//   node tools/audio-export.mjs leakykit --statements 1,2 [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
+//   node tools/audio-export.mjs leakykit --statements 1,2 [--scene Waltz] [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //
 // 実時間で録音せず、ページの中で OfflineAudioContext に組んで書き出す（音ずれ・取りこぼしが無い）。作品の HTML も作業ツリーも変更しない。
 // 依存は Google Chrome と、--base を付けたときの git・tar、--video を付けたときの ffmpeg。
@@ -36,7 +36,7 @@ const MARK = '// ---- 開始 ----';   // この節の前に、書き出しに使
 const SOUND_PAGES = {
   bolero: {
     unit: '回',
-    unused: ['bpm'],
+    unused: ['bpm', 'scene'],
     expose: '{ initAudio, newBus, scheduleBar, BAR_SEC, get timeline() { return timeline; } }',
     ready: '!!window.__audio',
     // 範囲を決める式は、作品の seekPiece と同じ
@@ -67,12 +67,16 @@ const SOUND_PAGES = {
   leakykit: {
     unit: '巡',
     unused: ['seek', 'seconds', 'video'],
-    expose: `{ initAudio, scheduleStep, playingParts, setBpm, stepSec, rng, sounds, cycles, VARIATIONS, RAIN, BAR, CYCLE, MIN_BPM, MAX_BPM,
+    expose: `{ initAudio, scheduleStep, playingParts, setScene, setBpm, stepSec, rng, sounds, cycles, SCENES, VARIATIONS, RAIN, BPM_RANGE,
       get audio() { return audio; }, get rainBuffer() { return rainBuffer; } }`,
     ready: '!!window.__audio?.rainBuffer && [...__audio.sounds.values()].every((list) => list.length === __audio.VARIATIONS)',
     plan: `(job) => {
-      const a = __audio, p0 = (job.statement - 1) * a.CYCLE, end = p0 + a.CYCLE, s0 = Math.max(0, p0 - ${PRE_BARS} * a.BAR);
-      if (job.bpm && !(job.bpm >= a.MIN_BPM && job.bpm <= a.MAX_BPM)) throw new Error('--bpm は ' + a.MIN_BPM + '〜' + a.MAX_BPM);
+      const a = __audio, index = job.scene ? a.SCENES.findIndex((s) => s.name.toLowerCase() === job.scene.toLowerCase()) : 0;
+      if (index < 0) throw new Error('--scene は ' + a.SCENES.map((s) => s.name).join('・') + ' のどれか');
+      a.setScene(index);
+      const { bar, cycle, bpm } = a.SCENES[index], min = bpm - a.BPM_RANGE, max = bpm + a.BPM_RANGE;
+      const p0 = (job.statement - 1) * cycle, end = p0 + cycle, s0 = Math.max(0, p0 - ${PRE_BARS} * bar);
+      if (job.bpm && !(job.bpm >= min && job.bpm <= max)) throw new Error('--bpm は ' + min + '〜' + max);
       if (job.bpm) a.setBpm(job.bpm);
       const stepSec = a.stepSec();
       const play = (ctx) => {
@@ -85,21 +89,22 @@ const SOUND_PAGES = {
         a.audio.rain.gain.value = a.RAIN.gain;
         for (let s = s0; s < end; s++) a.scheduleStep(s, ${LEAD_SEC} + (s - s0) * stepSec);
       };
-      return { sec: a.CYCLE * stepSec + ${RANGE_TAIL_SEC}, skip: ${LEAD_SEC} + (p0 - s0) * stepSec, bars: a.CYCLE / a.BAR, play };
+      return { sec: cycle * stepSec + ${RANGE_TAIL_SEC}, skip: ${LEAD_SEC} + (p0 - s0) * stepSec, bars: cycle / bar, play };
     }`,
   },
 };
 
 const USAGE = `使い方: node tools/audio-export.mjs bolero (--statements 11,18 | --seek F --seconds S) [オプション]
-        node tools/audio-export.mjs leakykit --statements 1,2 [--bpm N] [オプション]
+        node tools/audio-export.mjs leakykit --statements 1,2 [--scene 名前] [--bpm N] [オプション]
 
 書き出す範囲（bolero は --statements か --seek のどちらか 1 つ）:
   --statements N,N  曲の区切りの番号（1 から数える）
                     bolero は回。回の旋律の頭から次の回の旋律の頭まで（最後の回は曲の終わりと余韻 ${TAIL_BARS} 小節まで）
-                    leakykit は巡（曲の一回り。60 小節）
+                    leakykit は巡（曲の一回り）
   --seek F          曲の位置（0..1。作品の seekPiece と同じ）から、--seconds 秒。video-export に
   --seconds S       --warmup 0 --at "0:seekPiece(F)" --seconds S を渡して撮った動画と、同じ範囲になる
-  --bpm N           leakykit の強度（四分音符の BPM）。既定は作品の最初の強度
+  --scene 名前      leakykit のシーン（曲）。既定は最初のシーン
+  --bpm N           leakykit の強度（四分音符の BPM）。既定はその曲の最初の強度
 オプション:
   --base 版         比べる版（--statements のみ）。git のコミット、作品の HTML のパス、kept（video-compare --keep で控えた版）のどれか。
                     付けると、前後をつないだ聴き比べ用の WAV（前 → 無音 ${GAP_SEC} 秒 → 後）と差の大きさを出す
@@ -120,6 +125,7 @@ function parseOptions() {
       statements: { type: 'string' },
       seek: { type: 'string' },
       seconds: { type: 'string' },
+      scene: { type: 'string' },
       bpm: { type: 'string' },
       base: { type: 'string' },
       video: { type: 'string' },
@@ -139,7 +145,7 @@ function parseOptions() {
     const statements = values.statements.split(',').map(Number);
     if (statements.some((n) => !Number.isInteger(n) || n < 1)) throw new Error(`--statements は 1 以上の整数をカンマで並べる: ${values.statements}`);
     if (values.video) throw new Error('--video は --seek と一緒に使う');
-    jobs = statements.map((n) => ({ name: `-st${n}`, label: `${n} ${unit}目${bpm ? `・BPM ${bpm}` : ''}`, statement: n, bpm }));
+    jobs = statements.map((n) => ({ name: `-st${n}`, label: `${values.scene ? `${values.scene} ` : ''}${n} ${unit}目${bpm ? `・BPM ${bpm}` : ''}`, statement: n, scene: values.scene, bpm }));
   } else if (values.seek !== undefined && !values.statements) {
     const seek = Number(values.seek), seconds = Number(values.seconds);
     if (!(seek >= 0 && seek <= 1)) throw new Error(`--seek は 0..1: ${values.seek}`);

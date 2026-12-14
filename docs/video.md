@@ -59,7 +59,7 @@ node tools/video-export.mjs aurora --seconds 15 --warmup 0 --at "1:startSanta()"
 
 時刻は動画の中の秒で数える。`--warmup` の時間は含まない。指定できるのは最後のコマの時刻（`--seconds` の 1 コマ前）まで。静止画を撮る直前の状態を `console.log` で出すときは、`--seconds 5` なら `--at "4.9:式"` のように少し前にする。場面を複数撮るときは、2 場面目の始まりが `--seconds` 秒になる（`--at "0:式"` は最初の場面でしか実行されない）。
 
-leakykit は、再生のアイコンを押すまで曲が進まない。曲の途中を撮るときは、`--at "0:standby = false; pos = 128"` のように、待つのをやめて曲の位置（16 分音符の数。1 小節が 16）を決める。
+leakykit は、再生のアイコンを押すまで曲が進まない。曲の途中を撮るときは、`--at "0:standby = false; pos = 128"` のように、待つのをやめて曲の位置（16 分音符の数。1 小節は Ballad で 16、Waltz で 12、Polka で 8）を決める。起動時の曲はランダムなので、`--scenes` で選んでおく。
 
 式の中の `console.log` は、頭に `ページ: ` を付けて標準出力に出る。数値で確かめたいことは、画像を開かずにこれで出す。オブジェクトは型の名前しか出ないので、`JSON.stringify` してから渡す。
 
@@ -131,13 +131,13 @@ node tools/video-compare.mjs bubbles --base kept --scenes 2 --seconds 2
 node tools/audio-export.mjs bolero --statements 11,18 --out bolero.wav
 # 変更前（HEAD）と比べる。回ごとに .before.wav・.after.wav と、聴き比べ用の .ab.wav を作り、聴き比べ用を開く
 node tools/audio-export.mjs bolero --statements 18 --base HEAD --out cmp.wav --open
-# leakykit の 1 巡目と 2 巡目を、BPM 100 で書き出し、控えた版と比べる
-node tools/audio-export.mjs leakykit --statements 1,2 --bpm 100 --base kept --out cmp.wav --open
+# leakykit の Waltz の 1 巡目と 2 巡目を、BPM 100 で書き出し、控えた版と比べる
+node tools/audio-export.mjs leakykit --scene Waltz --statements 1,2 --bpm 100 --base kept --out cmp.wav --open
 ```
 
 - `--statements` は、曲の区切りの番号（1 から数える）。区切りは、bolero では回、leakykit では巡。
   - bolero: 回の旋律の頭から、次の回の旋律の頭まで（伴奏だけの小節を含む）を書き出す。最後の回は、曲の終わりと余韻の 2 小節まで。
-  - leakykit: 1 巡は曲の一回りで、60 小節（BPM 80 で 3 分）。巡ごとの違いは、途中で休む役だけ。背景の雨も入る。強度（BPM）は `--bpm` で選ぶ。
+  - leakykit: 1 巡は曲の一回りで、最初の強度で 3 分。曲は `--scene`（既定は最初のシーン）で選ぶ。巡ごとの違いは、途中で休む役だけ。背景の雨も入る。強度（BPM）は `--bpm` で選ぶ。
 - 乱数は固定するので、同じ版の同じ範囲はいつも同じ演奏になる。leakykit は途中で休む役も 1 滴ごとの音色も乱数で決まるので、乱数を引く回数や順番を変えた版は、ほかが同じでも「違う」になる。
 - `--base` は video-compare と同じく、git のコミット・作品の HTML のパス・`kept` のどれか。書き出しの処理は、どちらの版にも作業ツリーのものを使う。
 - 聴き比べ用の `.ab.wav` は、前の版 → 無音 1.5 秒 → 作業ツリーの版の順につないだもの。ユーザに聴き比べてもらうときは、これを `--open` で開いて渡す。前後を別々に聴きたいときは `.before.wav`・`.after.wav` を使う。

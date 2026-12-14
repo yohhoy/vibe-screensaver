@@ -19,8 +19,9 @@
 <!-- 再生を始める前に、絵だけを暗くする幕。操作ガイドや再生のアイコンより奥に置くため、先に書く -->
 <div id="dim" style="position: fixed; inset: 0; background: #000; pointer-events: none"></div>
 <div id="hud">
-  <span class="pc-only">F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める</span>
-  <span class="touch-only">上下スワイプ: テンポ</span>
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の曲 / F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める</span>
+  <span class="touch-only">左右スワイプ: 次の曲 / 上下スワイプ: テンポ</span>
 </div>
 <!-- 右下に常に出す、音を出す・止めるボタン -->
 <button id="sound" aria-label="音を出す" style="position: fixed; right: max(16px, env(safe-area-inset-right));
@@ -49,49 +50,127 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, randInt, randExp, seededRandom, sideRandom, gray, IS_TOUCH, setupControls } = Common;
+const { TAU, clamp, randInt, randExp, seededRandom, sideRandom, gray, IS_TOUCH, fadeAndRun, setupControls } = Common;
 
 // ---- 設定 ----
-// 曲（長さの単位は 16 分音符。1 小節が 16）
-const BAR = 16;
-const UNIT = 2 * BAR;                // 和音を替える区切り
-
-// 役（part）。beats: 和音ごとに漏れる音源 [高さ（MIDI）, 落ちる間隔, ずれ]（無ければ鳴らない）、gain: 大きさ、pan: 左右（-1〜1）
-// Am・Em は、低音が C・G のままの形（いちばん低い音には、いまある 3 つの鍋だけを使う）
-const PARTS = [
-  { id: 'low',    kind: 'pot',    gain: 0.67, pan: 0,     beats: { G: [[43, 32, 0]], C: [[48, 16, 0]], D: [[50, 16, 0]], Am: [[48, 16, 0]], Em: [[43, 32, 0]] } },
-  { id: 'low2',   kind: 'pot',    gain: 0.55, pan: -0.15, beats: { G: [[50, 32, 16]], Em: [[50, 32, 16]] } },
-  { id: 'mid1',   kind: 'bottle', gain: 0.75, pan: 0.3,   beats: { G: [[67, 8, 0]], C: [[67, 8, 0]], D: [[69, 8, 0]], Am: [[69, 8, 0]], Em: [[67, 8, 0]] } },
-  { id: 'mid2',   kind: 'bottle', gain: 0.68, pan: -0.4,  beats: { G: [[71, 8, 4]], C: [[72, 8, 4]], D: [[74, 8, 4]], Am: [[72, 8, 4]], Em: [[71, 8, 4]] } },
-  { id: 'puddle', kind: 'puddle', gain: 0.42, pan: 0.1,   beats: { G: [[55, 16, 8]], C: [[55, 16, 8]], D: [[55, 16, 8]] } },
-  { id: 'can',    kind: 'can',    gain: 0.36, pan: -0.6,  beats: { G: [[76, 4, 2]], C: [[76, 4, 2]], D: [[78, 4, 2]], Am: [[76, 8, 6]] } },
-  { id: 'mel',    kind: 'bottle', gain: 0.55, pan: 0.55,  beats: {
-    G: [[83, 16, 2], [81, 16, 5], [79, 32, 10]], C: [[84, 16, 2], [81, 16, 5], [79, 32, 10]], D: [[81, 8, 2], [83, 16, 5]],
-    Am: [[84, 32, 2], [81, 32, 10]], Em: [[83, 32, 2], [79, 32, 10]] } },
-  { id: 'fill',   kind: 'bottle', gain: 0.5,  pan: -0.4,  beats: { G: [[74, 12, 7]], C: [[74, 12, 7]], D: [[71, 12, 7]] } },
-  { id: 'cup',    kind: 'cup',    gain: 0.42, pan: 0.75,  beats: { G: [[86, 32, 26]], C: [[88, 32, 26]], D: [[86, 32, 26]], Am: [[88, 32, 18]], Em: [[88, 32, 18]] } },
+// 曲（シーン）。どれも上の部分から順に進み、終わったら頭へ戻る（この一回りを「巡」と呼ぶ。最初の強度でちょうど 3 分）。長さの単位は 16 分音符
+// bpm: 最初の強度（1 巡の拍の数 ÷ 3 分）、bar: 1 小節の長さ
+// lead: 再生のアイコンを押すかシーンを替えてから、曲の頭までの長さ。曲の頭と同じ並びを鳴らしながら、音を大きくしていく（始めの役は、間隔がこの長さを割り切るものだけにする）
+// drips: 音源の高さ（MIDI）ごとの、滴の落ちる [間隔, ずれ]。【必ず守る】1 つの音源は、1 曲を通してこの 1 つのペースとタイミングだけで落ち、変化は休むことだけで作る
+//   役や部分ごとに別の間隔・ずれを持たせない。間隔は 1 巡の長さを割り切る値にする（巡の変わり目でもペースを保つため）
+// parts: 役。beats: 和音ごとに漏れる音源の高さ（無ければ休む）。[高さ, 小節] なら、2 小節のうちその小節（0 か 1）だけで落ちる。gain: 大きさ、pan: 左右（-1〜1）
+//   Am・Em は、低音が C・G のままの形（いちばん低い音には、いまある 3 つの鍋だけを使う）
+// sections: 構成。chords: 和音（2 小節ごと）、level: 滴の音の大きさの倍率、parts: 漏れる役と、その部分の何小節目からか（0 から数える。[から, まで] なら途中でやむ）
+//   rest: この中の 1 つの役を、巡ごとに選んで休ませる
+const SCENES = [
+  // 4/4 拍子
+  {
+    name: 'Ballad', bpm: 80, bar: 16, lead: 32,
+    drips: {
+      43: [32, 0], 48: [16, 0], 50: [16, 0], 55: [16, 8], 67: [8, 0], 69: [8, 0], 71: [16, 4], 72: [16, 4], 74: [16, 10],
+      76: [32, 10], 78: [32, 10], 79: [32, 4], 81: [32, 4], 83: [16, 14], 84: [16, 14], 86: [32, 26], 88: [32, 26],
+    },
+    parts: [
+      { id: 'low',     kind: 'pot',    gain: 0.75, pan: 0,     beats: { G: [43], C: [48], D: [50], Am: [48], Em: [43] } },
+      { id: 'low2',    kind: 'pot',    gain: 0.6,  pan: -0.15, beats: { G: [[50, 1]], Em: [[50, 1]] } },
+      { id: 'mid1',    kind: 'bottle', gain: 0.62, pan: 0.3,   beats: { G: [67], C: [67], D: [69], Am: [69], Em: [67] } },
+      { id: 'mid2',    kind: 'bottle', gain: 0.48, pan: -0.4,  beats: { G: [[71, 0], [74, 1]], C: [[72, 0], [74, 1]], D: [[72, 0], [74, 1]], Am: [72], Em: [[71, 0], [74, 1]] } },
+      { id: 'puddle',  kind: 'puddle', gain: 0.42, pan: 0.1,   beats: { G: [[55, 0]], C: [[55, 0]], D: [[55, 0]], Em: [[55, 0]] } },
+      { id: 'puddle2', kind: 'puddle', gain: 0.42, pan: 0.1,   beats: { G: [[55, 1]], C: [[55, 1]], D: [[55, 1]], Em: [[55, 1]] } },
+      { id: 'mel',     kind: 'bottle', gain: 0.75, pan: 0.45,  beats: { G: [79, [74, 0], [71, 1]], Em: [79, [71, 1]], C: [79, [72, 1]], D: [81, [72, 1]] } },
+      { id: 'tone',    kind: 'can',    gain: 0.42, pan: 0.2,   beats: { Em: [76], C: [76], D: [78] } },
+      { id: 'mel2',    kind: 'bottle', gain: 0.68, pan: 0.45,  beats: { Am: [81, [84, 0]], Em: [79, [83, 0]], C: [79, [84, 0]], D: [81, [84, 0]] } },
+      { id: 'high',    kind: 'bottle', gain: 0.46, pan: 0.6,   beats: { G: [83], C: [84], D: [84], Em: [83] } },
+      { id: 'cup',     kind: 'cup',    gain: 0.42, pan: 0.75,  beats: { G: [86], C: [88], D: [86], Am: [88], Em: [88] } },
+    ],
+    sections: [
+      { name: 'intro', level: 0.9, chords: ['G', 'G', 'C', 'D'], parts: { low: 0, low2: 0, mid1: 0, mid2: 2, puddle: 4, tone: 6 } },
+      { name: 'theme', level: 1.02, chords: ['G', 'Em', 'C', 'D'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, tone: 0 }, rest: ['low2', 'mid2', 'puddle'] },
+      { name: 'theme 2', level: 1.02, chords: ['G', 'Em', 'C', 'D'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, tone: 0, cup: 0 }, rest: ['low2', 'mid2', 'puddle'] },
+      { name: 'bridge', level: 0.92, chords: ['Am', 'Em', 'Am', 'Em', 'C', 'D'], parts: { low: 0, low2: 0, mid1: 0, mel2: 0, cup: 0, mid2: 4, puddle: 8 } },
+      { name: 'climax', level: 1.18, chords: ['G', 'Em', 'C', 'D', 'G', 'C', 'D', 'G'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, tone: 0, cup: 0, high: 0, puddle2: 4 } },
+      { name: 'outro', level: 0.86, chords: ['C', 'G', 'C', 'G'], parts: { low: 0, low2: 0, mid1: [0, 7], puddle: [0, 3], mid2: [0, 4], tone: [0, 5], mel: [0, 6], cup: 4 } },
+    ],
+  },
+  // 3/4 拍子。和音を 1 小節ごとに替えるので、2 小節の組を 1 つの和音として書く（'C G' は 1 小節目が C、2 小節目が G）
+  {
+    name: 'Waltz', bpm: 88, bar: 12, lead: 24,
+    drips: {
+      43: [12, 0], 48: [24, 0], 50: [12, 0], 55: [24, 14], 67: [12, 4], 69: [12, 4], 71: [12, 8], 72: [12, 8], 74: [12, 10],
+      79: [24, 8], 81: [12, 8], 83: [12, 0], 84: [12, 0], 86: [24, 16], 88: [24, 6],
+    },
+    parts: [
+      { id: 'low',    kind: 'pot',    gain: 0.67, pan: 0,     beats: {
+        G: [[43, 0], [50, 1]], D: [50], 'C G': [48, [43, 1]], 'Am D': [48, [50, 1]], 'G D': [[43, 0], [50, 1]], 'G Em': [43], 'C D': [48, [50, 1]] } },
+      { id: 'mid1',   kind: 'bottle', gain: 0.52, pan: 0.3,   beats: {
+        G: [67], D: [69], 'C G': [67], 'Am D': [69], 'G D': [[67, 0], [69, 1]], 'G Em': [67], 'C D': [[67, 0], [69, 1]] } },
+      { id: 'mid2',   kind: 'bottle', gain: 0.46, pan: -0.4,  beats: {
+        G: [71], D: [72], 'C G': [[72, 0], [71, 1]], 'Am D': [72], 'G D': [[71, 0], [72, 1]], 'G Em': [71], 'C D': [72] } },
+      { id: 'puddle', kind: 'puddle', gain: 0.36, pan: 0.1,   beats: { G: [55], 'C G': [55], 'G Em': [55] } },
+      { id: 'mel',    kind: 'bottle', gain: 0.72, pan: 0.5,   beats: {
+        G: [79, [83, 1], [81, 1]], D: [81, [84, 1]], 'C G': [[84, 0], 79, [83, 1]], 'Am D': [[81, 0], [84, 1]],
+        'G D': [[83, 0], [81, 0], [84, 1]], 'G Em': [83, 79], 'C D': [84, [81, 0]] } },
+      { id: 'mel2',   kind: 'bottle', gain: 0.72, pan: 0.5,   beats: {
+        G: [[83, 0], 79], D: [[81, 0]], 'Am D': [[84, 0], [81, 0]], 'G Em': [[83, 0], 79], 'C D': [[84, 0], [81, 0]] } },
+      { id: 'mel3',   kind: 'cup',    gain: 0.6,  pan: 0.6,   beats: { G: [86], D: [86], 'Am D': [86], 'G Em': [86], 'C D': [86] } },
+      { id: 'fill',   kind: 'bottle', gain: 0.4,  pan: -0.4,  beats: { G: [74], 'C G': [74], 'Am D': [74], 'G Em': [74], 'C D': [74] } },
+      { id: 'cup',    kind: 'cup',    gain: 0.46, pan: 0.75,  beats: { G: [86], D: [86], 'C G': [86], 'Am D': [86], 'G D': [86], 'G Em': [86], 'C D': [86] } },
+      { id: 'cup2',   kind: 'cup',    gain: 0.42, pan: 0.75,  beats: { 'C G': [88], 'Am D': [88], 'C D': [88] } },
+    ],
+    sections: [
+      { name: 'intro', level: 0.9, chords: ['G', 'G', 'C G', 'D'], parts: { low: 0, mid1: 0, mid2: 0, puddle: 2, cup: 4 } },
+      { name: 'theme', level: 1, chords: ['G', 'C G', 'Am D', 'G D', 'G', 'C G', 'Am D', 'G'], parts: { low: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, cup: 0 }, rest: ['puddle', 'cup'] },
+      { name: 'theme 2', level: 1, chords: ['G Em', 'C D', 'G Em', 'Am D', 'G', 'C G', 'Am D', 'G'], parts: { low: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, cup: 0, cup2: 0 }, rest: ['puddle', 'cup', 'cup2'] },
+      { name: 'bridge', level: 0.95, chords: ['C D', 'G Em', 'C D', 'G', 'C D', 'G Em', 'Am D', 'D'], parts: { low: 0, mid1: 0, mid2: 0, mel2: 0, mel3: 0, puddle: 8 } },
+      { name: 'quiet', level: 0.85, chords: ['C G', 'Am D', 'C G', 'D'], parts: { low: 0, mel: 0, cup: 4 } },
+      { name: 'climax', level: 1.12, chords: ['G Em', 'C D', 'G Em', 'Am D', 'G', 'C G', 'Am D', 'G'], parts: { low: 0, mid1: 0, mid2: 0, puddle: 0, mel: 0, cup: 0, cup2: 0, fill: 4 } },
+      { name: 'outro', level: 0.8, chords: ['C G', 'C G', 'C G', 'G'], parts: { low: 0, mid1: 0, mid2: 0, cup: 0, puddle: [0, 4], mel: [0, 6] } },
+    ],
+  },
+  // 2/4 拍子。1 小節が短いので、lead を 4 小節にする
+  {
+    name: 'Polka', bpm: 120, bar: 8, lead: 32,
+    drips: {
+      43: [8, 0], 48: [16, 0], 50: [8, 0], 55: [32, 15], 67: [16, 14], 69: [16, 14], 71: [8, 4], 72: [8, 4], 74: [8, 3],
+      76: [8, 2], 78: [16, 14], 79: [8, 0], 81: [8, 2], 83: [8, 4], 84: [8, 4], 86: [16, 10], 88: [16, 10],
+    },
+    parts: [
+      { id: 'low',    kind: 'pot',    gain: 0.67, pan: 0,     beats: { G: [[43, 0], [50, 1]], C: [48, [43, 1]], D: [50] } },
+      { id: 'pah',    kind: 'bottle', gain: 0.6,  pan: -0.3,  beats: { G: [71], C: [72], D: [72] } },
+      { id: 'pah2',   kind: 'bottle', gain: 0.42, pan: 0.2,   beats: { G: [67], C: [67], D: [69] } },
+      { id: 'can',    kind: 'can',    gain: 0.36, pan: -0.6,  beats: { G: [76], C: [76], D: [76, 78] } },
+      { id: 'solo',   kind: 'can',    gain: 0.5,  pan: -0.4,  beats: { G: [76, 78], C: [76], D: [76, 78] } },
+      { id: 'puddle', kind: 'puddle', gain: 0.42, pan: 0.1,   beats: { G: [55], C: [55] } },
+      { id: 'mel',    kind: 'bottle', gain: 0.64, pan: 0.5,   beats: { G: [[79, 0], [81, 0], 83], C: [[79, 0], [81, 0], 84], D: [[81, 0], 84] } },
+      { id: 'mel2',   kind: 'bottle', gain: 0.64, pan: 0.5,   beats: { C: [[79, 0], [84, 0], [81, 1]], G: [[83, 0], [79, 1]] } },
+      { id: 'cup',    kind: 'cup',    gain: 0.4,  pan: 0.75,  beats: { G: [86], C: [88], D: [86] } },
+      { id: 'fill',   kind: 'bottle', gain: 0.34, pan: -0.4,  beats: { G: [74], C: [74], D: [74] } },
+      { id: 'end',    kind: 'pot',    gain: 0.75, pan: 0,     beats: { G: [[43, 1]] } },
+      { id: 'end2',   kind: 'bottle', gain: 0.7,  pan: 0.5,   beats: { G: [[79, 1]] } },
+    ],
+    sections: [
+      { name: 'intro', level: 0.63, chords: ['G', 'G', 'D', 'D', 'G', 'C', 'D', 'G'], parts: { low: 0, pah: 0, can: 4, pah2: 8 } },
+      { name: 'theme', level: 0.71, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'G', 'D', 'D', 'G', 'G', 'C', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0 }, rest: ['pah2', 'puddle'] },
+      { name: 'theme 2', level: 0.71, chords: ['C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0 }, rest: ['pah2', 'puddle', 'cup'] },
+      { name: 'trio', level: 0.65, chords: ['C', 'C', 'G', 'C', 'C', 'G', 'G', 'C', 'C', 'C', 'G', 'C', 'C', 'G', 'G', 'C'], parts: { low: 0, pah: 0, mel2: 0, cup: 8, pah2: 16 } },
+      { name: 'break', level: 0.68, chords: ['G', 'G', 'D', 'D', 'C', 'C', 'D', 'D', 'D', 'D'], parts: { low: 0, solo: 0, pah2: 8, cup: 12, fill: 16 } },
+      { name: 'climax', level: 0.78, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0, fill: 8 } },
+      { name: 'outro', level: 0.66, chords: ['G', 'D', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: [0, 15], pah: [0, 15], can: [0, 15], mel: [0, 15], cup: [0, 8], end: 15, end2: 15 } },
+    ],
+  },
 ];
-
-// 曲の構成。上から順に進み、終わったら頭へ戻る（この一回りを「巡」と呼ぶ。60 小節で、BPM 80 のとき 3 分）
-// chords: 和音（UNIT ごと）、level: 滴の音の大きさの倍率、parts: 漏れる役と、その部分の何小節目からか（0 から数える。[から, まで] なら途中でやむ）
-// rest: この中の 1 つの役を、巡ごとに選んで休ませる
-const SECTIONS = [
-  { name: 'intro', level: 0.85, chords: ['G', 'G', 'C', 'D'], parts: { low: 0, low2: 0, mid1: 0, mid2: 2, puddle: 4, can: 6 } },
-  { name: 'theme', level: 0.95, chords: ['G', 'C', 'G', 'D'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, can: 0, mel: 0 }, rest: ['mid2', 'puddle', 'can'] },
-  { name: 'theme 2', level: 0.95, chords: ['G', 'C', 'D', 'G'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, can: 0, mel: 0, cup: 0 }, rest: ['mid2', 'puddle', 'can'] },
-  { name: 'bridge', level: 0.8, chords: ['Am', 'Em', 'Am', 'Em', 'Am', 'D'], parts: { low: 0, low2: 0, mid1: 0, mel: 0, cup: 0, mid2: 4, can: 8, puddle: 10 } },
-  { name: 'climax', level: 1.1, chords: ['G', 'C', 'G', 'D', 'G', 'C', 'D', 'G'], parts: { low: 0, low2: 0, mid1: 0, mid2: 0, puddle: 0, can: 0, mel: 0, cup: 0, fill: 4 } },
-  { name: 'outro', level: 0.75, chords: ['C', 'G', 'C', 'G'], parts: { low: 0, low2: 0, mid1: 0, can: [0, 2], puddle: [0, 3], mid2: [0, 4], mel: [0, 5], cup: 4 } },
-];
-// 和音の区切りごとの、和音と、どの部分の何小節目か
-const UNITS = SECTIONS.flatMap((section) => section.chords.map((chord, i) => ({ chord, section, bar: i * UNIT / BAR })));
-const CYCLE = UNIT * UNITS.length;
-const LEAD = 2 * BAR;                // 再生のアイコンを押してから曲の頭までの長さ。曲の頭と同じ並びを鳴らしながら、音を大きくしていく
+// unit: 和音を替える区切り、units: 区切りごとの、和音と、どの部分の何小節目か、cycle: 1 巡の長さ
+for (const song of SCENES) {
+  song.unit = 2 * song.bar;
+  song.units = song.sections.flatMap((section) => section.chords.map((chord, i) => ({ chord, section, bar: 2 * i })));
+  song.cycle = song.unit * song.units.length;
+}
+const BEAT = 4;                      // 四分音符の長さ
 const STANDBY_REST = 0.3;            // 押す前に、拍ごとに落とす滴を休む割合（0〜1）
-const STANDBY_DIM = 0.3;             // 再生のアイコンを押す前に、画面を暗くする割合（0〜1。1 で真っ暗）。押してから曲の頭までに、0 へ戻す
+const STANDBY_DIM = 0.3;             // 再生のアイコンを押す前に、画面を暗くする割合（0〜1。1 で真っ暗）。押してから曲の頭までに、0 へ戻す。シーンを替えたあとも、ここから戻す
 
-// 強度（四分音符の BPM）。1 回の操作で BPM_STEP ずつ足し引きする
-const MIN_BPM = 50, MAX_BPM = 120, START_BPM = 80, BPM_STEP = 10;
+// 強度（四分音符の BPM）。曲の最初の値から上下 BPM_RANGE までを、1 回の操作で BPM_STEP ずつ足し引きする
+const BPM_RANGE = 30, BPM_STEP = 10;
 
 // 音
 const SR = 48000;                    // 音を作るときの標本化周波数
@@ -551,11 +630,12 @@ scene.add(onWater(backdrop, -1));
 }
 
 // ---- 状態 ----
-let pos = 0;                         // 曲の位置（16 分音符）。曲の頭が 0 で、その前の -LEAD〜0 は曲の頭と同じ並びを鳴らす
+let sceneIndex = 0, song = SCENES[0];   // 今のシーン（曲）
+let pos = 0;                         // 曲の位置（16 分音符）。曲の頭が 0 で、その前の -song.lead〜0 は曲の頭と同じ並びを鳴らす
 let standby = true;                  // 読み込んでから、再生のアイコンを押すまで。その間の pos は曲の位置ではなく、ページを開いてからの長さ
 const standbySeed = Math.floor(sideRandom()() * 1000);   // 押す前に滴を落とす器の選び方
 let before = { shift: 0, end: -Infinity };   // 押したときに残っていた滴の続き。shift: 押す前の位置 - 今の位置、end: この位置（押す前の数え方）より前の滴だけを描く
-let bpm = START_BPM;
+let bpm = song.bpm;
 let isTall, places;                  // 縦長の構図か、いまの構図での器の置き場所（PLACES と同じ形）。arrange で決める
 const cycles = [];                   // 巡ごとの、部分ごとに休ませる役（先へ進むたびに足す）
 const sounds = new Map();            // 音源の名前 → 作った音（AudioBuffer）の一覧
@@ -572,17 +652,17 @@ const SOURCES = new Map(Object.keys(PLACES).map((name) => {
 }));
 
 // ---- 曲の進み ----
-const stepSec = () => 60 / bpm / 4;   // 16 分音符の長さ（秒）
-// 曲の頭より前の位置を、曲の頭の同じ並びの位置にする
-const songStep = (step) => (step < 0 ? (step % LEAD + LEAD) % LEAD : step);
+const stepSec = () => 60 / bpm / BEAT;   // 16 分音符の長さ（秒）
+// 曲の頭より前の位置（-song.lead〜0）を、曲の頭の同じ並びの位置にする
+const songStep = (step) => (step < 0 ? step + song.lead : step);
 // 曲の頭までの音と光の大きさ（0〜1）
-const fadeIn = (step) => clamp(1 + step / LEAD, 0, 1) ** 2;
-const unitAt = (step) => UNITS[Math.floor((step % CYCLE) / UNIT)];
+const fadeIn = (step) => clamp(1 + step / song.lead, 0, 1) ** 2;
+const unitAt = (step) => song.units[Math.floor((step % song.cycle) / song.unit)];
 
 // 次の巡で、部分ごとに休ませる役を決める。直前に休んだ役は続けて休ませない
 function planCycle() {
   let last = cycles.at(-1)?.findLast(Boolean);
-  return SECTIONS.map(({ rest }) => {
+  return song.sections.map(({ rest }) => {
     if (!rest) return null;
     const pool = rest.filter((id) => id !== last);
     return last = pool[randInt(pool.length)];
@@ -591,10 +671,10 @@ function planCycle() {
 
 // 位置 step で漏れている役の一覧
 function playingParts(step) {
-  const n = Math.floor(step / CYCLE), { chord, section, bar } = unitAt(step), now = bar + Math.floor(step % UNIT / BAR);
+  const n = Math.floor(step / song.cycle), { chord, section, bar } = unitAt(step), now = bar + Math.floor(step % song.unit / song.bar);
   while (cycles.length <= n) cycles.push(planCycle());
-  const rest = cycles[n][SECTIONS.indexOf(section)];
-  return PARTS.filter(({ id, beats }) => {
+  const rest = cycles[n][song.sections.indexOf(section)];
+  return song.parts.filter(({ id, beats }) => {
     const [from = Infinity, to = Infinity] = [section.parts[id]].flat();
     return beats[chord] && id !== rest && now >= from && now < to;
   });
@@ -603,28 +683,29 @@ function playingParts(step) {
 // 位置 step（整数）で当たる滴の一覧
 function hitsAt(step) {
   step = songStep(step);
-  const { chord, section } = unitAt(step);
-  return playingParts(step).flatMap((part) => part.beats[chord]
-    .filter(([, every, offset]) => step >= offset && (step - offset) % every === 0)
+  const { chord, section } = unitAt(step), bar = Math.floor(step % song.unit / song.bar);
+  return playingParts(step).flatMap((part) => part.beats[chord].map((beat) => [beat].flat())
+    .filter(([note, only = bar]) => only === bar && step % song.drips[note][0] === song.drips[note][1])
     .map(([note]) => ({ part, source: SOURCES.get(`${part.kind}:${note}`), gain: part.gain * section.level })));
 }
 
 // 再生のアイコンを押す前に、位置 step で当たる滴。拍ごとに 1 つの器を選び、ときどき休む
 function standbyHitsAt(step) {
   const pick = hash(step, standbySeed) / (1 - STANDBY_REST);
-  return step > 0 && step % (BAR / 4) === 0 && pick < 1 ? [{ source: [...SOURCES.values()][Math.floor(pick * SOURCES.size)] }] : [];
+  return step > 0 && step % BEAT === 0 && pick < 1 ? [{ source: [...SOURCES.values()][Math.floor(pick * SOURCES.size)] }] : [];
 }
 
 // ---- 再生位置 ----
-// 右上の再生位置（確かめる用）: 巡の中の小節と拍、何巡目か、部分の名前と順番、和音、巡の中の経過時間（いまのテンポでの長さ）、いま漏れている役の数、BPM
+// 右上の再生位置（確かめる用）: 曲の名前、巡の中の小節と拍、何巡目か、部分の名前と順番、和音、巡の中の経過時間（いまのテンポでの長さ）、いま漏れている役の数、BPM
 // 曲の頭より前は standby と出し、拍だけを数える（再生のアイコンを押す前は、和音も役も無い）
 const positionEl = document.getElementById('position');
 function updatePosition() {
   const pre = standby || pos < 0, step = songStep(Math.floor(pos)), { chord, section } = unitAt(step);
   const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-  positionEl.textContent = `bar ${pre ? '-' : Math.floor(step % CYCLE / BAR) + 1} / ${CYCLE / BAR}  beat ${Math.floor(step % BAR / (BAR / 4)) + 1}\n`
-    + `${pre ? 'standby' : `#${Math.floor(step / CYCLE) + 1} ${section.name}  ${SECTIONS.indexOf(section) + 1}/${SECTIONS.length}`}  chord ${standby ? '-' : chord}\n`
-    + `${mmss(pre ? 0 : step % CYCLE * stepSec())} / ${mmss(CYCLE * stepSec())}  parts ${standby ? 0 : playingParts(step).length}  bpm ${bpm}`;
+  const { name, bar, cycle, sections } = song;
+  positionEl.textContent = `${name}  bar ${pre ? '-' : Math.floor(step % cycle / bar) + 1} / ${cycle / bar}  beat ${Math.floor(step % bar / BEAT) + 1}\n`
+    + `${pre ? 'standby' : `#${Math.floor(step / cycle) + 1} ${section.name}  ${sections.indexOf(section) + 1}/${sections.length}`}  chord ${standby ? '-' : chord}\n`
+    + `${mmss(pre ? 0 : step % cycle * stepSec())} / ${mmss(cycle * stepSec())}  parts ${standby ? 0 : playingParts(step).length}  bpm ${bpm}`;
 }
 
 // ---- 遠景 ----
@@ -1192,8 +1273,8 @@ function updateDrops() {
   drops.count = 0;
   for (const { hits } of SOURCES.values()) for (const hit of hits) hit.set(9, 0);
   glowLevel.value = standby ? 0 : fadeIn(now);
-  // 押すと位置が -LEAD へ飛ぶので、落ちている途中の滴や波紋が消えないよう、押す前の続きも描く。飛んだ先の最初の滴は、落ちてくる間が無いので描かない
-  const ranges = standby ? [[standbyHitsAt, now, 0, Infinity]] : [[hitsAt, now, 1 - LEAD, Infinity], [standbyHitsAt, now + before.shift, 0, before.end]];
+  // 押すと位置が -song.lead へ飛ぶので、落ちている途中の滴や波紋が消えないよう、押す前の続きも描く。飛んだ先の最初の滴は、落ちてくる間が無いので描かない
+  const ranges = standby ? [[standbyHitsAt, now, 0, Infinity]] : [[hitsAt, now, 1 - song.lead, Infinity], [standbyHitsAt, now + before.shift, 0, before.end]];
   for (const [hitsIn, now, from, to] of ranges) for (let step = Math.max(from, Math.ceil(now - RIPPLE_SEC / sec)); step < Math.min(to, now + fallSteps()); step++) {
     for (const { part, source } of hitsIn(step)) {
       const { at, hits } = source, age = (now - step) * sec, nth = count.get(source) ?? 0;
@@ -1205,7 +1286,7 @@ function updateDrops() {
       if (age >= 0) {
         hits[nth % hits.length].set(age, SPLASHES[source.kind].wave);
         count.set(source, nth + 1);
-        splash(source, step * 16 + PARTS.indexOf(part), age);
+        splash(source, step * 16 + song.parts.indexOf(part), age);
         if (source.kind === 'can') source.group.rotation.z = CAN_SHAKE.angle * Math.exp(-CAN_SHAKE.decay * age) * Math.sin(CAN_SHAKE.rate * age);
       } else if (fallen > 0) putDrop(at.x, y, at.z, DROP.radius, DROP.height);
     }
@@ -1487,7 +1568,7 @@ function newBus() {
   audio.bus = new GainNode(ctx);
   audio.bus.connect(audio.master);
   audio.bus.connect(audio.reverb);
-  audio.pans = new Map(PARTS.map((p) => {
+  audio.pans = new Map(song.parts.map((p) => {
     const pan = new StereoPannerNode(ctx, { pan: p.pan });
     pan.connect(audio.bus);
     return [p.id, pan];
@@ -1547,10 +1628,10 @@ function toggleSound() {
   if (!audio) initAudio();
   soundOn = !soundOn;
   if (soundOn) {
-    // 待っている間なら、曲の LEAD 前へ移って曲を始める
+    // 待っている間なら、曲の頭の song.lead 前へ移って曲を始める
     if (standby) {
-      before = { shift: pos + LEAD, end: pos + fallSteps() };
-      pos = -LEAD;
+      before = { shift: pos + song.lead, end: pos + fallSteps() };
+      pos = -song.lead;
       standby = false;
       playEl.style.display = 'none';
     }
@@ -1566,11 +1647,31 @@ function toggleSound() {
   soundEl.setAttribute('aria-label', soundOn ? '音を止める' : '音を出す');
 }
 
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+// 曲を替える。強度は、曲の最初の値からの差を引き継ぐ。待っている間は待つのを続け、始まっていれば、新しい曲の頭の前のフェードインから進める
+function setScene(index) {
+  advance();   // いまの時刻までは、前の曲で進めておく
+  const shift = bpm - song.bpm;
+  sceneIndex = (index + SCENES.length) % SCENES.length;
+  song = SCENES[sceneIndex];
+  bpm = song.bpm + shift;
+  cycles.length = 0;
+  sceneNameEl.textContent = song.name;
+  if (!standby) {
+    pos = -song.lead;
+    before = { shift: 0, end: -Infinity };
+  }
+  for (const { kind, group } of SOURCES.values()) if (kind === 'can') group.rotation.z = 0;   // 揺れている途中の缶を戻す
+  if (audio) newBus();   // 組んである前の曲の音を消す
+  nextStep = Math.ceil(pos);
+}
+
 // ---- 強度 ----
 // 曲の中の位置は変えず、その先の進み方だけを変える
 function setBpm(n) {
   advance();   // いまの時刻までは、前のテンポで進めておく
-  bpm = clamp(n, MIN_BPM, MAX_BPM);
+  bpm = clamp(n, song.bpm - BPM_RANGE, song.bpm + BPM_RANGE);
   rescheduleSound();
 }
 
@@ -1609,11 +1710,11 @@ setInterval(() => { if (document.hidden) { advance(); scheduleSound(); } }, 500)
 
 // ---- 入力・UI ----
 setupControls({
-  changeScene: null,   // シーン切替は無い
+  changeScene: () => fadeAndRun(() => setScene(sceneIndex + 1)),
   intensity: {
     up: () => setBpm(bpm + BPM_STEP),
     down: () => setBpm(bpm - BPM_STEP),
-    level: () => (bpm - MIN_BPM) / (MAX_BPM - MIN_BPM),
+    level: () => (bpm - song.bpm + BPM_RANGE) / (2 * BPM_RANGE),
   },
   keys: { KeyM: toggleSound },
   onResize: resize,
@@ -1625,6 +1726,7 @@ playEl.addEventListener('click', toggleSound);
 playEl.addEventListener('dblclick', (e) => e.stopPropagation());
 
 // ---- 開始 ----
+setScene(randInt(SCENES.length));
 prepareSounds();
 resize();
 renderer.setAnimationLoop(tick);

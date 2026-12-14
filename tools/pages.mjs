@@ -21,6 +21,7 @@ export const CHOICES = {
   marbles: { scenes: SCENES },
   flume: { scenes: SCENES },
   trainplanet: { scenes: SCENES },
+  leakykit: { scenes: SCENES },
   teapot: { scenes: SCENES, presets: PRESETS },   // 配色はポットの色。Wireframe に戻ると作品が選び直す
   tube: { presets: PRESETS },
   aurora: { presets: PRESETS },
