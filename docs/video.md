@@ -129,14 +129,14 @@ node tools/video-compare.mjs bubbles --base kept --scenes 2 --seconds 2
 node tools/audio-export.mjs bolero --statements 11,18 --out bolero.wav
 # 変更前（HEAD）と比べる。回ごとに .before.wav・.after.wav と、聴き比べ用の .ab.wav を作り、聴き比べ用を開く
 node tools/audio-export.mjs bolero --statements 18 --base HEAD --out cmp.wav --open
-# leakykit の 1 巡目と 5 巡目を、BPM 100 で書き出し、控えた版と比べる
-node tools/audio-export.mjs leakykit --statements 1,5 --bpm 100 --base kept --out cmp.wav --open
+# leakykit の 1 巡目と 2 巡目を、BPM 100 で書き出し、控えた版と比べる
+node tools/audio-export.mjs leakykit --statements 1,2 --bpm 100 --base kept --out cmp.wav --open
 ```
 
 - `--statements` は、曲の区切りの番号（1 から数える）。区切りは、bolero では回、leakykit では巡。
   - bolero: 回の旋律の頭から、次の回の旋律の頭まで（伴奏だけの小節を含む）を書き出す。最後の回は、曲の終わりと余韻の 2 小節まで。
-  - leakykit: 1 は音を足していく巡、2〜4 は役が休む巡、5 は静かな巡で、以後繰り返す。1 巡は 12 小節（BPM 80 で 36 秒）で、背景の雨も入る。強度（BPM）は `--bpm` で選ぶ。音が割れないかを見るときは、1〜5 を書き出して最大を見る。
-- 乱数は固定するので、同じ版の同じ範囲はいつも同じ演奏になる。leakykit は役の出入りも 1 滴ごとの音色も乱数で決まるので、乱数を引く回数や順番を変えた版は、ほかが同じでも「違う」になる。
+  - leakykit: 1 巡は曲の一回りで、60 小節（BPM 80 で 3 分）。巡ごとの違いは、途中で休む役だけ。背景の雨も入る。強度（BPM）は `--bpm` で選ぶ。
+- 乱数は固定するので、同じ版の同じ範囲はいつも同じ演奏になる。leakykit は途中で休む役も 1 滴ごとの音色も乱数で決まるので、乱数を引く回数や順番を変えた版は、ほかが同じでも「違う」になる。
 - `--base` は video-compare と同じく、git のコミット・作品の HTML のパス・`kept` のどれか。書き出しの処理は、どちらの版にも作業ツリーのものを使う。
 - 聴き比べ用の `.ab.wav` は、前の版 → 無音 1.5 秒 → 作業ツリーの版の順につないだもの。ユーザに聴き比べてもらうときは、これを `--open` で開いて渡す。前後を別々に聴きたいときは `.before.wav`・`.after.wav` を使う。
 - 標準出力に、回ごとの音の最大・RMS と、前後の差が出る。同じ音なら「一致」になる（差の RMS が後の音に対して -80 dB 以下なら一致とみなす。同じ版でも書き出すたびに -100 dB ほどの揺れが出るため）。違えば、差の RMS が後の音に対して何 dB かが出る。音を変えていないつもりの変更は、聴かずにこの「一致」で確かめる。音の最大が 1 を超えると警告が出る（WAV では頭が切れる。ブラウザでは、bolero はコンプレッサーを通るが、leakykit は通らないので実際に割れる）。

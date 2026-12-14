@@ -5,7 +5,7 @@
 //
 //   node tools/audio-export.mjs bolero --statements 11,18 [--base HEAD|kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs bolero --seek 0.97 --seconds 8 [--video 動画.mp4] [--out 出力先.wav] [--open]
-//   node tools/audio-export.mjs leakykit --statements 1,5 [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
+//   node tools/audio-export.mjs leakykit --statements 1,2 [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //
 // 実時間で録音せず、ページの中で OfflineAudioContext に組んで書き出す（音ずれ・取りこぼしが無い）。作品の HTML も作業ツリーも変更しない。
 // 依存は Google Chrome と、--base を付けたときの git・tar、--video を付けたときの ffmpeg。
@@ -76,7 +76,7 @@ const SOUND_PAGES = {
       if (job.bpm) a.setBpm(job.bpm);
       const stepSec = a.stepSec();
       const play = (ctx) => {
-        // 役の出入りと 1 滴ごとの揺れを種の最初から引き直し、同じ巡がいつも同じ演奏になるようにする
+        // 途中で休む役と 1 滴ごとの揺れを種の最初から引き直し、同じ巡がいつも同じ演奏になるようにする
         __reseedRandom();
         a.rng.reseed();
         a.cycles.length = 0;
@@ -91,12 +91,12 @@ const SOUND_PAGES = {
 };
 
 const USAGE = `使い方: node tools/audio-export.mjs bolero (--statements 11,18 | --seek F --seconds S) [オプション]
-        node tools/audio-export.mjs leakykit --statements 1,5 [--bpm N] [オプション]
+        node tools/audio-export.mjs leakykit --statements 1,2 [--bpm N] [オプション]
 
 書き出す範囲（bolero は --statements か --seek のどちらか 1 つ）:
   --statements N,N  曲の区切りの番号（1 から数える）
                     bolero は回。回の旋律の頭から次の回の旋律の頭まで（最後の回は曲の終わりと余韻 ${TAIL_BARS} 小節まで）
-                    leakykit は巡。1 は音を足していく巡、2〜4 は役が休む巡、5 は静かな巡で、以後繰り返す
+                    leakykit は巡（曲の一回り。60 小節）
   --seek F          曲の位置（0..1。作品の seekPiece と同じ）から、--seconds 秒。video-export に
   --seconds S       --warmup 0 --at "0:seekPiece(F)" --seconds S を渡して撮った動画と、同じ範囲になる
   --bpm N           leakykit の強度（四分音符の BPM）。既定は作品の最初の強度
