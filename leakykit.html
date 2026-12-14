@@ -182,6 +182,8 @@ const BOTTLES = {
   milk: { tint: 0xe4ece8, wall: 0.055, profile: [[0, 0], [0.45, 0, 0.08], [0.45, 1.55, 0.3], [0.26, 2, 0.2], [0.26, 2.28], [0.32, 2.29, 0.04], [0.32, 2.43, 0.04], [0.27, 2.45]] },
   jar: { tint: 0xe0ebe6, wall: 0.05, profile: [[0, 0], [0.5, 0, 0.12], [0.5, 1.05, 0.16], [0.42, 1.17, 0.06], [0.42, 1.48, 0.03], [0.385, 1.49]] },
 };
+// ガラスの縁と底。width: 輪郭の線の幅（0〜1。大きいほど太い）、line: 輪郭の暗い線の濃さ、ring: そのすぐ内側の明るい線の強さ、foot: 底の厚いガラスの色の濃さ、pool: 底にたまる光の強さ、bend: 縁で曲がって見える奥の景色の濃さ
+const GLASS = { width: 0.5, line: 0.75, ring: 0.03, foot: 0.6, pool: 0.1, bend: 0.8 };
 
 // planks: 板の枚数。水たまりが 1 枚に収まる幅にする（枚数や水たまりの位置を変えるときは、板の継ぎ目が下を通らないか確かめる）、scale: 模様の細かさ（長さ 1 あたりの画素数）
 const TABLE = { width: 26, back: -4.1, front: 17.95, planks: 9, scale: 118 };
@@ -193,6 +195,7 @@ const TILE = { top: 3, band: 0.4, joint: 0.12, color: '#ddd3bb', line: '#a89a7e'
 const CABINET = { color: '#ba9f8d', panel: '#c8af9e', line: '#8f7765' };   // 遠景の戸棚。瓶に透けるので、瓶の青・緑と離れた色にする。panel: 扉の鏡板、line: 扉の継ぎ目・鏡板の枠・側面
 const FRONT_BLUR = { height: 0.13, radius: 0.005 };   // 画面の手前（下端）のボケ。height: ぼかす範囲、radius: 下端でのぼけの半径（どちらも画面の高さに対する割合）
 const SUN = { from: [-3.2, 9, -7], color: 0xfff3e2, intensity: 4.9 };   // 窓から差す光
+const AROUND = { size: 256, intensity: 0.95 };   // 鍋に映すまわりの絵。size: 1 面の縦横の画素数、intensity: 映り込みの強さ
 
 // 滴と水
 const WATER = { tint: 0xd8e9f4, film: 0x33414c };   // 水の色。tint: 瓶の水と滴を透かした色、film: 水たまりや器の底の薄い水の色
@@ -378,13 +381,21 @@ const VERTEX = `
   }`;
 // ガラスの殻。斜めに見える縁ほど色が濃く、映り込みが強い。uWear は、使い込んだ跡（白い曇りと擦り傷）
 const GLASS_FRAGMENT = `
+  uniform float uBase;   // 底の厚み
   void main() {
     vec3 v = normalize(vWorld - cameraPosition), n = normalize(vNormal);
     n *= -sign(dot(n, v));
     float c = -dot(n, v), edge = pow(1.0 - c, 2.2), wear = texture2D(uWear, vUv).r * 0.5;
-    float density = mix(0.05, 0.6, edge), shine = fresnel(c);
-    gl_FragColor = display(vec4(uTint * uTint * mix(0.5, 0.06, edge) * density + room(vWorld, reflect(v, n)) * shine * 0.6 + 0.63 * wear, 1.0));
-    gl_FragColor.a = min(1.0, density + shine * 0.8 + wear);
+    // 輪郭は、奥の暗い所が曲がって見えるので暗く、そのすぐ内側は光が集まって明るい。底は、厚いガラスの色が濃く、光がたまる
+    float line = 1.0 - smoothstep(0.15, ${GLASS.width.toFixed(3)}, c), inside = c - ${GLASS.width.toFixed(3)}, ring = smoothstep(-0.07, 0.08, inside) * (1.0 - smoothstep(0.08, 0.3, inside));
+    float foot = 1.0 - smoothstep(0.7, 1.15, vLocal.y / uBase), pool = foot * smoothstep(0.15, 0.6, vLocal.y / uBase) * c;
+    float density = mix(0.05, 0.35, edge) + ${GLASS.line.toFixed(3)} * line + ${GLASS.foot.toFixed(3)} * foot, shine = fresnel(c) * (1.0 - 0.8 * line);
+    // 縁では、奥の景色が大きく曲がって見える
+    vec2 uv = gl_FragCoord.xy / uResolution.xy - (mat3(viewMatrix) * n).xy * 0.1 * uResolution.z * vec2(uResolution.y / uResolution.x, 1.0);
+    float bent = ${GLASS.bend.toFixed(3)} * (1.0 - smoothstep(0.4, 0.8, c)) * (1.0 - line);
+    vec3 light = texture2D(uPlate, clamp(uv, 0.002, 0.998)).rgb * uTint * bent + uTint * (${GLASS.ring.toFixed(3)} * ring + ${GLASS.pool.toFixed(3)} * pool);
+    gl_FragColor = display(vec4(uTint * uTint * mix(0.5, 0.06, edge) * density + room(vWorld, reflect(v, n)) * shine * 0.6 + light + 0.63 * wear, 1.0));
+    gl_FragColor.a = min(1.0, density + shine * 0.8 + wear + bent);
   }`;
 // 瓶の中の水と、落ちる滴。動かない景色を一度だけ撮った絵（uPlate）を、レンズのようにずらして読む
 const LENS_FRAGMENT = `
@@ -449,7 +460,7 @@ const WATER_FRAGMENT = `
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-// 影を落とす物は動かないので、器を並べたとき（arrange）に 1 回だけ描く
+// 影を落とす物は動かないので、器を並べたとき（arrange）だけ描き直す
 Object.assign(renderer.shadowMap, { enabled: true, type: THREE.PCFShadowMap, autoUpdate: false });
 document.body.appendChild(renderer.domElement);
 
@@ -504,13 +515,12 @@ const frontBlur = new THREE.Mesh(backdrop.geometry, new THREE.ShaderMaterial({
 frontBlur.frustumCulled = false;
 scene.add(onWater(backdrop, -1));
 
-// つやに映り込む部屋: 壁と床、奥と、手前の左右の窓（鍋の側面に映るように、低い所まで広げる）。
-// 床に伸びた窓の光は、深く見下ろす縦長の構図で、鍋の側面に映る
+// つやに映り込む部屋: 壁と床、奥と、手前の左右の窓。
+// 鍋には、まわりを撮った絵（reflectAround）の、物の無い向きだけに見える
 {
   const room = new THREE.Scene();
   for (const [size, at, color, gain] of [[[12, 8, 12], [0, 0, 0], 0xd6cdbd, 0.3], [[12, 0.1, 12], [0, -1.5, 0], 0x7a5c40, 0.5],
-    [[5, 4, 0.1], [-1.5, 2.2, -5.6], 0xfffaf0, 3.2], [[0.1, 3.6, 1.6], [-5.4, 0.4, 3.4], 0xfffaf0, 3.4], [[1.1, 3.4, 0.1], [2.4, 0.2, 5.6], 0xfffaf0, 2.2],
-    [[2.4, 0.1, 1], [-3, -1.42, 1.9], 0xfffaf0, 2.1], [[0.8, 0.1, 2.6], [1.3, -1.42, 3.1], 0xfffaf0, 1.5]]) {
+    [[5, 4, 0.1], [-1.5, 2.2, -5.6], 0xfffaf0, 3.2], [[0.1, 3.6, 1.6], [-5.4, 0.4, 3.4], 0xfffaf0, 3.4], [[1.1, 3.4, 0.1], [2.4, 0.2, 5.6], 0xfffaf0, 2.2]]) {
     const material = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(gain), side: THREE.DoubleSide });
     room.add(new THREE.Mesh(new THREE.BoxGeometry(...size).translate(...at), material));
   }
@@ -727,9 +737,11 @@ function paintLight(g) {
   const dx = -SUN.from[0] / SUN.from[1], dz = -SUN.from[2] / SUN.from[1];   // 高さ 1 の影の伸び
   for (const { x, z, r, h, shape, level } of Object.values(places)) {
     if (h) spot(g, x, z, r * 1.35, '40,24,12', 0.75, { inner: 0.63 });
+    if (h) spot(g, x, z, r * 1.12, '24,14,8', 0.38, { inner: 0.9 });   // 接する所の、細く濃い陰
     if (!shape) continue;
     const { profile } = BOTTLES[shape], radius = profile[1][0], top = profile.at(-1)[1];
     spot(g, x, z, radius * 1.7, '40,26,14', 0.55, { inner: 0.4 });
+    spot(g, x, z, radius * 1.16, '24,14,8', 0.32, { inner: 0.82 });
     // ガラスの影は淡い。水のある所までは、集まった光の明るい筋が中を通る
     for (let y = 0; y < top; y += top / 40) spot(g, x + dx * y, z + dz * y, profileRadius(profile, y) * (1.15 + y * 0.08), '44,32,20', 0.055, { inner: 0.4 });
     g.globalCompositeOperation = 'screen';
@@ -741,7 +753,9 @@ function paintLight(g) {
 function paintTable() {
   const { width, back, front, planks, scale } = TABLE, depth = front - back, plank = depth / planks, left = -width / 2, r = seededRandom(11);
   const g = newCanvas(width * scale, depth * scale), dark = (alpha) => `rgba(20,12,7,${alpha})`, pale = (alpha) => `rgba(200,184,158,${alpha})`;
-  g.setTransform(scale, 0, 0, scale, -left * scale, -back * scale);
+  const deep = newCanvas(width * scale, depth * scale), both = [g, deep];   // deep: 凹凸の絵（暗いほど低い）
+  for (const c of both) c.setTransform(scale, 0, 0, scale, -left * scale, -back * scale);
+  boxes(deep, '#999', [left, back, width, depth]);
   for (let k = 0; k < planks; k++) {
     const z0 = back + k * plank, tone = 0.8 + 0.3 * r(), seed = r() * 100, anyX = () => left + width * r(), anyZ = () => z0 + plank * r();
     g.save();
@@ -754,40 +768,55 @@ function paintTable() {
     const bend = (x, z) => knots.reduce((sum, q) => sum + Math.sign(z - q.z) * q.s * 1.1 * Math.exp(-(((x - q.x) / q.s / 5) ** 2) - ((z - q.z) / q.s / 2.4) ** 2),
       z + 0.16 * (noise2(x * 0.16 + seed, z * 0.6) - 0.5) + 0.03 * (noise2(x * 0.9, z * 2 + seed) - 0.5));
     const grain = (x, z, length, step) => Array.from({ length: Math.ceil(length / step) }, (_, i) => [x + i * step, bend(x + i * step, z)]);
-    for (let i = 0; i < 455; i++) {
-      line(g, r() < 0.66 ? dark(0.08 + 0.3 * r() ** 2) : pale(0.05 + 0.15 * r()), 0.008 + 0.03 * r() ** 2, grain(left + width * (r() * 1.3 - 0.3), z0 - 0.1 + (plank + 0.2) * r(), 3 + 14 * r(), 0.2));
+    for (let i = 0; i < 220; i++) {
+      const color = r() < 0.66 ? dark(0.08 + 0.3 * r() ** 2) : pale(0.05 + 0.15 * r()), size = 0.008 + 0.03 * r() ** 2, points = grain(left + width * (r() * 1.3 - 0.3), z0 - 0.1 + (plank + 0.2) * r(), 3 + 14 * r(), 0.2);
+      for (const c of both) line(c, color, size, points);
     }
-    for (const q of knots) for (let i = 6; i > 0; i--) disc(g, q.x, q.z, q.s * 0.24 * i, q.s * 0.15 * i, i % 2 ? 'rgba(50,28,16,0.5)' : 'rgba(104,68,42,0.5)');
+    // 節。輪は間隔も形もそろわず、芯に近いほど濃い。芯から割れが入る
+    for (const q of knots) {
+      const edge = (a, size) => { const far = q.s * size * (0.75 + 0.5 * noise2(Math.cos(a) * 1.3 + q.x * 9, Math.sin(a) * 1.3 + size)); return [q.x + Math.cos(a) * far * 1.5, q.z + Math.sin(a) * far]; };
+      for (let i = 9; i > 0; i--) {
+        line(g, dark(0.12 + 0.4 * hash(i, q.x)), 0.004 + 0.012 * hash(q.x, i), Array.from({ length: 49 }, (_, n) => edge(n / 48 * TAU, 0.1 * i + 0.05 * hash(i, q.z))));
+        g.fillStyle = `rgba(84,46,24,${0.26 - 0.016 * i})`; g.fill();
+      }
+      for (const c of both) for (let i = 0; i < 3; i++) line(c, dark(0.7), 0.005 + 0.008 * hash(i, q.x), [[q.x, q.z], edge(i * 2.3 + q.x, 0.15 + 0.4 * hash(q.z, i))]);
+    }
     // 割れ。木目に沿って、真ん中ほど広く開いている
     for (let i = 0; i < 12; i++) {
       const points = grain(anyX(), anyZ(), 0.8 + 3.5 * r(), 0.05), wide = 0.02 + 0.035 * r() ** 2;
-      points.forEach(([x, z], n) => boxes(g, dark(0.85), [x, z, 0.06, wide * Math.sin(Math.PI * n / points.length) * (0.7 + 0.6 * noise2(x * 4, k))]));
+      for (const c of both) points.forEach(([x, z], n) => boxes(c, dark(0.85), [x, z, 0.06, wide * Math.sin(Math.PI * n / points.length) * (0.7 + 0.6 * noise2(x * 4, k))]));
     }
     // 継いだ所（隣の板とは左右にずらす。横長で水たまりの載る奇数番目の板では、水たまりを避けて右寄りにする）と、錆びた釘、虫食いの穴
     const joint = left + width * ((k % 2 ? 0.6 : 0.28) + 0.16 * r());
-    boxes(g, dark(0.85), [joint, z0, 0.03, plank]);
+    for (const c of both) boxes(c, dark(0.85), [joint, z0, 0.03, plank]);
     for (const x of [joint - 0.22, joint + 0.25]) for (const z of [z0 + plank * 0.22, z0 + plank * 0.78]) {
       spot(g, x, z, 0.2, '38,20,11', 0.7);
-      disc(g, x, z, 0.056, 0.056, '#120a06');   // 打ち込んで窪んだ縁
+      for (const c of both) disc(c, x, z, 0.056, 0.056, '#120a06');   // 打ち込んで窪んだ縁
       disc(g, x, z, 0.045, 0.045, '#4f453c');   // 釘の頭。光の来る左奥の縁だけが、細く光る
       disc(g, x + 0.006, z + 0.008, 0.038, 0.038, '#231d19');
     }
-    for (let i = 0; i < 38; i++) disc(g, anyX(), anyZ(), 0.02, 0.02, dark(0.85));
+    for (let i = 0; i < 38; i++) { const x = anyX(), z = anyZ(); for (const c of both) disc(c, x, z, 0.02, 0.02, dark(0.85)); }
     g.restore();
     // 継ぎ目の縁は、こすれて明るく、ところどころ欠けている
     boxes(g, pale(0.2), [left, z0 + 0.04, width, 0.05], [left, z0 + plank - 0.09, width, 0.05]);
     boxes(g, dark(0.92), [left, z0 - 0.025, width, 0.05]);
-    for (let i = 0; i < 26; i++) disc(g, anyX(), z0, 0.05 + 0.22 * r() ** 2, 0.03 + 0.03 * r(), dark(0.92));
+    for (let i = 0; i < 26; i++) { const chip = [anyX(), z0, 0.05 + 0.22 * r() ** 2, 0.03 + 0.03 * r(), dark(0.92)]; for (const c of both) disc(c, ...chip); }
   }
   // 染み、包丁の跡、輪じみ
   const anyX = () => left + width * r(), anyZ = () => back + depth * r();
   for (let i = 0; i < 110; i++) spot(g, anyX(), anyZ(), 0.3 + 1.3 * r(), r() < 0.65 ? '30,18,10' : '190,180,160', 0.2);
   for (let i = 0; i < 420; i++) {
     const x = anyX(), z = anyZ(), a = (r() - 0.5) * 1.6 + (r() < 0.3 ? 1.2 : 0), length = 0.1 + 0.8 * r() ** 2;
-    line(g, i % 2 ? pale(0.3) : dark(0.4), 0.007 + 0.008 * r(), [[x, z], [x + Math.cos(a) * length, z + Math.sin(a) * length]]);
+    const size = 0.007 + 0.008 * r(), cut = [[x, z], [x + Math.cos(a) * length, z + Math.sin(a) * length]];
+    line(g, i % 2 ? pale(0.3) : dark(0.4), size, cut);
+    line(deep, dark(0.4), size, cut);
   }
-  const ring = (x, z, radius, from = 0, to = TAU) => Array.from({ length: 64 }, (_, i) => lerp(from, to, i / 63)).map((a) => [x + Math.cos(a) * radius(a), z + Math.sin(a) * radius(a)]);
-  for (const { x, z, r } of RINGS.map(forView)) line(g, dark(0.24), 0.05, ring(x, z, () => r, x, x + 5));
+  const ring = (x, z, radius, from = 0) => Array.from({ length: 64 }, (_, i) => lerp(from, from + TAU, i / 63)).map((a) => [x + Math.cos(a) * radius(a), z + Math.sin(a) * radius(a)]);
+  // 輪じみは、濃さも太さもむらがあり、ところどころ途切れる
+  for (const { x, z, r } of RINGS.map(forView)) {
+    const points = ring(x, z, () => r, x);
+    for (let i = 1; i < points.length; i++) line(g, dark(0.36 * smooth(noise2(i * 0.13 + x * 7, 3), 0.2, 0.75)), 0.02 + 0.07 * noise2(i * 0.17, x * 5), [points[i - 1], points[i]]);
+  }
   // 水たまりのまわりの、濡れて濃くなった所。少しずつ広げて薄く重ね、外へなだらかに消す
   const puddle = places['puddle:55'];
   for (let size = 1; size < 1.45; size += 0.015) {
@@ -801,11 +830,11 @@ function paintTable() {
     g.restore();
   }
   paintLight(g);
-  return canvasTexture(g);
+  return { map: canvasTexture(g), bumpMap: canvasTexture(deep, { colorSpace: THREE.NoColorSpace }) };
 }
 function layTable() {
-  const { width, back, front, planks } = TABLE, plank = (front - back) / planks, map = paintTable();
-  const material = new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 2.2, roughness: 0.74 });
+  const { width, back, front, planks } = TABLE, plank = (front - back) / planks, maps = paintTable();
+  const material = new THREE.MeshStandardMaterial({ ...maps, bumpScale: 4, roughness: 0.74 });
   for (let k = 0; k < planks; k++) {
     const geometry = new RoundedBoxGeometry(width, 0.5, plank - 0.03, 3, 0.05).translate(0, -0.25 - 0.012 * hash(k, 1), back + (k + 0.5) * plank);
     const { position, uv } = geometry.attributes;
@@ -860,7 +889,13 @@ function wornTexture(seed, base, mottle, { aspect = 1, paint = () => {} } = {}) 
   return canvasTexture(g);
 }
 const metal = (color, roughness, map) => new THREE.MeshStandardMaterial({ color, roughness, map, metalness: 1 });
-const iron = metal(0x3a3633, 0.55), brass = metal(0xa98347, 0.42);
+// 使い込んだ金物。模様を凹凸にも使う。柄の模様は、横が付け根から先まで
+const worn = (roughness, map, bumpScale) => Object.assign(metal(0xffffff, roughness, map), { bumpMap: map, bumpScale });
+const iron = worn(0.5, wornTexture(71, '#413c38', [['18,15,13', 0.6, 0.03, 160], ['150,140,128', 0.4, 0.02, 160], ['124,66,36', 0.25, 0.05, 14]], { aspect: 4, paint: (g, width, size, r) => {
+  for (let i = 0; i < 90; i++) spot(g, width * (0.35 + 0.5 * r()), r() * size, size * (0.1 + 0.2 * r()), '168,156,142', 0.16, { squash: 0.3 });   // 握る所は、すれて光る
+  for (let i = 0; i < 120; i++) spot(g, width * (i % 2 ? 0.16 * r() ** 2 : 1 - 0.1 * r() ** 2), r() * size, size * (0.02 + 0.07 * r()), '112,68,44', 0.34 * r());   // 付け根と先の、うっすらとした錆
+} }), 1.5);
+const brass = worn(0.4, wornTexture(72, '#a98347', [['66,48,26', 0.6, 0.09, 40], ['236,200,128', 0.5, 0.06, 40], ['52,40,24', 0.6, 0.02, 60]], { aspect: 4 }), 0.6);
 // スイングボトルの針金。瓶のガラス越しに見える所だけ、霞んだ淡い色にする（明るくしすぎると、縦長の画面で背景に溶ける）
 const bottleWire = metal(0x8d8a84, 0.4);
 bottleWire.onBeforeCompile = (shader) => {
@@ -884,12 +919,19 @@ const copperSide = metal(0xffffff, 0.22, wornTexture(31, '#e39a6c', [['110,56,34
   for (let i = 0; i < 300; i++) boxes(g, i % 2 ? 'rgba(255,200,150,0.06)' : 'rgba(80,40,24,0.05)', [0, r() * size, width, 1 + r() * 2]);
   for (let i = 0; i < 30; i++) boxes(g, `rgba(52,30,21,${0.07 * (1 - i / 30)})`, [0, 0, width, i / 30 * size * 0.6]);
 } }));
-const copperBase = metal(0xffffff, 0.52, wornTexture(32, '#a8694a', [['40,26,20', 0.6, 0.12, 50], ['220,146,104', 0.5, 0.06, 50], ['20,14,12', 0.6, 0.03, 70]]));
+const copperBase = metal(0xffffff, 0.52, wornTexture(32, '#a8694a', [['40,26,20', 0.6, 0.12, 50], ['220,146,104', 0.5, 0.06, 50], ['20,14,12', 0.6, 0.03, 70]], { paint: (g, width, size) => {
+  const r = seededRandom(33);   // あとで散らすむらの並びが変わらないように、乱数を分ける
+  for (let i = 0; i < 260; i++) {   // 磨いた跡。底の中心を囲む、途切れた円い筋
+    const far = size * 0.5 * Math.sqrt(r()), from = r() * TAU, turn = 0.3 + 2.2 * r();
+    line(g, `rgba(${i % 2 ? '255,214,176' : '70,36,22'},${0.56 * r()})`, 1.15 * (0.5 + r()), Array.from({ length: 33 }, (_, k) => [size / 2 + Math.cos(from + turn * k / 32) * far, size / 2 + Math.sin(from + turn * k / 32) * far]));
+  }
+  for (let i = 0; i < 70; i++) { const x = r() * size, y = r() * size, a = r() * TAU, far = 10 + 60 * r(); line(g, `rgba(255,214,176,${0.5 * r()})`, 0.8, [[x, y], [x + Math.cos(a) * far, y + Math.sin(a) * far]]); }   // 置いたり重ねたりして付いた、向きのばらばらな傷
+} }));
 const tinBase = metal(0xffffff, 0.5, wornTexture(41, '#a8a398', [['128,74,40', 0.6, 0.06, 50], ['90,84,76', 0.4, 0.08, 40], ['206,200,186', 0.4, 0.05, 30]]));
 const tube = (points, radius) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => vec(...p))), points.length * 8, radius, 8);
 const hoop = (radius, thickness) => new THREE.TorusGeometry(radius, thickness, 8, 40).rotateX(Math.PI / 2);
 const lid = (radius) => new THREE.CircleGeometry(radius, 64).rotateX(-Math.PI / 2);
-// へこみ。半径を少しだけ変える（使い込んだ金物の、でこぼこの照り返し）
+// 半径を少しだけ変える（使い込んだ金物のへこみと、手で挽いたボウルの歪み）
 function dent(geometry, amount, seed) {
   const { position } = geometry.attributes;
   for (let i = 0; i < position.count; i++) {
@@ -929,10 +971,15 @@ const lensMaterial = (tint, lens, rim = 0, hits = newHits(), level = 0) => water
 const porcelain = new THREE.MeshStandardMaterial({ roughness: 0.28, color: 0xe9e3d5 });   // 瓶の栓
 // ボウルの白い釉薬と、藍のスポンジ押しの花・点の列・縁の線。画像の下が縁で、胴は下から 0.63 まで。円周のほうが長いので、横を 0.6 倍に縮めて描くと丸く見える
 const glaze = new THREE.MeshStandardMaterial({ roughness: 0.28, map: wornTexture(51, '#eee8da', [['190,165,120', 0.22, 0.08, 30], ['255,255,250', 0.3, 0.06, 20]], { aspect: 2, paint: (g, width, size, r) => {
-  const indigo = '#3f5f8e';
-  for (let i = 0; i < 20; i++) { const s = i % 2 ? 0.72 : 1; flower(g, (i + 1) / 20 * width, size * (i % 2 ? 0.66 : 0.83), 15 * s, 25 * s, indigo, '#c9a24a'); }
-  for (let i = 0; i < 60; i++) disc(g, (i + 0.5) / 60 * width, size * 0.535, 3.5, 6, indigo);
-  boxes(g, indigo, [0, size * 0.94, width, size * 0.03]);
+  const indigo = (alpha) => `rgba(63,95,142,${alpha})`;
+  for (let i = 0; i < 20; i++) {   // 花は、外へにじみ、押す強さもそろわない
+    const s = i % 2 ? 0.72 : 1;
+    for (const [k, alpha] of [[1.16, 0.16], [1, 0.62 + 0.38 * r()]]) flower(g, (i + 1) / 20 * width, size * (i % 2 ? 0.66 : 0.83), 15 * s * k, 25 * s * k, indigo(alpha), '#c9a24a');
+  }
+  for (let i = 0; i < 60; i++) disc(g, (i + 0.5) / 60 * width, size * 0.535, 3.5, 6, indigo(1));
+  boxes(g, indigo(1), [0, size * 0.94, width, size * 0.03]);
+  for (let i = 0; i < 5200; i++) disc(g, r() * width, size * (0.5 + 0.48 * r()), 0.5 + 1.1 * r(), 0.8 + 1.8 * r(), `rgba(238,232,218,${0.25 + 0.5 * r()})`);   // スポンジのかすれ
+  boxes(g, '#c4b08e', [0, size * 0.255, width, size * 0.055]);   // 高台の先は、釉薬が無く素地が出ている
   for (let i = 0; i < 140; i++) {   // 細かいひび
     let x = r() * width, y = r() * size, a = r() * TAU;
     line(g, `rgba(120,98,70,${0.12 + 0.2 * r()})`, 0.7, Array.from({ length: 8 }, () => { a += (r() - 0.5) * 1.3; return [x += Math.cos(a) * 13, y += Math.sin(a) * 13]; }));
@@ -944,8 +991,8 @@ const glaze = new THREE.MeshStandardMaterial({ roughness: 0.28, map: wornTexture
 const BUILD = {
   // 伏せた銅の鍋
   pot(group, { r, h, handle }, seed) {
-    solid(dent(lathe([[r, 0.03], [r * 1.035, 0.02, 0.02], [r * 1.035, 0.09, 0.02], [r, 0.12, 0.02], [r * 0.96, h, 0.16], [r * 0.75, h]], 160), 0.03, seed), copperSide, group);
-    solid(lid(r * 0.83), copperBase, group, 0, h + 0.003);
+    solid(dent(lathe([[r, 0.03], [r * 1.035, 0.02, 0.02], [r * 1.035, 0.09, 0.02], [r, 0.12, 0.02], [r * 0.96, h, 0.16], [r * 0.75, h]], 160), 0.03, seed), copperSide.clone(), group);
+    solid(lid(r * 0.83), copperBase.clone(), group, 0, h + 0.003);
     const grip = new THREE.Group();
     group.add(grip);
     if (handle === 'loops') {
@@ -962,8 +1009,14 @@ const BUILD = {
     } else {
       // 鉄の長い柄（長さは鍋の大きさに比例）。縁の近くに付き、先へ行くほど下がる
       grip.rotation.y = -handle;
-      solid(tube([[r * 0.96, 0.29, 0], [r * 1.45, 0.27, 0], [r * 2.15, 0.21, 0], [r * 2.67, 0.16, 0]], 0.08), iron, grip);
-      solid(hoop(0.13, 0.045), iron, grip, r * 2.77, 0.15);
+      const tip = r * 2.77 - 0.125, shaft = tube([[r * 0.96, 0.29, 0], [r * 1.45, 0.27, 0], [r * 2.15, 0.21, 0], [tip, 0.16, 0]], 0.08), { position } = shaft.attributes;
+      for (let i = 0; i < position.count; i++) {   // 先は、輪の太さまで薄くし、くびれてから輪の幅へ広げてつなぐ
+        const x = position.getX(i), t = smooth(x, tip - 0.4, tip), mid = 0.16 + (tip - x) * 0.09;
+        position.setY(i, mid + (position.getY(i) - mid) * (1 - 0.4 * t));
+        position.setZ(i, position.getZ(i) * (1 - 0.35 * Math.sin(Math.PI * t) + 0.2 * t));
+      }
+      solid(shaft, iron, grip);
+      solid(hoop(0.13, 0.05), iron, grip, r * 2.77, 0.15).rotation.z = -0.09;   // 柄の傾きに合わせる
       solid(new RoundedBoxGeometry(0.06, 0.3, 0.5, 2, 0.03), iron, grip, r * 0.98, 0.32);
       for (const z of [-0.16, 0.16]) solid(new THREE.SphereGeometry(0.045, 10, 8), brass, grip, r * 0.98 + 0.04, 0.32, z);
     }
@@ -982,9 +1035,13 @@ const BUILD = {
         flower(g, x, y, 11, 11, color, band);
         for (const s of [-1, 1]) disc(g, x + s * 40, vine(x + s * 40) - side * 14, 13, 5, color, s * side * 0.7);
       }
-      for (let i = 0; i < 260; i++) {   // 塗装のはげと錆は、縁の近くに多い
-        const edge = rand() ** 3 * 0.3, s = 1 + 9 * rand() ** 3;
-        disc(g, rand() * width, (i % 2 ? edge : 1 - edge) * size, s * 1.4, s, i % 3 ? `rgba(122,64,32,${0.4 + 0.5 * rand()})` : 'rgba(170,164,150,0.7)');
+      boxes(g, 'rgba(40,30,20,0.4)', [width * 0.6, 0, 3, size]); boxes(g, 'rgba(255,250,235,0.35)', [width * 0.6 + 3, 0, 3, size]);   // 胴の継ぎ目
+      // 縁から広がる錆。塗装のはげ → 地金 → 錆の順に重ね、同じ所に小さな点を集めて形を崩す
+      for (let i = 0; i < 90; i++) {
+        const x = rand() * width, inset = 0.14 * rand() ** 3, y = (i % 2 ? 1 - inset : inset) * size, big = 2 + 9 * rand() ** 2;
+        for (const [color, k] of [['rgba(196,186,164,0.5)', 1.2], ['rgba(150,96,60,0.45)', 0.9], ['rgba(122,66,36,0.4)', 0.55]]) {
+          for (let n = 0; n < 9; n++) { const at = n * 2.4, far = big * k * (0.3 + 1.1 * hash(n, i)); disc(g, x + Math.cos(at) * far * 1.8, y + Math.sin(at) * far * 0.6, big * k * (0.3 + 0.4 * hash(i, n)), big * k * 0.3, color); }
+        }
       }
     } });
     const profile = [[r * 0.97, 0], [r * 1.03, 0.01, 0.02], [r * 1.03, 0.07, 0.02], [r, 0.09, 0.01], [r, h - 0.09, 0.01], [r * 1.03, h - 0.07, 0.02], [r * 1.03, h, 0.02], [r * 0.95, h, 0.02], [r * 0.94, h - 0.07]];
@@ -995,7 +1052,7 @@ const BUILD = {
   // 伏せたボウル
   cup(group, { r, h }) {
     const foot = r * 0.46;   // 高台の半径
-    solid(lathe([[r * 0.94, 0.02], [r, 0, 0.03], [r * 0.99, 0.1, 0.05], [r * 0.8, h * 0.62, 0.35], [foot * 1.06, h * 0.86, 0.06], [foot, h, 0.025], [foot * 0.8, h, 0.025], [foot * 0.76, h * 0.88, 0.03], [0, h * 0.86]], 64), glaze, group);
+    solid(dent(lathe([[r * 0.94, 0.02], [r, 0, 0.03], [r * 0.99, 0.1, 0.05], [r * 0.8, h * 0.62, 0.35], [foot * 1.06, h * 0.86, 0.06], [foot, h, 0.025], [foot * 0.8, h, 0.025], [foot * 0.76, h * 0.88, 0.03], [0, h * 0.86]], 64), 0.022, r * 9), glaze, group);
     return { hitY: h * 0.93, radius: () => foot * 0.8, body: 0.1 };
   },
   puddle: (group, { r }) => ({ hitY: 0.012, radius: (a) => blobRadius(a, PUDDLE_SEED) * r, body: 0.2, rise: 0.6, flat: true }),
@@ -1003,7 +1060,7 @@ const BUILD = {
   bottle(group, { shape, level, turn = 0 }, seed, hits) {
     const { profile, tint, wall = 0.04 } = BOTTLES[shape], r = profile[1][0], base = wall * 1.75, top = profile.at(-1)[1], inner = (y) => profileRadius(profile, y) - wall;   // base: 底の厚み
     const uTint = new THREE.Color(tint), water = new THREE.Color(WATER.tint);
-    group.add(onWater(new THREE.Mesh(lathe(profile, 40), waterMaterial(GLASS_FRAGMENT, { uTint }, CLEAR)), 5));
+    group.add(onWater(new THREE.Mesh(lathe(profile, 40), waterMaterial(GLASS_FRAGMENT, { uTint, uBase: base }, CLEAR)), 5));
     const inside = [[0, base], [r - wall, base, 0.06], ...Array.from({ length: 13 }, (_, i) => lerp(base + 0.09, level, i / 12)).map((y) => [inner(y), y])];
     group.add(onWater(new THREE.Mesh(lathe(inside, 40), lensMaterial(uTint.clone().lerp(new THREE.Color(0xffffff), 0.35).multiply(water), [r * 0.23, 0.02], 0, hits, level)), 3));
     const fittings = new THREE.Group();
@@ -1011,7 +1068,7 @@ const BUILD = {
     group.add(fittings);
     const addGlass = (geometry, side = THREE.FrontSide) => {
       geometry.attributes.uv.array.fill(0);   // 使い込んだ跡の模様は、外側の面だけに載せる
-      fittings.add(onWater(new THREE.Mesh(geometry, waterMaterial(GLASS_FRAGMENT, { uTint }, { ...CLEAR, side })), 5));
+      fittings.add(onWater(new THREE.Mesh(geometry, waterMaterial(GLASS_FRAGMENT, { uTint, uBase: base }, { ...CLEAR, side })), 5));
     };
     if (BOTTLES[shape].wall) {
       // 水より上の、内側の面。口の縁の膨らみには沿わせず、上へ行くほど細いままにして、口の上の端につなぐ
@@ -1058,6 +1115,31 @@ const BUILD = {
   Object.assign(source, { group, hits, hitY, at: vec() });
 });
 
+// 鍋に、その場所から見えるまわり（布巾・机・隣の器・遠景）を映す。物の無い向きは、つやに映り込む部屋で埋める
+const around = new THREE.CubeCamera(0.1, 60, new THREE.WebGLCubeRenderTarget(AROUND.size, { type: THREE.HalfFloatType }));
+around.layers.enable(SHAKE_LAYER);
+function reflectAround() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.background = scene.environment;
+  const pots = [...SOURCES.values()].filter(({ kind }) => kind === 'pot');
+  const setSeen = (pot, seen) => {   // 撮った絵（seen）を、側面と底に映す。null なら、つやに映り込む部屋に戻す
+    pot.seen?.dispose();
+    pot.seen = seen;
+    for (const { material } of pot.group.children.slice(0, 2)) Object.assign(material, { envMap: seen && seen.texture, envMapIntensity: seen ? AROUND.intensity : 1 });
+  };
+  for (const pot of pots) setSeen(pot, null);   // 前の並びの映り込みが、隣の鍋に写らないように外す
+  for (const pot of pots) {
+    const { group, name } = pot;
+    group.visible = false;
+    renderer.shadowMap.needsUpdate = true;   // いまの並びの影で撮る
+    around.position.copy(group.position).y += places[name].h * 0.6;
+    around.update(renderer, scene);
+    group.visible = true;
+    setSeen(pot, pmrem.fromCubemap(around.renderTarget.texture));
+  }
+  scene.background = null;
+  pmrem.dispose();
+}
 // 構図に合わせて器を並べ、テーブルと布巾を作り直す（模様に、器の陰と染みを描き込んであるため）
 function arrange(tall) {
   isTall = tall;
@@ -1069,10 +1151,11 @@ function arrange(tall) {
     group.rotation.y = -spin;
     at.copy(group.position).y += hitY;
   }
-  for (const { geometry, material } of tabletop.children) { geometry.dispose(); material.map.dispose(); material.dispose(); }
+  for (const { geometry, material } of tabletop.children) { geometry.dispose(); material.map.dispose(); material.bumpMap?.dispose(); material.dispose(); }
   tabletop.clear();
   layTable();
   CLOTHS.forEach(layCloth);
+  reflectAround();
   renderer.shadowMap.needsUpdate = true;
 }
 
