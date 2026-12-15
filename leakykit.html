@@ -62,6 +62,8 @@ const { TAU, clamp, randInt, randExp, seededRandom, sideRandom, gray, IS_TOUCH, 
 //   Am・Em は、低音が C・G のままの形（いちばん低い音には、いまある 3 つの鍋だけを使う）
 // sections: 構成。chords: 和音（2 小節ごと）、level: 滴の音の大きさの倍率、parts: 漏れる役と、その部分の何小節目からか（0 から数える。[から, まで] なら途中でやむ）
 //   rest: この中の 1 つの役を、巡ごとに選んで休ませる、skip: 役ごとに、毎巡休む小節（その部分の何小節目か。0 から数える）
+// lay: 寝かせて置く缶の、音源の名前 → 向き（rad。上から見て反時計回りが正。そろって見えないように缶ごとにずらす）
+// noWater: 水面を描かない音源の名前（水たまりの濡れた跡は、机の模様に残る）
 const SCENES = [
   // 4/4 拍子
   {
@@ -95,6 +97,7 @@ const SCENES = [
   // 3/4 拍子。和音を 1 小節ごとに替えるので、2 小節の組を 1 つの和音として書く（'C G' は 1 小節目が C、2 小節目が G）
   {
     name: 'Waltz', bpm: 88, bar: 12, lead: 24,
+    lay: { 'can:76': 0.14, 'can:78': -0.22 },
     drips: {
       43: [12, 0], 48: [24, 0], 50: [12, 0], 55: [24, 14], 67: [12, 4], 69: [12, 4], 71: [12, 8], 72: [12, 8], 74: [12, 10],
       79: [24, 8], 81: [12, 8], 83: [12, 0], 84: [12, 0], 86: [24, 16], 88: [24, 6],
@@ -130,8 +133,9 @@ const SCENES = [
   // 2/4 拍子。1 小節が短いので、lead を 4 小節にする
   {
     name: 'Polka', bpm: 112, bar: 8, lead: 32,
+    noWater: ['puddle:55'],
     drips: {
-      43: [8, 0], 48: [16, 0], 50: [8, 0], 55: [32, 15], 67: [16, 14], 69: [16, 14], 71: [8, 4], 72: [8, 4], 74: [8, 3],
+      43: [8, 0], 48: [16, 0], 50: [8, 0], 67: [16, 14], 69: [16, 14], 71: [8, 4], 72: [8, 4], 74: [8, 3],
       76: [8, 2], 78: [16, 14], 79: [8, 0], 81: [8, 2], 83: [8, 4], 84: [8, 4], 86: [16, 10], 88: [16, 10],
     },
     parts: [
@@ -140,7 +144,6 @@ const SCENES = [
       { id: 'pah2',   kind: 'bottle', gain: 0.42, pan: 0.2,   beats: { G: [67], C: [67], D: [69] } },
       { id: 'can',    kind: 'can',    gain: 0.36, pan: -0.6,  beats: { G: [76], C: [76], D: [76, 78] } },
       { id: 'solo',   kind: 'can',    gain: 0.5,  pan: -0.4,  beats: { G: [76, 78], C: [76], D: [76, 78] } },
-      { id: 'puddle', kind: 'puddle', gain: 0.42, pan: 0.1,   beats: { G: [55], C: [55] } },
       { id: 'mel',    kind: 'bottle', gain: 0.64, pan: 0.5,   beats: { G: [[79, 0], [81, 0], 83], C: [[79, 0], [81, 0], 84], D: [[81, 0], 84] } },
       { id: 'mel2',   kind: 'bottle', gain: 0.64, pan: 0.5,   beats: { C: [[79, 0], [84, 0], [81, 1]], G: [[83, 0], [79, 1]] } },
       { id: 'cup',    kind: 'cup',    gain: 0.4,  pan: 0.75,  beats: { G: [86], C: [88], D: [86] } },
@@ -150,11 +153,11 @@ const SCENES = [
     ],
     sections: [
       { name: 'intro', level: 0.63, chords: ['G', 'G', 'D', 'D', 'G', 'C', 'D', 'G'], parts: { low: 0, pah: 0, can: 4, pah2: 8 } },
-      { name: 'theme', level: 0.71, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'G', 'D', 'D', 'G', 'G', 'C', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0 }, rest: ['pah2', 'puddle'], skip: { mel: [15, 31] } },
-      { name: 'theme 2', level: 0.71, chords: ['C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0 }, rest: ['pah2', 'puddle', 'cup'], skip: { mel: [15, 31] } },
-      { name: 'trio', level: 0.65, chords: ['C', 'C', 'G', 'C', 'C', 'G', 'G', 'C', 'C', 'C', 'G', 'C'], parts: { low: 0, pah: 0, mel2: 0, cup: 8, pah2: 16 } },
-      { name: 'break', level: 0.68, chords: ['G', 'G', 'D', 'D', 'C', 'C', 'D', 'D'], parts: { low: 0, solo: 0, pah2: [4, 15], cup: [8, 15], fill: [12, 15] } },
-      { name: 'climax', level: 0.78, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah: 16, pah2: 0, can: 0, puddle: 0, mel: 0, cup: 0, fill: 16 }, skip: { mel: [15, 31] } },
+      { name: 'theme', level: 0.71, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'G', 'D', 'D', 'G', 'G', 'C', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, mel: 0 }, skip: { mel: [15, 31] } },
+      { name: 'theme 2', level: 0.71, chords: ['C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah2: 0, can: 0, mel: 0, cup: 0 }, rest: ['pah2', 'cup'], skip: { mel: [15, 31] } },
+      { name: 'trio', level: 0.65, chords: ['C', 'C', 'G', 'C', 'C', 'G', 'G', 'C', 'C', 'C', 'G', 'C'], parts: { low: 0, pah: 0, mel2: 0, cup: 4, pah2: 8 } },
+      { name: 'break', level: 0.68, chords: ['G', 'G', 'D', 'D', 'C', 'C', 'D', 'D'], parts: { low: 0, solo: 0, pah2: [2, 15], cup: [4, 15], fill: [8, 15] } },
+      { name: 'climax', level: 0.78, chords: ['G', 'D', 'D', 'G', 'G', 'C', 'D', 'G', 'C', 'G', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: 0, pah: 16, pah2: 0, can: 0, mel: 0, cup: 0, fill: 16 }, skip: { mel: [15, 31] } },
       { name: 'outro', level: 0.66, chords: ['G', 'D', 'D', 'G', 'C', 'G', 'D', 'G'], parts: { low: [0, 15], can: [0, 15], mel: [0, 15], cup: [0, 8], end: 15, end2: 15 } },
     ],
   },
@@ -648,7 +651,7 @@ let nextStep = 0;                    // 次に組む 16 分音符の位置
 // 音源（器と水たまり）の名前（`種類:高さ`）→ { name, kind, note }。1 つの音源は 1 つの高さだけを鳴らし、和音は、漏れる音源の入れ替わりで変わる
 const SOURCES = new Map(Object.keys(PLACES).map((name) => {
   const [kind, note] = name.split(':');
-  return [name, { name, kind, note: +note }];
+  return [name, { name, kind, note: +note, tilt: 0 }];   // tilt: 缶の基本の傾き（rad。寝かせた缶は π/2）
 }));
 
 // ---- 曲の進み ----
@@ -822,9 +825,16 @@ const forView = ({ tall, ...wide }) => ({ ...wide, ...(isTall && tall) });
 // 器の根元の陰と、瓶を通った光を描く。テーブルと布巾の模様のどちらにも、同じ関数で重ねる（g の座標は x・z に合わせておく）
 function paintLight(g) {
   const dx = -SUN.from[0] / SUN.from[1], dz = -SUN.from[2] / SUN.from[1];   // 高さ 1 の影の伸び
-  for (const { x, z, r, h, shape, level } of Object.values(places)) {
-    if (h) spot(g, x, z, r * 1.35, '40,24,12', 0.75, { inner: 0.63 });
-    if (h) spot(g, x, z, r * 1.12, '24,14,8', 0.38, { inner: 0.9 });   // 接する所の、細く濃い陰
+  for (const [name, { x, z, r, h, shape, level }] of Object.entries(places)) {
+    if (h) {
+      // 寝かせた缶は、胴の全長が布巾に接するので、胴の軸に沿って陰を並べる
+      const yaw = song.lay?.[name], along = yaw === undefined ? [0] : Array.from({ length: 6 }, (_, i) => (i / 5 - 0.5) * h);
+      for (const t of along) {
+        const sx = x + t * Math.cos(yaw ?? 0), sz = z - t * Math.sin(yaw ?? 0);
+        spot(g, sx, sz, r * 1.35, '40,24,12', 0.75, { inner: 0.63 });
+        spot(g, sx, sz, r * 1.12, '24,14,8', 0.38, { inner: 0.9 });   // 接する所の、細く濃い陰
+      }
+    }
     if (!shape) continue;
     const { profile } = BOTTLES[shape], radius = profile[1][0], top = profile.at(-1)[1];
     spot(g, x, z, radius * 1.7, '40,26,14', 0.55, { inner: 0.4 });
@@ -1132,7 +1142,7 @@ const BUILD = {
         }
       }
     } });
-    const profile = [[r * 0.97, 0], [r * 1.03, 0.01, 0.02], [r * 1.03, 0.07, 0.02], [r, 0.09, 0.01], [r, h - 0.09, 0.01], [r * 1.03, h - 0.07, 0.02], [r * 1.03, h, 0.02], [r * 0.95, h, 0.02], [r * 0.94, h - 0.07]];
+    const profile = [[0, 0], [r * 0.97, 0], [r * 1.03, 0.01, 0.02], [r * 1.03, 0.07, 0.02], [r, 0.09, 0.01], [r, h - 0.09, 0.01], [r * 1.03, h - 0.07, 0.02], [r * 1.03, h, 0.02], [r * 0.95, h, 0.02], [r * 0.94, h - 0.07]];
     solid(dent(lathe(profile, 48), 0.012, seed), new THREE.MeshStandardMaterial({ map, metalness: 0.15, roughness: 0.5 }), group);
     solid(lid(r * 0.96), tinBase, group, 0, h - 0.06);
     return { hitY: h - 0.035, radius: () => r * 0.945 };
@@ -1192,6 +1202,7 @@ const BUILD = {
   scene.add(group);
   const { hitY, ...look } = BUILD[source.kind](group, place, i + 1, hits), water = waterMesh(hits, look);
   water.position.y = hitY;
+  source.water = water;
   if (source.kind === 'can') group.traverse((o) => o.layers.set(SHAKE_LAYER));
   group.add(water);
   if (place.h) {   // 伏せた器の胴に、照り返しを重ねる
@@ -1233,11 +1244,16 @@ function arrange(tall) {
   isTall = tall;
   distance.position.z = BOARD.z[tall ? 'tall' : 'wide'];
   places = Object.fromEntries(Object.entries(PLACES).map(([name, place]) => [name, forView(place)]));
-  for (const { name, group, at, hitY } of SOURCES.values()) {
-    const { x, z, h, spin = 0 } = places[name];
-    group.position.set(x, h ? 0.03 : 0, z);   // 高さ h のある物（伏せた器）は、布巾の上
-    group.rotation.y = -spin;
-    at.copy(group.position).y += hitY;
+  for (const source of SOURCES.values()) {
+    const { name, group, at, hitY } = source;
+    const { x, z, r, h, spin = 0 } = places[name];
+    const yaw = song.lay?.[name], laid = yaw !== undefined, base = h ? 0.03 : 0;   // base: 高さ h のある物（伏せた器）は、布巾の上
+    source.tilt = laid ? Math.PI / 2 : 0;   // 寝かせた缶は、胴の軸を横へ向ける
+    // 寝かせた缶の胴は group の原点から横へ h 伸びるので、胴の中心が (x, z) に来るように原点をずらす
+    if (laid) group.position.set(x + (h / 2) * Math.cos(yaw), base + r, z - (h / 2) * Math.sin(yaw));
+    else group.position.set(x, base, z);
+    group.rotation.set(0, laid ? yaw : -spin, source.tilt);
+    at.set(x, base + (laid ? 2 * r : hitY), z);   // 滴の当たる点。寝かせた缶は胴の上（曲では鳴らさないが、待っている間の滴は当たる）
   }
   for (const { geometry, material } of tabletop.children) { geometry.dispose(); material.map.dispose(); material.bumpMap?.dispose(); material.dispose(); }
   tabletop.clear();
@@ -1287,7 +1303,7 @@ function updateDrops() {
         hits[nth % hits.length].set(age, SPLASHES[source.kind].wave);
         count.set(source, nth + 1);
         splash(source, step * 16 + song.parts.indexOf(part), age);
-        if (source.kind === 'can') source.group.rotation.z = CAN_SHAKE.angle * Math.exp(-CAN_SHAKE.decay * age) * Math.sin(CAN_SHAKE.rate * age);
+        if (source.kind === 'can') source.group.rotation.z = source.tilt + CAN_SHAKE.angle * Math.exp(-CAN_SHAKE.decay * age) * Math.sin(CAN_SHAKE.rate * age);
       } else if (fallen > 0) putDrop(at.x, y, at.z, DROP.radius, DROP.height);
     }
   }
@@ -1653,6 +1669,7 @@ const sceneNameEl = document.getElementById('scene-name');
 function setScene(index) {
   advance();   // いまの時刻までは、前の曲で進めておく
   const shift = bpm - song.bpm;
+  const laidBefore = song.lay;
   sceneIndex = (index + SCENES.length) % SCENES.length;
   song = SCENES[sceneIndex];
   bpm = song.bpm + shift;
@@ -1662,7 +1679,14 @@ function setScene(index) {
     pos = -song.lead;
     before = { shift: 0, end: -Infinity };
   }
-  for (const { kind, group } of SOURCES.values()) if (kind === 'can') group.rotation.z = 0;   // 揺れている途中の缶を戻す
+  if (song.lay !== laidBefore && isTall !== undefined) {   // 起動時は、このあとの resize で並べる
+    arrange(isTall);
+    resize();   // 作り直した机と影で、動かない景色を撮り直す
+  }
+  for (const { name, kind, group, tilt, water } of SOURCES.values()) {
+    if (kind === 'can') group.rotation.z = tilt;   // 揺れている途中の缶を戻す
+    water.visible = !song.noWater?.includes(name);
+  }
   if (audio) newBus();   // 組んである前の曲の音を消す
   nextStep = Math.ceil(pos);
 }
