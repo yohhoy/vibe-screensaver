@@ -18,10 +18,12 @@
 <body>
 <!-- 再生を始める前に、絵だけを暗くする幕。操作ガイドや再生のアイコンより奥に置くため、先に書く -->
 <div id="dim" style="position: fixed; inset: 0; background: #000; pointer-events: none"></div>
+<!-- 譜面表示（S キー）。絵の上、操作ガイドの下に重ねる -->
+<canvas id="score" style="position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity 0.4s ease"></canvas>
 <div id="hud">
   Scene: <span id="scene-name"></span><br>
-  <span class="pc-only">Space: 次の曲 / F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める</span>
-  <span class="touch-only">左右スワイプ: 次の曲 / 上下スワイプ: テンポ</span>
+  <span class="pc-only">Space: 次の曲 / F・ダブルクリック: 全画面 / ↑↓: テンポ<br>M: 音を出す・止める / S: 譜面を出す・消す</span>
+  <span class="touch-only">左右スワイプ: 次の曲 / 上下スワイプ: テンポ<br><u id="score-link">譜面を出す・消す</u></span>
 </div>
 <!-- 右下に常に出す、音を出す・止めるボタン -->
 <button id="sound" aria-label="音を出す" style="position: fixed; right: max(16px, env(safe-area-inset-right));
@@ -336,6 +338,24 @@ const JET = { start: 0.05, pull: 1.4, radius: 0.05 };   // 瓶の水面に一度
 
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };   // 解像度の倍率の上限（pc: PC、touch: スマホなど）
 const MAX_FPS = 60;                  // 1 秒に描く回数の上限
+
+// 譜面表示（S キー）
+const SCORE = {
+  height: 0.22,                      // 譜面全体（17 段）の高さ（画面の短辺に対する割合）
+  width: 0.8,                        // 横長の画面での譜面の幅（画面の幅に対する割合。縦長の画面は全幅）
+  top: 0.04,                         // 譜面の上端の位置（画面の短辺に対する割合）
+  head: 0.12,                        // 現在位置の縦線の位置（譜面の左端から、譜面の幅に対する割合）
+  ahead: 6, behind: 0.8,             // 縦線より右・左に見せる長さ（秒）。behind は、譜面の左端を越えない長さにする
+  dot: 2,                            // ●の直径（1 段の高さに対する割合）
+  hit: { sec: 0.35, alpha: 0.35, grow: 0.8 },   // 当たった●を大きく明るくする間の長さ（秒）、足す不透明度、直径を広げる割合
+  alpha: { dot: 0.4, guide: 0.3, head: 0.55 },   // 不透明度（dot: ●、guide: 補助線、head: 現在位置の縦線）
+  edge: '70,72,76',                  // ●の縁の色（RGB）。暗い灰色
+  ink: '58,46,38',                   // 線の色（RGB）。明るい壁に溶け込ませる
+  guides: ['pot:50', 'bottle:74', 'bottle:84'],   // 補助線を引く音（音源の名前。D3・D5・C6）
+  // ●の色（RGB）。瓶は形（PLACES の shape）ごとに、ガラスの色（緑・水色・無色）の 3 系統に分ける。無色の瓶は、淡いので縁で見せる
+  // 実物に寄せつつ、音の高さで隣り合うまとまりの色相を離す（銅 18°・藍 245°・緑 118°・水色 198°・金 48°・紫 295°）
+  colors: { pot: '200,116,81', puddle: '90,81,184', wine: '103,185,100', swing: '105,179,211', milk: '236,242,238', jar: '236,242,238', can: '198,170,57', cup: '190,131,195' },
+};
 
 // ---- ユーティリティ ----
 const midiHz = (n) => 440 * 2 ** ((n - 69) / 12);
@@ -711,6 +731,56 @@ function updatePosition() {
   positionEl.textContent = `${name}  bar ${pre ? '-' : Math.floor(step % cycle / bar) + 1} / ${cycle / bar}  beat ${Math.floor(step % bar / BEAT) + 1}\n`
     + `${pre ? 'standby' : `#${Math.floor(step / cycle) + 1} ${section.name}  ${sections.indexOf(section) + 1}/${sections.length}`}  chord ${standby ? '-' : chord}\n`
     + `${mmss(pre ? 0 : step % cycle * stepSec())} / ${mmss(cycle * stepSec())}  parts ${standby ? 0 : playingParts(step).length}  bpm ${bpm}`;
+}
+
+// ---- 譜面 ----
+// 曲の進み具合を見せる淡い譜面（S キーで出す・消す）。音源ごとに段を割り当てる。段は下から音の高さの順（曲を替えても変えない）
+const scoreEl = document.getElementById('score'), scoreCtx = scoreEl.getContext('2d');
+const scoreSlots = new Map([...SOURCES.values()].sort((a, b) => a.note - b.note).map(({ name }, i) => [name, i]));
+let scoreOn = false;
+// 消すときは描くのを止めるだけにする（薄れていく間は最後の絵が残る。また出すと、次のコマで描き直す）
+function toggleScore() {
+  scoreOn = !scoreOn;
+  scoreEl.style.opacity = scoreOn ? 1 : 0;
+}
+function drawScore() {
+  if (!scoreOn) return;
+  const dpr = renderer.getPixelRatio(), w = innerWidth, h = innerHeight;
+  if (scoreEl.width !== Math.round(w * dpr) || scoreEl.height !== Math.round(h * dpr)) {
+    scoreEl.width = Math.round(w * dpr);
+    scoreEl.height = Math.round(h * dpr);
+  }
+  const g = scoreCtx, { ink, alpha, hit: flash } = SCORE;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const m = Math.min(w, h), n = scoreSlots.size, u = SCORE.height * m / n;   // u: 1 段の高さ
+  const sw = w > h ? SCORE.width * w : w, x0 = (w - sw) / 2;   // 譜面の幅と左端
+  const top = SCORE.top * m, bottom = top + n * u, head = x0 + SCORE.head * sw;
+  const slotY = (name) => bottom - (scoreSlots.get(name) + 0.5) * u;
+  const line = (x1, y1, x2, y2, a, width) => {
+    g.lineWidth = width;
+    g.strokeStyle = `rgba(${ink},${a})`;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  };
+  for (const name of SCORE.guides) line(x0, slotY(name), x0 + sw, slotY(name), alpha.guide, 1);
+  line(head, top - u, head, bottom + u, alpha.head, 2);
+  if (standby) return;   // 曲を進めていない間は、線だけ出す
+  const sec = stepSec(), perSec = (x0 + sw - head) / SCORE.ahead;
+  // ●は曲の頭（位置 0、1 音目）から並べる。助走（位置が負）の滴は並べず、助走の間は、曲の頭からの滴が右から近づく
+  for (let step = Math.max(0, Math.floor(pos - SCORE.behind / sec)); step <= pos + SCORE.ahead / sec; step++) {
+    const dt = (step - pos) * sec;   // 当たるまでの秒数（過ぎたら負）
+    const past = clamp(1 + dt / SCORE.behind, 0, 1);              // 過ぎるほど薄くする
+    const hit = dt < 0 ? clamp(1 + dt / flash.sec, 0, 1) : 0;   // 当たった瞬間に 1、flash.sec 秒で 0 に戻る
+    for (const { source } of hitsAt(step)) {
+      const a = Math.min(1, (alpha.dot + flash.alpha * hit) * past);
+      g.fillStyle = `rgba(${SCORE.colors[PLACES[source.name].shape ?? source.kind]},${a})`;
+      g.beginPath();
+      g.arc(head + dt * perSec, slotY(source.name), SCORE.dot * u / 2 * (1 + flash.grow * hit), 0, TAU);
+      g.fill();
+      g.strokeStyle = `rgba(${SCORE.edge},${a})`;
+      g.stroke();
+    }
+  }
 }
 
 // ---- 遠景 ----
@@ -1728,6 +1798,7 @@ function tick(now) {
   updatePosition();
   updateWindowRain(now);
   updateDrops();
+  drawScore();
   dimEl.style.opacity = STANDBY_DIM * (1 - glowLevel.value);   // 器の光と同じ進み方で、明るさを戻す
   renderer.render(scene, camera);
 }
@@ -1742,12 +1813,13 @@ setupControls({
     down: () => setBpm(bpm - BPM_STEP),
     level: () => (bpm - song.bpm + BPM_RANGE) / (2 * BPM_RANGE),
   },
-  keys: { KeyM: toggleSound },
+  keys: { KeyM: toggleSound, KeyS: toggleScore },
   onResize: resize,
 });
 // フォーカスを外し（残すと Space でも押される）、ダブルクリックで全画面にしない
 soundEl.addEventListener('click', () => { soundEl.blur(); toggleSound(); });
 soundEl.addEventListener('dblclick', (e) => e.stopPropagation());
+document.getElementById('score-link').addEventListener('click', toggleScore);
 playEl.addEventListener('click', toggleSound);
 playEl.addEventListener('dblclick', (e) => e.stopPropagation());
 
