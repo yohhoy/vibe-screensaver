@@ -653,6 +653,8 @@ const SOURCES = new Map(Object.keys(PLACES).map((name) => {
   const [kind, note] = name.split(':');
   return [name, { name, kind, note: +note, tilt: 0 }];   // tilt: 缶の基本の傾き（rad。寝かせた缶は π/2）
 }));
+// 曲ごとの、鳴らす器（待っている間も、この中から滴を落とす）
+for (const s of SCENES) s.sources = [...SOURCES.values()].filter(({ kind, note }) => s.parts.some((p) => p.kind === kind && Object.values(p.beats).flat(2).includes(note)));
 
 // ---- 曲の進み ----
 const stepSec = () => 60 / bpm / BEAT;   // 16 分音符の長さ（秒）
@@ -695,7 +697,7 @@ function hitsAt(step) {
 // 再生のアイコンを押す前に、位置 step で当たる滴。拍ごとに 1 つの器を選び、ときどき休む
 function standbyHitsAt(step) {
   const pick = hash(step, standbySeed) / (1 - STANDBY_REST);
-  return step > 0 && step % BEAT === 0 && pick < 1 ? [{ source: [...SOURCES.values()][Math.floor(pick * SOURCES.size)] }] : [];
+  return step > 0 && step % BEAT === 0 && pick < 1 ? [{ source: song.sources[Math.floor(pick * song.sources.length)] }] : [];
 }
 
 // ---- 再生位置 ----
@@ -1253,7 +1255,7 @@ function arrange(tall) {
     if (laid) group.position.set(x + (h / 2) * Math.cos(yaw), base + r, z - (h / 2) * Math.sin(yaw));
     else group.position.set(x, base, z);
     group.rotation.set(0, laid ? yaw : -spin, source.tilt);
-    at.set(x, base + (laid ? 2 * r : hitY), z);   // 滴の当たる点。寝かせた缶は胴の上（曲では鳴らさないが、待っている間の滴は当たる）
+    at.set(x, base + (laid ? 2 * r : hitY), z);   // 滴の当たる点。寝かせた缶は胴の上
   }
   for (const { geometry, material } of tabletop.children) { geometry.dispose(); material.map.dispose(); material.bumpMap?.dispose(); material.dispose(); }
   tabletop.clear();
