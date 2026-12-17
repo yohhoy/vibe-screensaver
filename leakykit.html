@@ -344,7 +344,7 @@ const MAX_FPS = 60;                  // 1 秒に描く回数の上限
 const SCORE = {
   height: 0.22,                      // 譜面全体（17 段）の高さ（画面の短辺に対する割合）
   width: 0.8,                        // 横長の画面での譜面の幅（画面の幅に対する割合。縦長の画面は全幅）
-  top: 0.04,                         // 譜面の上端の位置（画面の短辺に対する割合）
+  top: 0.04,                         // 譜面の上端の位置（画面の短辺に対する割合）。縦長の画面は、スマホの内側カメラを避けて右上の再生位置の上端にそろえる
   head: 0.12,                        // 現在位置の縦線の位置（譜面の左端から、譜面の幅に対する割合）
   ahead: 6, behind: 0.8,             // 縦線より右・左に見せる長さ（秒）。behind は、譜面の左端を越えない長さにする
   dot: 2,                            // ●の直径（1 段の高さに対する割合）
@@ -757,7 +757,7 @@ function drawScore() {
   g.clearRect(0, 0, w, h);
   const m = Math.min(w, h), n = scoreSlots.size, u = SCORE.height * m / n;   // u: 1 段の高さ
   const sw = w > h ? SCORE.width * w : w, x0 = (w - sw) / 2;   // 譜面の幅と左端
-  const top = SCORE.top * m, bottom = top + n * u, head = x0 + SCORE.head * sw;
+  const top = w > h ? SCORE.top * m : parseFloat(getComputedStyle(positionEl).top), bottom = top + n * u, head = x0 + SCORE.head * sw;
   const slotY = (name) => bottom - (scoreSlots.get(name) + 0.5) * u;
   const line = (x1, y1, x2, y2, a, width) => {
     g.lineWidth = width;
