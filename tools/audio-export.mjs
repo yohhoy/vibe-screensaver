@@ -6,6 +6,7 @@
 //   node tools/audio-export.mjs bolero --statements 11,18 [--base HEAD|kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs bolero --seek 0.97 --seconds 8 [--video 動画.mp4] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs leakykit --statements 1,2 [--scene Waltz] [--bpm 100] [--base kept|作品の HTML のパス] [--out 出力先.wav] [--open]
+//   node tools/audio-export.mjs leakykit --seek 0.5 --seconds 20 [--scene Waltz] [--bpm 100] [--video 動画.mp4] [--out 出力先.wav] [--open]
 //
 // 実時間で録音せず、ページの中で OfflineAudioContext に組んで書き出す（音ずれ・取りこぼしが無い）。作品の HTML も作業ツリーも変更しない。
 // 依存は Google Chrome と、--base を付けたときの git・tar、--video を付けたときの ffmpeg。
@@ -50,6 +51,7 @@ const SOUND_PAGES = {
         end = starts[job.statement] ?? t.musicEnd + ${TAIL_BARS};
         sec = (end - p0) * BAR_SEC + ${RANGE_TAIL_SEC};
       } else {
+        if (!(job.seek >= 0 && job.seek <= 1)) throw new Error('--seek は 0..1');
         p0 = t.musicStart + job.seek * (t.musicEnd - t.musicStart);
         sec = job.seconds;
         end = p0 + sec / BAR_SEC;
@@ -66,43 +68,63 @@ const SOUND_PAGES = {
   },
   leakykit: {
     unit: '巡',
-    unused: ['seek', 'seconds', 'video'],
-    expose: `{ initAudio, scheduleStep, playingParts, setScene, setBpm, stepSec, rng, sounds, cycles, SCENES, VARIATIONS, RAIN, BPM_RANGE,
-      get audio() { return audio; }, get rainBuffer() { return rainBuffer; } }`,
+    unused: [],
+    expose: `{ initAudio, scheduleStep, playingParts, setScene, setBpm, stepSec, fadeIn, rng, sounds, cycles, SCENES, VARIATIONS, RAIN, BPM_RANGE,
+      get audio() { return audio; }, get rainBuffer() { return rainBuffer; },
+      get seekSong() { return seekSong; } }`,   // seekSong は --seek のときだけ使う（無い古い版とも --statements で比べられるよう、使うときに参照する）
     ready: '!!window.__audio?.rainBuffer && [...__audio.sounds.values()].every((list) => list.length === __audio.VARIATIONS)',
+    // --seek の範囲は、作品の seekSong と同じ。曲の頭の前の助走では、作品と同じく滴と雨の音を大きくしていく
     plan: `(job) => {
       const a = __audio, index = job.scene ? a.SCENES.findIndex((s) => s.name.toLowerCase() === job.scene.toLowerCase()) : 0;
       if (index < 0) throw new Error('--scene は ' + a.SCENES.map((s) => s.name).join('・') + ' のどれか');
       a.setScene(index);
-      const { bar, cycle, bpm } = a.SCENES[index], min = bpm - a.BPM_RANGE, max = bpm + a.BPM_RANGE;
-      const p0 = (job.statement - 1) * cycle, end = p0 + cycle, s0 = Math.max(0, p0 - ${PRE_BARS} * bar);
+      const { bar, cycle, lead, bpm } = a.SCENES[index], min = bpm - a.BPM_RANGE, max = bpm + a.BPM_RANGE;
       if (job.bpm && !(job.bpm >= min && job.bpm <= max)) throw new Error('--bpm は ' + min + '〜' + max);
       if (job.bpm) a.setBpm(job.bpm);
       const stepSec = a.stepSec();
+      let p0, end, sec;   // 始まりと終わりの位置（16 分音符）、書き出す長さ（秒）
+      if (job.statement) {
+        p0 = (job.statement - 1) * cycle;
+        end = p0 + cycle;
+        sec = cycle * stepSec + ${RANGE_TAIL_SEC};
+      } else {
+        p0 = Math.max(-lead, job.seek * cycle);
+        sec = job.seconds;
+        end = p0 + sec / stepSec;
+      }
+      const s0 = Math.max(-lead, Math.floor(p0) - ${PRE_BARS} * bar);
       const play = (ctx) => {
-        // 途中で休む役と 1 滴ごとの揺れを種の最初から引き直し、同じ巡がいつも同じ演奏になるようにする
+        // 途中で休む役と 1 滴ごとの揺れを種の最初から引き直し、同じ範囲がいつも同じ演奏になるようにする
         __reseedRandom();
         a.rng.reseed();
-        a.cycles.length = 0;
-        a.playingParts(end);
+        if (job.statement) a.cycles.length = 0;
+        else a.seekSong(job.seek);   // 休む役を、作品で飛んだときと同じ選び方にする
+        a.playingParts(Math.max(0, end));
         a.initAudio(ctx);
-        a.audio.rain.gain.value = a.RAIN.gain;
+        const rain = a.audio.rain.gain;
+        if (s0 < 0) {
+          const curve = Float32Array.from({ length: 1 - s0 }, (_, i) => a.RAIN.gain * a.fadeIn(s0 + i));
+          rain.setValueCurveAtTime(curve, ${LEAD_SEC}, -s0 * stepSec);
+        } else {
+          rain.value = a.RAIN.gain;
+        }
         for (let s = s0; s < end; s++) a.scheduleStep(s, ${LEAD_SEC} + (s - s0) * stepSec);
       };
-      return { sec: cycle * stepSec + ${RANGE_TAIL_SEC}, skip: ${LEAD_SEC} + (p0 - s0) * stepSec, bars: cycle / bar, play };
+      return { sec, skip: ${LEAD_SEC} + (p0 - s0) * stepSec, bars: (end - p0) / bar, play };
     }`,
   },
 };
 
 const USAGE = `使い方: node tools/audio-export.mjs bolero (--statements 11,18 | --seek F --seconds S) [オプション]
-        node tools/audio-export.mjs leakykit --statements 1,2 [--scene 名前] [--bpm N] [オプション]
+        node tools/audio-export.mjs leakykit (--statements 1,2 | --seek F --seconds S) [--scene 名前] [--bpm N] [オプション]
 
-書き出す範囲（bolero は --statements か --seek のどちらか 1 つ）:
+書き出す範囲（--statements か --seek のどちらか 1 つ）:
   --statements N,N  曲の区切りの番号（1 から数える）
                     bolero は回。回の旋律の頭から次の回の旋律の頭まで（最後の回は曲の終わりと余韻 ${TAIL_BARS} 小節まで）
                     leakykit は巡（曲の一回り）
-  --seek F          曲の位置（0..1。作品の seekPiece と同じ）から、--seconds 秒。video-export に
-  --seconds S       --warmup 0 --at "0:seekPiece(F)" --seconds S を渡して撮った動画と、同じ範囲になる
+  --seek F          曲の位置 F から、--seconds 秒。video-export に --warmup 0 --at "0:<関数>(F)" --seconds S を
+  --seconds S       渡して撮った動画と、同じ範囲になる。関数は bolero が seekPiece、leakykit が seekSong
+                    bolero の F は曲の中の割合（0..1）。leakykit の F は巡（0 で曲の頭、1.5 で 2 巡目の半ば。負なら曲の頭の前の助走から）
   --scene 名前      leakykit のシーン（曲）。既定は最初のシーン
   --bpm N           leakykit の強度（四分音符の BPM）。既定はその曲の最初の強度
 オプション:
@@ -148,11 +170,11 @@ function parseOptions() {
     jobs = statements.map((n) => ({ name: `-st${n}`, label: `${values.scene ? `${values.scene} ` : ''}${n} ${unit}目${bpm ? `・BPM ${bpm}` : ''}`, statement: n, scene: values.scene, bpm }));
   } else if (values.seek !== undefined && !values.statements) {
     const seek = Number(values.seek), seconds = Number(values.seconds);
-    if (!(seek >= 0 && seek <= 1)) throw new Error(`--seek は 0..1: ${values.seek}`);
+    if (!Number.isFinite(seek)) throw new Error(`--seek は数 1 つ: ${values.seek}`);
     if (!(seconds > 0)) throw new Error('--seek には --seconds（秒）が要る');
     if (values.base) throw new Error('--base は --statements と一緒に使う');
     if (values.video && !existsSync(values.video)) throw new Error(`動画が無い: ${values.video}`);
-    jobs = [{ name: '', label: `位置 ${seek} から ${seconds} 秒`, seek, seconds }];
+    jobs = [{ name: '', label: `${values.scene ? `${values.scene} ` : ''}位置 ${seek} から ${seconds} 秒${bpm ? `・BPM ${bpm}` : ''}`, seek, seconds, scene: values.scene, bpm }];
   } else {
     throw new Error(`--statements か --seek のどちらか 1 つを指定する\n${USAGE}`);
   }

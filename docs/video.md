@@ -90,7 +90,7 @@ node tools/video-export.mjs aurora --seconds 15 --warmup 0 --hidden 1 --out sant
 
 ## 作品の暗転
 
-作品の暗転（`fadeAndRun`）は DOM の要素で作っていて canvas に写らない。収録中は暗転せずにすぐ切り替え、フェードはツールが `--fade` の秒数で各場面の最初と最後に入れる。canvas の外の DOM（操作ガイドなど）も動画には写らない。
+作品の暗転（`fadeAndRun`）は DOM の要素で作っていて canvas に写らない。収録中は暗転せずにすぐ切り替え、フェードはツールが `--fade` の秒数で各場面の最初と最後に入れる。canvas の外の DOM（操作ガイドなど）も動画には写らない。ただし、作品の canvas に重ねた canvas（leakykit の譜面）は、その CSS の opacity の値で重ねて写す。
 
 ## 変更前後の比較
 
@@ -145,16 +145,24 @@ node tools/audio-export.mjs leakykit --scene Waltz --statements 1,2 --bpm 100 --
 - 書き出しは実時間より遅いことがある（18 回目の 32 小節で 2 分ほど）。回を絞って書き出し、長くなるときは裏で走らせる。
 - ページの「開始」の節の前に、書き出しに使う関数や値（ツールの `SOUND_PAGES` の `expose`）を外へ出す行を差し込んで開く。作品のこれらの名前や節の見出しを変えたら、このツールも合わせる。
 
-音付きの動画（bolero だけ）は、video-export で動画を撮り、同じ範囲の音を audio-export で書き出して重ねる。動画は `--warmup 0 --at "0:seekPiece(F)"` で曲の位置 F（0..1）へ飛んでから撮り、音には同じ `--seek F --seconds S` を渡す。
+音付きの動画は、video-export で動画を撮り、同じ範囲の音を audio-export で書き出して重ねる。動画は `--at "0:<関数>(F)"` で曲の位置 F へ飛んでから撮り、音には同じ `--seek F --seconds S` を渡す。飛ぶ関数と F は作品で違う。
+
+- bolero: `seekPiece(F)`。F は曲の中の割合（0..1）。`--warmup 0` にする（0 以外にすると、飛ぶ前に曲が進んでずれる）。
+- leakykit: `seekSong(F)`。F は巡（0 で曲の頭、1.5 で 2 巡目の半ば）。負なら曲の頭の前の助走（再生のアイコンを押したところ）から撮り、音も絵の明るさも、作品と同じく無音・暗い所から大きく・明るくなる。曲は video-export の `--scenes` と audio-export の `--scene` で同じものを選ぶ。強度を変えるときは、`--at "0:setBpm(100); seekSong(F)"` と `--bpm 100` を揃える。位置を直接決めるので、`--warmup` は何秒でもよい。負の F は `--seek=-1` のように `=` でつなぐ（空けると引数の解析で止まる）。
 
 ```sh
 node tools/video-export.mjs bolero --warmup 0 --at "0:seekPiece(0.97)" --seconds 20 --out finale.mp4
 # 同じ範囲の音を finale-sound.wav に書き出し、動画に重ねた finale-sound.mp4 を作って開く
 node tools/audio-export.mjs bolero --seek 0.97 --seconds 20 --video finale.mp4 --out finale-sound.wav --open
+# leakykit の Waltz を、助走から譜面を出して 30 秒撮り、音を重ねる
+node tools/video-export.mjs leakykit --scenes 1 --at "0:seekSong(-1); toggleScore()" --seconds 30 --out waltz.mp4
+node tools/audio-export.mjs leakykit --scene Waltz --seek=-1 --seconds 30 --video waltz.mp4 --out waltz-sound.wav --open
 ```
 
-- 動画の中の曲の位置は、撮った秒数どおりに進む（1 小節 2.5 秒）ので、同じ位置と秒数を渡せば音と絵がそろう。`--warmup` を 0 以外にすると、飛ぶ前に曲が進んでずれるので、必ず 0 にする。
+- 動画の中の曲の位置は、撮った秒数どおりに進むので、同じ位置と秒数を渡せば音と絵がそろう。
 - 音は、飛んだ先の 1 小節前から組んでから切り落とす。前から鳴っている音の続きや響きも入る（作品の中で飛んだときは、次の小節から鳴り始める）。
+- leakykit の途中で休む役は、`seekSong` で飛ぶと決まった種で 1 巡目から選び直すので、動画と音で同じになる。1 滴ごとの音色の揺れは音だけのもので、絵には関わらない。
+- `--fade` の暗転は動画だけに入り、音には入らない。音の始まりから絵も見せたいときは `--fade 0` で撮る。
 - 動画はそのまま写し、音だけを AAC（192kbps）にして重ねる。長さは短いほうにそろえる。
 - `--base` と `--video` は一緒に使えない。版を比べるときは、回・巡ごとの WAV で聴き比べる。
 

@@ -84,6 +84,8 @@ ${SEEDED_RANDOM}
 
     const canvas = Object.assign(document.createElement('canvas'), { width: plan.width, height: plan.height });
     const ctx = canvas.getContext('2d', { alpha: false });
+    // 作品の canvas の上に重ねた canvas（leakykit の譜面など）も写す。濃さは CSS の opacity の行き先の値にする（移り変わりは実時間で進むため）
+    const overlays = [...document.querySelectorAll('canvas')].filter((c) => c !== source && c.isConnected);
     const probe = Object.assign(document.createElement('canvas'), { width: 32, height: 18 });
     const probeCtx = probe.getContext('2d', { willReadFrequently: true });
     // 描いた直後に写す。あとの task になると WebGL の canvas は空になっていることがある
@@ -135,6 +137,12 @@ ${SEEDED_RANDOM}
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.globalAlpha = fade;
         ctx.drawImage(source, 0, 0);
+        for (const c of overlays) {
+          const alpha = Number(c.style.opacity || 1);
+          if (!(alpha > 0) || !c.width) continue;
+          ctx.globalAlpha = fade * alpha;
+          ctx.drawImage(c, 0, 0, canvas.width, canvas.height);
+        }
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, plan.still ? 'image/png' : 'image/jpeg', plan.jpegQuality));
         await post(plan.still ? '/__still?n=' + (sceneIndex * plan.shotFrames.length + shot) : '/__frame?n=' + frame, blob);
       }
