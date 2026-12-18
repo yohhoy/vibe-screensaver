@@ -2,6 +2,7 @@
 // 音を鳴らす作品（bolero・leakykit）の音を WAV に書き出す。曲の回・巡を選ぶか、video-export で撮った動画と同じ範囲（曲の位置と秒数）を選ぶ。
 // --base を付けると、変更前の版も同じ回・巡を書き出し、前後をつないだ聴き比べ用の WAV と、差の大きさを出す。
 // --video を付けると、書き出した音をその動画に重ねて、音付きの動画を作る。使い方と例は docs/video.md。
+// --speaker を付けると、スマホなどのスピーカーの特性を掛けてから書き出す（特性は docs/speaker-response.md）。
 //
 //   node tools/audio-export.mjs bolero --statements 11,18 [--base HEAD|kept|作品の HTML のパス] [--out 出力先.wav] [--open]
 //   node tools/audio-export.mjs bolero --seek 0.97 --seconds 8 [--video 動画.mp4] [--out 出力先.wav] [--open]
@@ -9,7 +10,7 @@
 //   node tools/audio-export.mjs leakykit --seek 0.5 --seconds 20 [--scene Waltz] [--bpm 100] [--video 動画.mp4] [--out 出力先.wav] [--open]
 //
 // 実時間で録音せず、ページの中で OfflineAudioContext に組んで書き出す（音ずれ・取りこぼしが無い）。作品の HTML も作業ツリーも変更しない。
-// 依存は Google Chrome と、--base を付けたときの git・tar、--video を付けたときの ffmpeg。
+// 依存は Google Chrome と、--base を付けたときの git・tar、--video・--speaker を付けたときの ffmpeg。
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,14 @@ const GAP_SEC = 1.5;              // 聴き比べ用の WAV で、前と後の�
 const SAME_DB = -80;              // 差の RMS が後の音に対してこの値（dB）以下なら「一致」とする。同じ版でも書き出すたびに -100 dB ほどの揺れが出る
 const AAC_BITRATE = '192k';       // 音付きの動画の音の質
 const MARK = '// ---- 開始 ----';   // この節の前に、書き出しに使う関数をページの外へ出す行を差し込む
+const SPEAKER_DELAY = 0.05;       // スピーカーの特性を掛ける FIR の遅れ（秒）。長いほど低い周波数まで細かく合う（0.05 で 20Hz ほど）
+
+// スピーカーの特性 [周波数 Hz, 大きさ dB（1kHz で 0）]。間は直線で補う。値と出典は docs/speaker-response.md（変えたら揃える）
+const SPEAKERS = {
+  pixel9: [[20, -60], [63, -40], [100, -26], [125, -21], [160, -6.4], [200, -10.6], [250, -13.4], [315, -13.1], [400, -9.1], [500, -4.2],
+    [630, -7], [800, -2.5], [1000, 0], [1250, -1.5], [1600, -5.2], [2000, -3.5], [2500, -5.8], [3150, -1], [4000, 3.8], [5000, 4.5],
+    [6300, 2.9], [8000, -2.2], [10000, -1.7], [12500, 2], [16000, -5.7], [24000, -5.7]],
+};
 
 // 音を鳴らす作品。どの式もページの中で実行する
 //   unit: --statements で選ぶ区切りの呼び名
@@ -131,6 +140,7 @@ const USAGE = `使い方: node tools/audio-export.mjs bolero (--statements 11,18
   --base 版         比べる版（--statements のみ）。git のコミット、作品の HTML のパス、kept（video-compare --keep で控えた版）のどれか。
                     付けると、前後をつないだ聴き比べ用の WAV（前 → 無音 ${GAP_SEC} 秒 → 後）と差の大きさを出す
   --video PATH      書き出した音をこの動画に重ね、<出力先>.mp4 を作る（--seek のみ）
+  --speaker 名前    スピーカーの特性を掛けてから書き出す（--base では前後とも）。${Object.keys(SPEAKERS).join('・')}（docs/speaker-response.md）
   --out PATH        出力先（既定 <作品名>-audio.wav）。--statements では回・巡ごとに <出力先>-st11.wav のように名前を付ける
                     （--base では -st11.before.wav・-st11.after.wav・-st11.ab.wav）
   --open            できたものを開く（--base では聴き比べ用の WAV だけ、--video では音付きの動画だけ）
@@ -151,6 +161,7 @@ function parseOptions() {
       bpm: { type: 'string' },
       base: { type: 'string' },
       video: { type: 'string' },
+      speaker: { type: 'string' },
       out: { type: 'string' },
       open: { type: 'boolean', default: false },
     },
@@ -183,9 +194,10 @@ function parseOptions() {
     base = path.join(KEPT_DIR, `${page}.html`);
     if (!existsSync(base)) throw new Error(`控えた版が無い。先に video-compare --keep で控える: ${base}`);
   }
+  if (values.speaker !== undefined && !Object.hasOwn(SPEAKERS, values.speaker)) throw new Error(`--speaker は ${Object.keys(SPEAKERS).join('・')} のどれか`);
   const out = path.resolve(values.out ?? `${page}-audio.wav`).replace(/\.wav$/, '');
   if (values.video && path.resolve(values.video) === `${out}.mp4`) throw new Error(`音付きの動画が元の動画と同じ名前になる。--out を変える: ${out}.mp4`);
-  return { page, jobs, base, video: values.video && path.resolve(values.video), out, open: values.open };
+  return { page, jobs, base, video: values.video && path.resolve(values.video), speaker: values.speaker, out, open: values.open };
 }
 
 // ---- 書き出す版を用意する ----
@@ -275,6 +287,22 @@ function writeWav(file, pcm) {
   writeFileSync(file, Buffer.concat([h, pcm]));
 }
 
+// スピーカーの特性を掛ける。ffmpeg の firequalizer（直線位相の FIR）を通し、遅れを切り落として長さを揃える
+async function applySpeaker(results, speaker, dir) {
+  const gains = SPEAKERS[speaker].map(([hz, db]) => `entry(${hz},${db})`).join(';');
+  const delay = Math.round(SPEAKER_DELAY * SAMPLE_RATE), input = path.join(dir, 'speaker-in.raw'), output = path.join(dir, 'speaker-out.raw');
+  for (const r of results) {
+    writeFileSync(input, r.pcm);
+    const frames = r.pcm.length / 4;
+    await ffmpeg(['-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '2', '-i', input,
+      '-af', `firequalizer=delay=${SPEAKER_DELAY}:gain_entry='${gains}',atrim=start_sample=${delay}:end_sample=${delay + frames}`, '-f', 's16le', output]);
+    r.pcm = readFileSync(output);
+    let peak = 0;
+    for (let i = 0; i < r.pcm.length; i += 2) peak = Math.max(peak, Math.abs(r.pcm.readInt16LE(i)));
+    r.peak = peak / 32767;
+  }
+}
+
 // 標本の 2 乗平均の平方根（16 ビットの整数のまま）
 function rms(pcm) {
   let sum = 0;
@@ -301,11 +329,12 @@ const title = (r) => r.seek === undefined ? `${r.label}（${r.bars} 小節）` :
 // ---- 本体 ----
 async function main() {
   const options = parseOptions();
-  const { page, jobs, base, video, out } = options;
+  const { page, jobs, base, video, speaker, out } = options;
   const dir = mkdtempSync(path.join(tmpdir(), 'audio-export-'));
   const opened = [];
   try {
     const after = await render(preparePage(ROOT, page, dir), page, jobs);
+    if (speaker) await applySpeaker(after, speaker, dir);
     if (!base) {
       for (const r of after) {
         const file = `${out}${r.name}.wav`;
@@ -323,6 +352,7 @@ async function main() {
     } else {
       const root = await checkoutBase(base, page, dir);
       const before = await render(preparePage(root, page, dir), page, jobs);
+      if (speaker) await applySpeaker(before, speaker, dir);
       const gap = Buffer.alloc(Math.round(GAP_SEC * SAMPLE_RATE) * 4);
       for (const [i, a] of after.entries()) {
         const b = before[i];

@@ -9,7 +9,7 @@
 | `tools/img.mjs` | 撮った静止画・動画を切り出す・並べる・差を見る・明るさを測る | [画像の切り出し・並べ・差・明るさ](#画像の切り出し並べ差明るさ) |
 | `tools/audio-export.mjs` | 音を鳴らす作品（bolero・leakykit）の音を WAV に書き出し、2 つの版を聴き比べる・撮った動画に音を重ねる | [音の書き出しと聴き比べ・音付きの動画](#音の書き出しと聴き比べ音付きの動画) |
 
-依存は Node.js（22 以降）、Google Chrome（img.mjs は使わない）、ffmpeg（ffprobe を含む。audio-export.mjs は --video のときだけ使う）。
+依存は Node.js（22 以降）、Google Chrome（img.mjs は使わない）、ffmpeg（ffprobe を含む。audio-export.mjs は --video・--speaker のときだけ使う）。
 
 ## 動画の書き出し
 
@@ -133,6 +133,8 @@ node tools/audio-export.mjs bolero --statements 11,18 --out bolero.wav
 node tools/audio-export.mjs bolero --statements 18 --base HEAD --out cmp.wav --open
 # leakykit の Waltz の 1 巡目と 2 巡目を、BPM 100 で書き出し、控えた版と比べる
 node tools/audio-export.mjs leakykit --scene Waltz --statements 1,2 --bpm 100 --base kept --out cmp.wav --open
+# Pixel 9 のスピーカーで聴いたときの音にして、控えた版と比べる
+node tools/audio-export.mjs leakykit --statements 1 --speaker pixel9 --base kept --out cmp.wav --open
 ```
 
 - `--statements` は、曲の区切りの番号（1 から数える）。区切りは、bolero では回、leakykit では巡。
@@ -142,6 +144,7 @@ node tools/audio-export.mjs leakykit --scene Waltz --statements 1,2 --bpm 100 --
 - `--base` は video-compare と同じく、git のコミット・作品の HTML のパス・`kept` のどれか。書き出しの処理は、どちらの版にも作業ツリーのものを使う。
 - 聴き比べ用の `.ab.wav` は、前の版 → 無音 1.5 秒 → 作業ツリーの版の順につないだもの。ユーザに聴き比べてもらうときは、これを `--open` で開いて渡す。前後を別々に聴きたいときは `.before.wav`・`.after.wav` を使う。
 - 標準出力に、回ごとの音の最大・RMS と、前後の差が出る。同じ音なら「一致」になる（差の RMS が後の音に対して -80 dB 以下なら一致とみなす。同じ版でも書き出すたびに -100 dB ほどの揺れが出るため）。違えば、差の RMS が後の音に対して何 dB かが出る。音を変えていないつもりの変更は、聴かずにこの「一致」で確かめる。音の最大が 1 を超えると警告が出る（WAV では頭が切れる。ブラウザでは、bolero はコンプレッサーを通るが、leakykit は通らないので実際に割れる）。
+- `--speaker pixel9` を付けると、スマホのスピーカーの特性を掛けてから書き出す（`--base` では前後とも掛け、差も掛けたあとの音で出す）。小さなスピーカーで聴いたときの釣り合い（低い音が消え、高い音が目立つ）を、PC で確かめるときに使う。特性の値と出典は [docs/speaker-response.md](speaker-response.md)。ffmpeg が要る。
 - 書き出しは実時間より遅いことがある（18 回目の 32 小節で 2 分ほど）。回を絞って書き出し、長くなるときは裏で走らせる。
 - ページの「開始」の節の前に、書き出しに使う関数や値（ツールの `SOUND_PAGES` の `expose`）を外へ出す行を差し込んで開く。作品のこれらの名前や節の見出しを変えたら、このツールも合わせる。
 
