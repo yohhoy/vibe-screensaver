@@ -337,6 +337,16 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [雨漏りの台所](https://yohhoy.github.io/vibe-screensaver/leakykit.html)
+
+[<img src="docs/images/leakykit.jpg" width="480" alt="雨漏りの台所">](https://yohhoy.github.io/vibe-screensaver/leakykit.html)
+
+雨の日の台所で、天井から落ちる雨漏りの滴が、テーブルの鍋や瓶、空き缶を次々に鳴らします。1 つずつは同じ音の繰り返しですが、重なり合うと 1 つの曲になります。
+
+> ⚠️ **音が鳴ります。** 再生ボタンを押すと曲が始まります。右下のボタンか **M** キーで止められます。
+
+シーン切替: 次の曲（Ballad・Waltz・Polka） / 強度: 曲のテンポ / S: 譜面を出す・消す
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
