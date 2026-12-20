@@ -1,0 +1,1838 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cubic Mondrian</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の時代へ / F・ダブルクリック: 全画面 / ↑↓: にぎやかさ</span>
+  <span class="touch-only">左右スワイプ: 次の時代へ / 上下スワイプ: にぎやかさ</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// 共通の入力・UI と小さな関数（common.js）
+const { clamp, randIn, randInt, pick, randIntIn, pickWeighted, IS_TOUCH, fadeAndRun, isFading, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は u（盤の 1 マスの 1 辺）。時刻の単位は「刻み」（半拍。8 刻みで 1 小節）
+
+// 色。面と床の色は、盤の色の一覧（palette）の番号で持つ（-1 は無塗装・白）
+const YELLOW = 0, RED = 1, BLUE = 2, GRAY = 3, BLACK = 4, BLANK = -1;
+const BOOGIE_PAINTS = [0xf3cc1b, 0xd1301f, 0x1f4ba3, 0xc6c8c6];
+const RBY_PAINTS = [...BOOGIE_PAINTS, 0x2e2c2d];   // 黒は、真っ黒にせず墨色にする
+const BLACK_BOX = 0x484546;                // 黒い箱の面の色。引いた線より明るくして、線の上でも箱を見分ける
+const BLACK_RIM = 0x6f6b69;                // 黒い箱の面のふち
+const BLACK_RIM_WIDTH = 0.035;             // その幅（u）
+// 碁盤目の 2 つの組（淡い赤・淡い青・淡い黄・明るい灰と、朱・紺・黄土・濃い灰）。巡ごとに交互に使う
+const GRID_LIGHT = [0xe6a597, 0xa6bbd6, 0xf0dc96, 0xd6d4cc];
+const GRID_DARK = [0xc4472d, 0x2b3c69, 0xc29233, 0x5b5953];
+const GRID_LIGHT_EDGE = 0x4a4946;          // 明るい組のマスのふち
+const GRID_DARK_EDGES = [0x3e3c39, 0x6a4a2f, 0x9a7735];   // 暗い組のマスのふち。面ごとに選ぶ
+const EDGE_UNIT = 0.015;                   // マスのふちの幅の刻み（u）
+const GRID_EDGE_WIDTH = 5;                 // ふちの幅（EDGE_UNIT の何倍か。隣のマスのふちと合わさって、倍の太さの線になる）
+const GRID_EDGE_JITTER = [4, 6];           // 暗い組のふちの幅の範囲（同じく）
+const FLOOR_COLOR = 0xfcfcfa;
+const CANVAS_COLOR = 0xe6e1d5;             // 画布（盤の中の、色の付いていない所）の色。CANVAS_DRAW などの強さの分だけ、床の色から寄せる
+const CANVAS_DRAW = 0.45;                  // 描いている間の、画布の強さ（0 で床と同じ、1 で CANVAS_COLOR）。仕上がると 1 まで強まる
+const CANVAS_EASE = 1.6;                   // 仕上がって、画布が強まるときの遅れ（秒）
+const CANVAS_EDGE = 0.45;                  // 画布の色が、刷毛のかすれで盤の外へはみ出す幅（u。CANVAS_PAD より小さくする）
+const CANVAS_PAD = 1;                      // かすれを描くために、盤の外まで広げて描く幅（u）
+const WEAVE_ON_FLOOR = 0.4;                // 画布の外の床での布目の濃さ（画布の上を 1 とする。外は白く塗りつぶされて、目が埋まって見える）
+const WEAVE_STRENGTH = 0.1;                // 布目の濃さ（0 でなし）
+const WEAVE_THREADS = 6.3;                 // 1u に並ぶ糸の数（整数にすると、目がマスとそろって方眼に見える）
+const WEAVE_ON_PAINT = 0.4;                // 絵の具の上に透ける布目の濃さ（画布の上を 1 とする）
+const BLANK_COLOR = 0xffffff;              // 無塗装の面
+const BLANK_EDGE = 0xa5a7a5;               // 無塗装の面のふち
+const BLANK_ALPHA = 0.3;                   // 無塗装の面の不透明度
+const BLANK_EDGE_WIDTH = 0.03;             // ふちの幅（箱の短い辺に対する比。0 でふちなし）
+const SIDE_SHADE = 0.6;                    // 光の当たらない側面の明るさ（上面を 1 とする）
+const FRONT_LIGHT = 0.16;                  // 手前を向いた側面に足す明るさ（隣り合う側面を見分ける）
+
+// 骨組み
+const BOARD_SIZE = [20, 24];               // 盤の 1 辺の半分（1 辺を偶数にして、2u の立方体で割り切れるようにする）
+const BOARD_NARROW = [14, 16];             // 縦長の画面での、短い辺の半分
+const WIDE_CHANCE = 0.3;                   // 少し横長の盤にする確率
+const LINE_COUNT = [5, 8];                 // 1 つの向きの線の数
+const LINE_COUNT_NARROW = [3, 5];          // 同じく、縦長の盤の縦線
+const GAPS = [2, 2, 2, 3, 3, 4, 4, 5, 7, 9, 11, 13];   // 線の間隔の候補
+const TIGHT_GAP = 2;                       // 線が寄り集まる所の間隔。縦線・横線のそれぞれに、必ず 1 つは作る
+const WIDE_GAP = 9;                        // 広く空いた所の間隔。同じく、必ず 1 つは作る
+const T_CHANCE = 0.5;                      // 線を T 字で止めようとする確率（止める相手が無ければ端まで届く。赤青黄でも使う）
+const FIELD_SIZE = [3, 5];                 // 色面の短い辺 ＝ 重鎮の 1 辺（赤青黄でも使う）
+const FIELD_COUNT = [2, 5];
+const MAX_COVER = 0.45;                    // 線と色面が盤を覆う割合の上限
+const SLAB_CHANCE = 0.6;                   // 色面を、直方体の重鎮が 1 回で置く確率（残りは立方体が何回かに分けて置く）
+const STRAIGHT_COST = 2;                   // 直方体が、立った向きのまま前へ倒れることを、道選びで避ける度合い（半小節の数。0 で避けず、立つ・倒れるの直進ばかりになる）
+const SLAB_LENGTH = 10;                    // 直方体の長さの上限（長いほど、立ったときに奥を隠す）
+const INNER_LENGTH = [0.2, 0.5];           // 直方体が置く 2 色の色面の、中の四角の長さ（色面の長さに対する比）
+const ACCENT_CHANCE = 0.4;                 // 立方体が置いた色面に、差し色を置く確率
+
+// 碁盤目（Checkerboard）
+const GRID_CELL = 2;                       // 1 マスの 1 辺（u）＝ 走り手の 1 辺
+const GRID_CELLS = 16;                     // 盤の 1 辺のマスの数
+const GRID_NARROW = 12;                    // 縦長の画面での、短い辺のマスの数
+const GRID_LOOP = 0.6;                     // 列を塗る前に、2×2 マスを 1 周する確率
+const GRID_CLIMAX = 0.1;                   // 地のマスの残りがこの割合を切ったら、カメラを引いて全体を見せる
+
+// 赤青黄（Red Blue Yellow）
+const RBY_LINES = [2, 4];                  // 1 つの向きの線の数
+const RBY_GAP = 3;                         // 線と線、線と盤の縁のすき間の下限
+const RBY_THICK = [1, 2];                  // 太い線の数の上限（すき間が足りなければ太くしない）
+const RBY_WHITE = 0.6;                     // 白い区画が盤を占める割合の下限
+const RBY_FIELD_COUNT = [2, 4];            // 重鎮が置く色面の数（大重鎮の色面のほかに）
+const BIG_RATIO = 0.25;                    // 大重鎮の 1 辺（盤の短い辺に対する比）
+const BIG_THREE = 0.4;                     // 大重鎮の色面の長い辺を、1 辺の 3 倍にする確率（残りは 2 倍）
+const RBY_GRAY = 0.3;                      // 灰も加えて 4 色にしようとする確率（色面を 3 つ置ける盤は少ないので、実際に出るのは 1 割ほど）
+const BIG_COLORS = [RED, RED, RED, BLUE, YELLOW];   // 大重鎮の色面の色（赤が多い）
+
+// 強度の段（シーンごと）。runners・heavies は盤に同時にいる上限、beat は 1 拍の秒数、playful は小さな走り手のうち、はしゃぎ屋の割合（残りは几帳面）。
+// 重鎮やはしゃぎ屋のいないシーンには、その項目がない。どの段でも、描き始めから完成までが、平均で 2 分以内に収まるようにする
+const BOOGIE_LEVELS = [
+  { runners: 5, heavies: 2, beat: 0.44, playful: 0.2 },
+  { runners: 6, heavies: 2, beat: 0.43, playful: 0.3 },
+  { runners: 6, heavies: 2, beat: 0.4, playful: 0.35 },
+  { runners: 9, heavies: 2, beat: 0.35, playful: 0.5 },
+  { runners: 12, heavies: 3, beat: 0.3, playful: 0.65 },
+];
+const GRID_LEVELS = [
+  { runners: 3, beat: 0.4 },
+  { runners: 4, beat: 0.37 },
+  { runners: 4, beat: 0.34 },
+  { runners: 6, beat: 0.3 },
+  { runners: 8, beat: 0.26 },
+];
+const RBY_LEVELS = [
+  { runners: 5, heavies: 2, beat: 0.52 },
+  { runners: 6, heavies: 2, beat: 0.51 },
+  { runners: 6, heavies: 2, beat: 0.5 },
+  { runners: 7, heavies: 2, beat: 0.44 },
+  { runners: 8, heavies: 3, beat: 0.38 },
+];
+const INITIAL_LEVEL = 2;
+
+// 拍と動き
+const SECTION_BARS = 4;                    // 全員が表拍でそろう時間と、細かく刻む時間を、この小節数ごとに入れ替える
+const CALL_BARS = [1, 2];                  // 縦横の掛け合い。キメからの 1 区切り（KIME_BARS）のうち、始まる小節と、続く小節の数
+const KIME_BARS = 8;                       // この小節数ごとに、全員でそろって着地する（キメ）
+const KIME_LIFT = 1;                       // キメで転がりながら浮く高さ（箱の 1 辺に対する比。重鎮は浮かない）
+const KIME_REST = 2;                       // キメの着地のあと、全員が止まっている刻みの数
+const FINALE_LINES = 3;                    // 最後に残し、同時に引き終える線の数（強度 1 段目の走り手の数を超えない）
+const HUSH_PULSES = 8;                     // 最後のマスの前に、全員が止まって待つ刻みの数の下限（そのあとの最初の小節の頭で着地する）
+const FINALE_HOP = { height: 1.5, length: 2 };   // 最後のマスの着地で、走り手の全員がその場で跳ねる高さ（u）と刻みの数
+const FIXER_PAUSE = 2;                     // 直しの黒箱が、盤の外で止まってから跳ねるまでの刻みの数
+const FINALE_REST = 4;                     // 最後のマスの着地から、去り始めるまでの刻みの数
+const FINALE_LEFT = 36;                    // 線の残りが、合わせてこのマス数以下になったら、カメラを引いて全体を見せる
+const TURN_CHANCE = 0.2;                   // 行く手に引く所が残っているときに、交差点で曲がる確率
+const JUMP_CHANCE = 0.15;                  // はしゃぎ屋が、1 歩のかわりに跳ぶ確率
+const JUMP_HEIGHT = 1.5;                   // 跳ぶ高さ（u）
+const BUMP_RANGE = 5;                      // 重鎮の着地で跳ねる走り手の、重鎮のふちからの距離
+const BUMP_HOP = { height: 0.5, length: 1.1 };   // 跳ねる高さ（u）と刻みの数
+const STUCK_TRIES = 48;                    // 走り手が続けてこの回数だけ進めなかったら、重鎮のほかの箱と重なってもすれ違わせる
+const GRAY_ADD = 0.5;                      // 走り手の黄の 1 面を灰に替える確率
+const GRAY_SWAP = 0.3;                     // 走り手の赤か青を灰に替える確率（両方が起こると、灰が 2 面になる）
+
+// 一巡
+const OPENING_CELLS = 4;                   // 起動時とシーン切替で、このマス数まで引いた所から見せる（白い床だけの画面は、止まって見える）
+const INTRO_STEP = 10;                     // 描き始めに走り手を 1 個ずつ増やす間隔（秒）。最初は 2 個
+const HEAVY_PROGRESS = 0.15;               // 線がこの割合まで引けたら、重鎮が入ってくる
+const HOLD_SECONDS = 5;                    // 仕上がった絵を眺める間（秒。盤の上に箱がいなくなってから数える）
+const PULL_SECONDS = 9;                    // 絵が次の絵の 1 マスになるまで引く時間（秒）
+const TILE_SETTLE = 0.12;                  // 引き終わりの、縮んだ四角を床に付いた 1 マスの色へ溶かす時間（引く時間に対する比）
+const TILE_FADE = [9, 1.6];                // 縮む絵の大きさ（次の盤の u）がこの範囲のあいだに、1 色の四角へ寄せる
+
+// カメラ
+const VIEW_TILT = 15 * Math.PI / 180;      // 真上からの傾き
+const MARGIN = 2.5;                        // 盤のまわりの余白
+const ENTRY_MARGIN = 12;                   // 箱が出入りする所の、盤のふちからの距離の下限（中景は盤の外も写すので、全景の画面のすぐ外では見えてしまう）
+const DRIFT = 0.35;                        // 俯瞰（全景と中景）の平行移動の振れ幅
+const WIDE_SECONDS = 9;                    // 1 回の全景でいる時間（秒）
+const FOLLOW_SECONDS = 16;                 // 1 回の中景で箱を追う時間（秒）
+// 中景の構図。順に使う。scale は画面に入る長さ（全景に対する比）、tilt は真上からの傾き、az は方位（度。0 で正面、正で右から見る）
+const FOLLOW_VIEWS = [
+  { scale: 0.42, tilt: 40, az: 22 },
+  { scale: 0.58, tilt: 28, az: -14 },
+  { scale: 0.52, tilt: 34, az: 18 },
+  { scale: 0.46, tilt: 44, az: -26 },
+];
+const FOLLOW_SWEEP = 12;                   // 1 回の中景のあいだに、ゆっくり回り込む角度（度）
+const FOLLOW_REACH = 0.75;                 // 構図の中心を、盤の中央から箱のほうへずらす割合（1 で箱が画面の中央）
+const FOLLOW_EASE = 1.4;                   // 中景・全景へ移るときと、箱を追うときの遅れ（秒）
+const CLOSE_TILT = 50 * Math.PI / 180;     // 寄りの傾き
+const CLOSE_HEIGHT = 13;                   // 寄りで画面の短い辺に入る長さ
+const CLOSE_WAIT = [22, 40];               // 寄りの間隔（秒）
+const CLOSE_PROGRESS = 0.2;                // 線がこの割合まで引けてから寄る（始めは、寄っても白い床しか写らない）
+const CLOSE_MOVE = 1.6;                    // 寄る・戻る動きの時間（秒）
+const CLOSE_FOLLOW = 0.6;                  // 寄りで、角から箱のほうへ構図の中心をずらす割合（0 で角に止める）
+const CLOSE_EASE = 0.5;                    // 寄りで箱を追う遅れ（秒）
+const CLOSE_SWEEP = 30 * Math.PI / 180;    // 寄りのあいだに回り込む角度（CLOSE_MAX 秒ぶん）
+const CLOSE_AHEAD = [4, 9];                // 寄る相手が角まで残している歩数
+const CLOSE_MAX = 9;                       // 角を曲がらないまま寄り続ける上限（秒）
+
+// 油彩
+const OIL_STRENGTH = 0.22;                 // 床に付いた色の、筆の跡の強さ（0 で平らな色）
+
+// 影
+const SHADOW_SOFT = 0.34;                  // 影のぼけの幅（箱の短い辺に対する比）
+const SHADOW_ALPHA = 0.42;
+const BLANK_SHADOW = 0.5;                  // 透ける箱（重鎮と差し色の箱）の影の濃さ（走り手の影を 1 とする）
+
+// シーン。時代順に並べる。follow は中景の構図（FOLLOW_VIEWS と同じ書き方）、sweep は 1 回の中景で回り込む角度（度）、
+// close は寄る相手（'corner': 角を曲がる走り手、'heavy': 塗った面を下ろす重鎮、null: 寄らない）、opening は起動時とシーン切替で、見せずに描いておくマスの数
+const SCENES = [
+  { name: 'Checkerboard', kind: 'grid', levels: GRID_LEVELS, sweep: FOLLOW_SWEEP, close: null, opening: 16,
+    follow: [{ scale: 0.72, tilt: 34, az: 18 }, { scale: 0.8, tilt: 26, az: -14 }, { scale: 0.68, tilt: 40, az: 22 }, { scale: 0.76, tilt: 30, az: -20 }] },
+  { name: 'Red Blue Yellow', kind: 'rby', levels: RBY_LEVELS, sweep: 0, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
+    follow: [{ scale: 0.5, tilt: 34, az: 0 }, { scale: 0.62, tilt: 26, az: 0 }, { scale: 0.55, tilt: 40, az: 0 }, { scale: 0.66, tilt: 30, az: 0 }] },
+  { name: 'Broadway', kind: 'boogie', levels: BOOGIE_LEVELS, sweep: FOLLOW_SWEEP, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
+    follow: FOLLOW_VIEWS },
+];
+
+// 描画
+const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };   // 解像度の倍率の上限（描く物が少ないので、スマホでも下げない）
+
+// ---- ユーティリティ ----
+// 向きは 0: 右、1: 下（画面の手前）、2: 左、3: 上。盤の座標は x が右、z が下
+const DX = [1, 0, -1, 0], DZ = [0, 1, 0, -1];
+const back = (d) => (d + 2) % 4;
+const DOWN = 4, UP = 5;                    // 面の番号。0〜3 は、その向きを向いた側面
+const shuffle = (a) => {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = randInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+const smooth = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
+const mix = (a, b, t) => a + (b - a) * t;
+const arc = (t) => 4 * t * (1 - t);        // 跳ねる高さ。0 → 1 → 0 の放物線
+// 床の上の長方形 { x, z, w, h } どうしが重なるか
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.z < b.z + b.h && b.z < a.z + a.h;
+
+// ---- シェーダー ----
+const NOISE = `
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+const WEAVE = `
+varying vec2 vWorld;
+uniform vec4 weaveFrame;   // 布目の原点・1 単位の糸の数・濃さ
+// 床全体の布目の、明るさのむら（平均がおよそ 0）。縦横に走る糸の太さのむらに、糸が交互に浮き沈みする凹凸を足す。1 画素に近い細かさになったら消す
+float weaveHeight() {
+  vec2 t = (vWorld - weaveFrame.xy) * weaveFrame.z;
+  float yarns = noise(vec2(t.x * 0.12, t.y)) + noise(vec2(t.x, t.y * 0.12) + 31.0) - 1.0;
+  vec2 bump = sin(3.14159 * t);
+  vec2 pixel = fwidth(t);
+  return weaveFrame.w * (0.6 * yarns + 0.3 * bump.x * bump.y) * (1.0 - smoothstep(0.15, 0.35, max(pixel.x, pixel.y)));
+}
+`;
+const FLOOR_FRAG = `
+uniform vec3 color;
+${NOISE}${WEAVE}
+void main() {
+  gl_FragColor = vec4(color * (1.0 + ${WEAVE_ON_FLOOR} * weaveHeight()), 1.0);
+  #include <colorspace_fragment>
+}`;
+// 盤。1 マス 1 テクセルのテクスチャを、拡大ではマスの境目だけを 1 画素ぼかして読み、縮小ではミップマップで読む
+const BOARD_VERT = `
+varying vec2 vUv;
+varying vec2 vWorld;
+void main() { vUv = uv; vWorld = (modelMatrix * vec4(position, 1.0)).xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const BOARD_FRAG = `
+uniform sampler2D map;
+uniform sampler2D edgeMap;   // マスのふち（碁盤目）。rgb が色、a が幅と、ふちに当たる辺
+uniform vec3 flatColor;   // 縮みきったときの色
+uniform float flatness;   // 0: 絵のまま、1: flatColor だけ
+uniform vec4 canvas;      // 画布の範囲（テクセル。左・上・右・下）
+uniform vec3 canvasTint;  // 画布の色の付いていない所に足す色（床より暗いので負）
+uniform vec2 canvasEdge;  // 縁のかすれの幅・布目を見せる度合い
+uniform float opacity;
+varying vec2 vUv;
+
+${NOISE}${WEAVE}
+// 絵の具の厚み（0〜1）。p.x は筆を動かした向き、p.y は筆の幅の向き。1 画素より細かい毛の跡は、pixel（1 画素の幅）に応じて消す
+float thickness(vec2 p, float pixel) {
+  float bend = 0.25 * noise(p * vec2(0.9, 0.7));   // 筆の運びのゆれ
+  vec2 q = vec2(p.x, p.y + bend);
+  float broad = noise(q * vec2(0.8, 4.0));
+  float bristle = mix(0.5, noise(q * vec2(1.6, 13.0) + 17.0), 1.0 - smoothstep(0.03, 0.09, pixel));
+  return 0.55 * broad + 0.45 * bristle;
+}
+// 床に付いた色 c に、筆の跡を付ける。brush は stamp が詰めた値
+vec3 paintOil(vec3 c, vec2 p, int brush) {
+  float size = float(brush & 7);                  // 押した面の短い辺
+  if (size < 0.5) return c;
+  vec2 q = ((brush & 8) != 0 ? p.xy : p.yx) / size + float(brush >> 4) * vec2(7.3, 3.1);
+  float pixel = max(fwidth(p.x), fwidth(p.y)) / size;
+  float amount = ${OIL_STRENGTH} * (1.0 - smoothstep(0.12, 0.4, pixel));
+  float h = thickness(q, pixel);
+  float slope = thickness(q + vec2(0.0, 0.035), pixel) - h;   // 筆の溝に当たる光
+  return c * (1.0 + amount * (0.34 * (h - 0.5) + 0.75 * slope)) + amount * 0.05 * max(slope, 0.0);
+}
+
+// 画布の範囲か（0〜1）。左右の縁は刷毛の毛先、上下の縁は刷毛の腹で、外側へ不揃いにはみ出す。布の糸の高い所に色が残る
+float canvasCover(vec2 p, float yarn) {
+  vec2 side = step(0.5 * (canvas.xy + canvas.zw), p);   // 左右・上下のどちらの縁に近いか
+  vec2 beyond = max(canvas.xy - p, p - canvas.zw);      // 縁から外へ出た距離
+  vec2 rag = vec2(0.5 * noise(vec2(p.y * 1.1, side.x * 9.0)) + 0.5 * noise(vec2(p.y * 6.0, side.x * 9.0 + 4.0)),
+    0.8 * noise(vec2(p.x * 0.5, side.y * 9.0 + 20.0)) + 0.2 * noise(vec2(p.x * 3.0, side.y * 9.0 + 24.0)));
+  vec2 soft = fwidth(p) + 0.25 * canvasEdge.x;
+  vec2 cover = clamp((canvasEdge.x * (rag + yarn) - beyond) / soft + 0.5, 0.0, 1.0);
+  cover = mix(cover, vec2(1.0), step(beyond, vec2(0.0)) * step(0.001, canvasEdge.x));   // 盤の中は必ず塗る
+  return cover.x * cover.y;
+}
+
+void main() {
+  vec2 size = vec2(textureSize(map, 0));
+  vec2 p = vUv * size;
+  vec2 w = min(fwidth(p), 1.0);
+  vec2 seam = floor(p + 0.5);
+  vec2 q = seam + clamp((p - seam) / max(w, 1e-5), -0.5, 0.5);
+  vec3 c = textureGrad(map, q / size, dFdx(vUv), dFdy(vUv)).rgb;
+  int brush = int(texelFetch(map, ivec2(p), 0).a * 255.0 + 0.5);
+  c = paintOil(c, p, brush);
+  // 面のふち。テクセルの、ふちに当たる辺からの距離で描き、1 画素より細くなったら消す
+  vec4 e = texelFetch(edgeMap, ivec2(p), 0);
+  int bits = int(e.a * 255.0 + 0.5);
+  vec2 f = fract(p);
+  vec4 gap = vec4(1.0 - f.x, 1.0 - f.y, f.x, f.y) + 9.0 * (1.0 - vec4(bits & 1, (bits >> 1) & 1, (bits >> 2) & 1, (bits >> 3) & 1));
+  float px = max(w.x, w.y);
+  float rim = float(bits >> 4) * ${EDGE_UNIT} - min(min(gap.x, gap.y), min(gap.z, gap.w));
+  c = mix(c, e.rgb, clamp(rim / max(px, 1e-5) + 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.2, 0.5, px)));
+  // 画布。白い所だけを明るくする（絵の具の色は変えない）
+  float yarn = weaveHeight();
+  float bare = smoothstep(0.6, 0.85, min(c.r, min(c.g, c.b))) * float((brush & 7) == 0);
+  c += canvasTint * bare;
+  c *= 1.0 + mix(${WEAVE_ON_PAINT}, mix(${WEAVE_ON_FLOOR}, 1.0, canvasEdge.y), bare) * yarn;
+  gl_FragColor = vec4(mix(c, flatColor, flatness), opacity * canvasCover(p, yarn * 5.0));
+  #include <colorspace_fragment>
+}`;
+// 接地の影。箱を真下に写した長方形 halfSize のまわりを、soft の幅でぼかす
+const SHADOW_VERT = `
+uniform vec2 halfSize;
+uniform float soft;
+varying vec2 vPos;
+void main() {
+  vPos = position.xz * 2.0 * (halfSize + soft);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(vPos.x, 0.0, vPos.y, 1.0);
+}`;
+const SHADOW_FRAG = `
+uniform vec2 halfSize;
+uniform float soft;
+uniform float alpha;
+varying vec2 vPos;
+void main() {
+  float d = length(max(abs(vPos) - halfSize, 0.0)) / soft;
+  float k = clamp(1.0 - d, 0.0, 1.0);
+  gl_FragColor = vec4(vec3(0.13, 0.13, 0.16), alpha * k * k);
+}`;
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(FLOOR_COLOR);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 40, 160);
+const CAMERA_DISTANCE = 100;
+
+// 上面の明るさがちょうど 1 になる光。床に付いた色と、上面の色が同じに見える（three.js の拡散反射は π で割られる）
+scene.add(new THREE.AmbientLight(0xffffff, SIDE_SHADE * Math.PI));
+const topLight = new THREE.DirectionalLight(0xffffff, (1 - SIDE_SHADE) * Math.PI);
+topLight.position.set(0, 1, 0);
+const frontLight = new THREE.DirectionalLight(0xffffff, FRONT_LIGHT * Math.PI);
+frontLight.position.set(0.4, 0, 1);
+scene.add(topLight, frontLight);
+
+// 描いている盤と、縮んでいく前の盤
+const world = new THREE.Group();
+const oldWorld = new THREE.Group();
+scene.add(world, oldWorld);
+
+// ---- 状態 ----
+let sceneIndex = 0;
+let era = SCENES[0];                       // いまのシーン
+let level = INITIAL_LEVEL;                 // 強度の段。拍の速さは次の小節の頭で beatSeconds に移す
+const tier = () => era.levels[level];      // いまのシーンの、いまの段
+let beatSeconds = tier().beat;
+let clock = 0;                             // 時刻（刻み）
+let pulse = 0;                             // 処理し終えた刻み
+let board = null;                          // いまの盤（makeBoard の戻り値）
+let cubes = [];
+let phase = 'draw';                        // 'draw' 描く → 'leave' 出ていく → 'hold' 眺める → 'pull' 引く
+let phaseTime = 0;                         // phase が始まってからの秒数
+let callUntil = 0;                         // この刻みまで、縦横の掛け合い
+let restUntil = 0;                         // この刻みまで、全員が止まる
+let pull = null;                           // 引いている間の { old: 前の盤, scale: 縮める比, stamped: 縮んだ絵が溶ける 1 マスを置いたか, ほかは pullTile の戻り値 }
+let close = null;                          // 寄っている間の { x, z, az: 角（重鎮なら下ろす所）の位置と方位, look: 構図の中心, cube: 相手, heavy: 相手が重鎮か, t: 秒数, hold: 曲がって（下ろして）からの秒数, e: 寄り具合 0〜1, out: 戻り中か }
+let closeWait = 0;                         // 次に寄るまでの秒数
+let canvasGlow = CANVAS_DRAW;              // いまの盤の画布の強さ
+let drift = 0;                             // 俯瞰の平行移動の位相
+let shot = null;                           // 俯瞰の構図 { n: 何番目か（偶数なら中景、奇数なら全景）, t: 秒数, cube: 追う相手 }
+let gridDark = false;                      // 碁盤目で、いまの盤が暗い組か（巡ごとに替える）
+let look = null;                           // 俯瞰のいまの位置 { x, z: 盤の中心からのずれ, zoom: 全景に対する比の対数, tilt: 傾き, az: 方位, v: それぞれの速さ }
+
+// ---- 骨組み ----
+// 線: { h: 横線か, pos: 幅の方向の位置, w: 幅, a, b: 長さの方向の範囲 [a, b), stops: T 字で止まるか, met: ほかの線が突き当たるか }
+// 盤: { W, H, lines, fields, lineH, lineV: マスごとの線, paint: マスごとの色, brush: マスごとの筆の跡, edge: マスごとのふち（碁盤目だけ）, done: 引き終えたか,
+//   changed: 描き直しが要るか, finale: 最後に残す線の一覧, palette: 色の一覧, colors: その THREE.Color }
+//   碁盤目はさらに { d0: 走り手の進む向き, bands: 帯の一覧 [lo, hi)（進む向きに垂直な、マスの番号）, sent: 帯に走り手を送ったか, dark: 暗い組か }
+//   赤青黄はさらに { big: 大重鎮の色面, repair: 大重鎮が消す細い線（直しの黒箱が引き直す）, bigGo: 大重鎮が盤に入ってよいか }
+// 色面: { x, z, w, h, s: 短い辺, n: 長さ ÷ 短い辺, across: 横に長いか, color, slab: 直方体が 1 回で置くか, left: 塗った面を下ろす残りの回数,
+//   sent: 箱を送ったか, inner: 中の四角（slab だけ）, base: 下に敷く色面（1 マスの差し色だけ）}
+//   赤青黄の色面はさらに { dIn: 箱が盤に入る向き }、大重鎮の色面は { big: true }、消えた線は { repair: true, line: その線 }
+const cellAt = (b, x, z) => z * b.W + x;
+const isOnBoard = ({ x, z, w, h }) => x >= 0 && z >= 0 && x + w <= board.W && z + h <= board.H;
+const inBoard = (x, z) => isOnBoard({ x, z, w: 1, h: 1 });
+
+// 長さ length に幅 widths の線を不揃いに並べ、位置の一覧を返す。うまく収まらなければ null
+function placeLines(length, widths) {
+  const total = length - widths.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < 200; i++) {
+    const gaps = Array.from({ length: widths.length + 1 }, () => pick(GAPS));
+    if (gaps.reduce((a, b) => a + b, 0) !== total) continue;
+    if (gaps.some((g, k) => k >= 2 && g === gaps[k - 1] && g === gaps[k - 2])) continue;   // 等間隔を続けない
+    // 間隔に差をつける。寄り集まる所は線と線の間（両端の余白を除く）、広く空く所は端の余白でもよい
+    if (Math.min(...gaps.slice(1, -1)) > TIGHT_GAP || Math.max(...gaps) < WIDE_GAP) continue;
+    let x = 0;
+    const at = widths.map((w, k) => { x += gaps[k]; const p = x; x += w; return p; });
+    if (at.some((p, k) => p <= length / 2 && p + widths[k] >= length / 2)) continue;   // 中央には置かない
+    return at;
+  }
+  return null;
+}
+
+// 色面の候補。隣り合う平行な線の間を短い辺でぴったり埋める、s × ns の長方形
+function fieldCandidates(b) {
+  const out = [];
+  const isLine = (x, z) => b.lineH[cellAt(b, x, z)] || b.lineV[cellAt(b, x, z)];
+  for (const across of [true, false]) {   // true: 横に長い
+    const [L, M] = across ? [b.W, b.H] : [b.H, b.W];
+    const line = (u, v) => (across ? isLine(u, v) : isLine(v, u));
+    for (let s = FIELD_SIZE[0]; s <= FIELD_SIZE[1]; s++) {
+      for (let v = 1; v + s < M; v++) {
+        // 両脇が線で、中が空いている所の続き
+        const open = (u) => {
+          if (!line(u, v - 1) || !line(u, v + s)) return false;
+          for (let k = 0; k < s; k++) if (line(u, v + k)) return false;
+          return true;
+        };
+        for (let u = 0; u < L; u++) {
+          if (!open(u)) continue;
+          let end = u;
+          while (end < L && open(end)) end++;
+          const n = Math.min(4, Math.floor((end - u) / s));
+          if (n >= 2) {
+            const count = randIntIn([2, n]);
+            const from = Math.random() < 0.5 ? u : end - count * s;   // どちらかの端に寄せ、余りは白く残す
+            out.push({ s, n: count, across, x: across ? from : v, z: across ? v : from,
+              w: across ? count * s : s, h: across ? s : count * s });
+          }
+          u = end;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// 長方形 f の色と違う色を選ぶ
+const otherColor = (f) => pick([YELLOW, RED, BLUE, GRAY].filter((c) => c !== f.color));
+const center = (f) => [f.x + f.w / 2, f.z + f.h / 2];
+// 長方形どうしのすき間
+const gapBetween = (p, q) => Math.max(p.x - q.x - q.w, q.x - p.x - p.w, p.z - q.z - q.h, q.z - p.z - p.h);
+
+function chooseFields(b) {
+  const want = randIntIn(FIELD_COUNT);
+  const fields = [];
+  for (const f of shuffle(fieldCandidates(b)).sort((p, q) => q.w * q.h - p.w * p.h)) {
+    if (fields.length >= want) break;
+    const [x, z] = center(f);
+    if (!fields.length && Math.hypot(x / b.W - 0.5, z / b.H - 0.5) < 0.2) continue;   // いちばん大きな色面は中心から外す
+    if (fields.some((o) => gapBetween(f, o) < 1)) continue;
+    // 同じ色は近くに置かず、使った数の少ない色を選ぶ
+    const used = (c) => fields.filter((o) => o.color === c).length;
+    f.color = shuffle([YELLOW, RED, BLUE]).filter((c) => !fields.some((o) => o.color === c && gapBetween(f, o) < 10)).sort((p, q) => used(p) - used(q))[0];
+    if (f.color === undefined) continue;
+    fields.push(f);
+  }
+  return fields.length >= FIELD_COUNT[0] ? fields : null;
+}
+
+// 2 色の色面の、中の四角 { x, z, w, h, color }。まわりを 1 マス以上あける
+function innerRect(f) {
+  const place = (from, size, inner) => from + 1 + randInt(size - inner - 1);
+  const across = f.s > 3 ? randIntIn([1, 2]) : 1, along = Math.round(f.s * f.n * randIn(INNER_LENGTH));
+  const [w, h] = f.across ? [along, across] : [across, along];
+  return { x: place(f.x, f.w, w), z: place(f.z, f.h, h), w, h, color: otherColor(f) };
+}
+
+// 線 lines を引いた、まだ何も塗っていない W × H の盤
+function emptyBoard(W, H, lines) {
+  const b = { W, H, lines, fields: [], finale: [], lineH: new Array(W * H).fill(null), lineV: new Array(W * H).fill(null),
+    paint: new Int8Array(W * H).fill(BLANK), brush: new Uint8Array(W * H), edge: new Uint32Array(W * H), done: new Uint8Array(W * H) };
+  for (const l of lines) {
+    for (let k = l.a; k < l.b; k++) for (let i = 0; i < l.w; i++) (l.h ? b.lineH : b.lineV)[l.h ? cellAt(b, k, l.pos + i) : cellAt(b, l.pos + i, k)] = l;
+  }
+  return b;
+}
+
+// 線が覆うマスの数
+const lineArea = (b) => b.lineH.filter((l, i) => l || b.lineV[i]).length;
+
+// 線 l を、partners（端まで届く細い線）のどれかに突き当てて T 字で止める。ちょうどよい長さにできなければ false
+function stopAtLine(l, partners) {
+  const length = l.b;
+  const ends = partners.flatMap((o) => [{ o, a: 0, b: o.pos }, { o, a: o.pos + 1, b: length }])
+    .filter((e) => e.b - e.a > length * 0.3 && e.b - e.a < length * 0.9);
+  if (!ends.length) return false;
+  const { o, a, b } = pick(ends);
+  Object.assign(l, { a, b, stops: true });
+  o.met = true;
+  return true;
+}
+
+// ブロードウェイの盤。条件に合う骨組みにならなければ null
+function boogieBoard(narrow) {
+  const H = randIntIn(BOARD_SIZE) * 2;
+  const W = narrow ? randIntIn(BOARD_NARROW) * 2 : H + (Math.random() < WIDE_CHANCE ? randIntIn([2, 4]) * 2 : 0);
+  const nv = randIntIn(narrow ? LINE_COUNT_NARROW : LINE_COUNT), nh = randIntIn(LINE_COUNT);
+  const widths = new Array(nv + nh).fill(1);
+  for (let i = randIntIn([1, 2]); i > 0; i--) widths[randInt(widths.length)] = 2;   // 太い線
+  const xs = placeLines(W, widths.slice(0, nv)), zs = placeLines(H, widths.slice(nv));
+  if (!xs || !zs) return null;
+
+  const make = (h) => (pos, i) => ({ h, pos, w: widths[h ? nv + i : i], a: 0, b: h ? W : H });
+  const vs = xs.map(make(false)), hs = zs.map(make(true));
+  const lines = [...vs, ...hs];
+  // T 字で止める線。止める相手は、端まで届く細い線にする
+  for (const l of lines) l.stops = l.w === 1 && Math.random() < T_CHANCE;
+  for (const l of lines.filter((o) => o.stops)) l.stops = stopAtLine(l, (l.h ? vs : hs).filter((o) => o.w === 1 && !o.stops));
+
+  const b = emptyBoard(W, H, lines);
+  b.fields = chooseFields(b);
+  if (!b.fields || lineArea(b) + b.fields.reduce((sum, f) => sum + f.w * f.h, 0) > W * H * MAX_COVER) return null;
+
+  // 最後に残す線。ほかの線が突き当たらない、短い線
+  b.finale = lines.filter((l) => l.w === 1 && !l.met).sort((p, q) => (p.b - p.a) - (q.b - q.a)).slice(0, FINALE_LINES);
+  if (b.finale.length < FINALE_LINES || lines.filter((l) => l.w === 1 && !l.stops && !b.finale.includes(l)).length < 3) return null;
+
+  for (const f of b.fields.slice()) {
+    f.slab = f.n * f.s <= SLAB_LENGTH && Math.random() < SLAB_CHANCE;
+    f.left = f.slab ? 1 : f.n;
+    if (f.slab) f.inner = innerRect(f);
+    else if (Math.random() < ACCENT_CHANCE) {
+      b.fields.push({ s: 1, n: 1, x: f.x + randIntIn([1, f.w - 2]), z: f.z + randIntIn([1, f.h - 2]), w: 1, h: 1,   // ふちに置くと、脇の線に紛れる
+        color: otherColor(f), left: 1, base: f });
+    }
+  }
+  return b;
+}
+
+function makeBoard() {
+  const narrow = innerWidth / innerHeight < 0.8;
+  for (;;) {
+    const b = era.kind === 'grid' ? gridBoard(narrow) : era.kind === 'rby' ? rbyBoard(narrow) : boogieBoard(narrow);
+    if (!b) continue;
+    b.palette = era.kind === 'grid' ? (b.dark ? GRID_DARK : GRID_LIGHT) : era.paints;
+    b.colors = b.palette.map(toLinear);
+    return b;
+  }
+}
+
+// 碁盤目の盤。骨組みは作らず、どのマスも塗る。走り手はみな同じ側から入り、帯を 1 本ずつ受け持つ
+function gridBoard(narrow) {
+  gridDark = !gridDark;
+  const nx = narrow ? GRID_NARROW : GRID_CELLS, nz = GRID_CELLS;
+  const b = emptyBoard(nx * GRID_CELL, nz * GRID_CELL, []);
+  const d0 = randInt(4), across = DX[d0] ? nz : nx;
+  const n = Math.min(tier().runners, Math.floor(across / 2));   // 帯が 1 マス幅だと曲がれず、同じ柄を繰り返す
+  const bands = Array.from({ length: n }, (_, i) => [Math.round(i * across / n), Math.round((i + 1) * across / n)]);
+  return Object.assign(b, { d0, bands, sent: bands.map(() => false), dark: gridDark });
+}
+
+// 赤青黄の盤。いちばん大きな色面を、盤の角に、長い辺を x の向きに置いた形で作り、最後に回して裏返す。
+// 色面は、短い辺が盤の縁に、長い辺の片側が細い線に接し、幅は大重鎮の 1 辺より 1 狭い（大重鎮が下ろすと、その細い線が消える）。条件に合わなければ null
+function rbyBoard(narrow) {
+  const H = randIntIn(BOARD_SIZE) * 2;
+  const W = narrow ? randIntIn(BOARD_NARROW) * 2 : H + (Math.random() < WIDE_CHANCE ? randIntIn([2, 4]) * 2 : 0);
+  const flip = W < H || (W === H && Math.random() < 0.5);   // 長い辺を、盤の長い向きにそろえる
+  const [A, B] = flip ? [H, W] : [W, H];   // 回す前の盤の幅と奥行き
+  const S = Math.round(Math.min(W, H) * BIG_RATIO);
+  const k = A >= 3 * S + 2 * RBY_GAP + 2 && Math.random() < BIG_THREE ? 3 : 2;
+  const line = (h, pos, a = 0) => ({ h, pos, w: 1, a, b: h ? A : B });
+  const vs = [line(false, k * S)], hs = [line(true, S - 1)];   // 大きな色面を囲む 2 本。hs[0] が、消える細い線
+  // ほかの線。どの線とも、盤の縁とも RBY_GAP 以上あける。大きな色面の上には、細い線で止めて入れない
+  const hasRoom = (list, pos, length) => pos >= RBY_GAP && pos + 1 + RBY_GAP <= length
+    && list.every((o) => pos >= o.pos + 1 + RBY_GAP || pos + 1 + RBY_GAP <= o.pos);
+  const nv = randIntIn(RBY_LINES), nh = randIntIn(RBY_LINES);
+  for (let i = 0; i < 80 && (vs.length < nv || hs.length < nh); i++) {
+    const h = vs.length >= nv || (hs.length < nh && Math.random() < 0.5);
+    const [list, length] = h ? [hs, B] : [vs, A];
+    const pos = randInt(length);
+    if (hasRoom(list, pos, length)) list.push(line(h, pos, !h && pos < k * S ? S : 0));
+  }
+  if (vs.length < nv || hs.length < nh) return null;
+  // 太い線。消える細い線のほかの、端から端まで届く線から選ぶ（2u の走り手は曲がれず、線が途中で止まると、端を越えて塗ってしまう）
+  for (const l of shuffle([...vs, ...hs.slice(1)].filter((o) => o.a === 0)).slice(0, randIntIn(RBY_THICK))) {
+    if ((l.h ? hs : vs).every((o) => o === l || l.pos + 1 + RBY_GAP <= o.pos || l.pos >= o.pos + o.w + RBY_GAP)) l.w = 2;
+  }
+  // T 字。足した線のうち、ときどき、端まで届く細い線に突き当てて止める（大きな色面を囲む 2 本は止めない）
+  for (const l of [...vs.slice(1), ...hs.slice(1)]) {
+    if (l.w === 2 || l.a > 0 || l.met || Math.random() > T_CHANCE) continue;   // 突き当てられた線は、短くしない
+    stopAtLine(l, (l.h ? vs : hs).filter((o) => o.w === 1 && o.a === 0 && !o.stops));
+  }
+  // 区画（線で区切られた白い所）。どれも長方形になるので、左上の角から、線に当たるまで右と下へ広げる
+  const plan = emptyBoard(A, B, [...vs, ...hs]), regions = [];
+  const isWhite = (x, z) => x >= 0 && z >= 0 && x < A && z < B && !plan.lineH[cellAt(plan, x, z)] && !plan.lineV[cellAt(plan, x, z)];
+  for (let z = 0; z < B; z++) for (let x = 0; x < A; x++) {
+    if (!isWhite(x, z) || isWhite(x - 1, z) || isWhite(x, z - 1)) continue;
+    let w = 1, h = 1;
+    while (isWhite(x + w, z)) w++;
+    while (isWhite(x, z + h)) h++;
+    regions.push({ x, z, w, h });
+  }
+  // 先頭は、角にある大きな色面の区画。ほかの線に横切られていたら、やり直す
+  if (regions[0].w !== k * S || regions[0].h !== S - 1) return null;
+  // 重鎮が置ける区画。短い辺が重鎮の 1 辺で、長い辺がその 1〜3 倍（n）。重鎮は長い辺の向きにまっすぐ入る。
+  // 4 歩ごとに同じ面が下りるので、盤の縁から 4 - n 歩までに届く所なら、塗った面はほかに下りない
+  const entries = (g) => [g.x, g.z, A - g.x - g.w, B - g.z - g.h].map((gap, d) => ({ gap, d }))
+    .filter(({ gap, d }) => gap <= (4 - g.n) * g.s && (g.n === 1 || !!DX[d] === g.across)).map((e) => e.d);
+  const fits = regions.slice(1).map((g) => ({ ...g, s: Math.min(g.w, g.h), n: Math.max(g.w, g.h) / Math.min(g.w, g.h), across: g.w >= g.h }))
+    .filter((g) => g.s >= FIELD_SIZE[0] && g.s <= FIELD_SIZE[1] && Number.isInteger(g.n) && g.n <= 3 && entries(g).length);
+  // 仕上がりに赤・青・黄がそろうよう、大重鎮の色のほかの 2 色を重鎮に割り当てる。まれに灰も加えて 4 色にする。色の数だけ置けない盤は、やり直す
+  const bigColor = pick(BIG_COLORS);
+  const colors = [...shuffle([YELLOW, RED, BLUE].filter((c) => c !== bigColor)), ...(Math.random() < RBY_GRAY ? [GRAY] : [])];
+  if (fits.length < colors.length) return null;
+  const fields = shuffle(fits).slice(0, Math.max(colors.length, randIntIn(RBY_FIELD_COUNT)))
+    .map((f, i) => ({ ...f, color: colors[i] ?? pick([YELLOW, RED, BLUE]), dIn: pick(entries(f)), left: f.n }));
+  const covered = lineArea(plan) + [regions[0], ...fields].reduce((sum, f) => sum + f.w * f.h, 0);
+  if (covered > A * B * (1 - RBY_WHITE)) return null;
+
+  // 回して裏返す
+  const mx = Math.random() < 0.5, mz = Math.random() < 0.5;
+  const turn = ({ x, z, w, h }) => {
+    if (flip) [x, z, w, h] = [z, x, h, w];
+    return { x: mx ? W - x - w : x, z: mz ? H - z - h : z, w, h };
+  };
+  const turnLine = (l) => {
+    const r = turn(l.h ? { x: l.a, z: l.pos, w: l.b - l.a, h: l.w } : { x: l.pos, z: l.a, w: l.w, h: l.b - l.a });
+    const h = flip ? !l.h : l.h;
+    return { h, w: l.w, stops: !!l.stops, ...(h ? { pos: r.z, a: r.x, b: r.x + r.w } : { pos: r.x, a: r.z, b: r.z + r.h }) };
+  };
+  const turnDir = (d) => {
+    if (flip) d ^= 1;   // 右と下、左と上を入れ替える
+    return (DX[d] ? mx : mz) ? back(d) : d;
+  };
+  const b = emptyBoard(W, H, [...vs, ...hs].map(turnLine));
+  b.fields = fields.map((f) => ({ ...f, ...turn(f), dIn: turnDir(f.dIn) }));
+  b.big = { ...turn({ x: 0, z: 0, w: k * S, h: S }), s: S, n: k, color: bigColor, left: k, big: true, dIn: turnDir(0) };
+  b.repair = { ...turn({ x: 0, z: S - 1, w: k * S, h: 1 }), line: b.lines[vs.length], color: BLACK, left: k * S, repair: true };
+  b.fields.push(b.big, b.repair);
+  return b;
+}
+
+const lineDone = (l, k) => board.done[l.h ? cellAt(board, k, l.pos) : cellAt(board, l.pos, k)];
+// 線 l の上で、k の次から向き d の端までにある、引いていないマスの数
+function undoneAhead(l, k, d) {
+  const step = DX[d] + DZ[d];
+  let n = 0;
+  for (k += step; k >= l.a && k < l.b; k += step) if (!lineDone(l, k)) n++;
+  return n;
+}
+// 線 l の、引いていないマスの数
+function lineLeft(l) {
+  let n = 0;
+  for (let k = l.a; k < l.b; k++) if (!lineDone(l, k)) n++;
+  return n;
+}
+const linesLeft = () => board.lines.reduce((sum, l) => sum + lineLeft(l), 0);
+const areFieldsDone = () => board.fields.every((f) => f.left === 0);
+
+// ---- 画面の範囲 ----
+// 盤 b の全景の構図。x, z は中心、h は画面の縦に入る長さ、x0〜z1 は箱が出入りする範囲（全景で画面に入る床より狭くしない）
+function viewRect(b = board) {
+  const aspect = innerWidth / innerHeight;
+  const h = Math.max((b.H + 2 * MARGIN) * Math.cos(VIEW_TILT), (b.W + 2 * MARGIN) / aspect);
+  const x = b.W / 2, z = b.H / 2;
+  const hx = h * aspect / 2, hz = h / 2 / Math.cos(VIEW_TILT);
+  const rx = Math.max(hx, x + ENTRY_MARGIN), rz = Math.max(hz, z + ENTRY_MARGIN);
+  return { x, z, h, x0: x - rx, x1: x + rx, z0: z - rz, z1: z + rz };
+}
+// 高さ tall の物が rect の上にあるとき、画面の外か。傾けて見るので、画面の下に外れていても、高い物は頭が写る
+const isOutOfView = (rect, tall, v) => rect.x + rect.w <= v.x0 || rect.x >= v.x1
+  || rect.z + rect.h <= v.z0 || rect.z >= v.z1 + tall * Math.tan(VIEW_TILT);
+
+// ---- 箱 ----
+// { s: 1 辺（直方体では短い辺。1・2 は走り手と差し色の箱、3 以上は重鎮）, x, z: 左上のマス, w, h: 床に接する幅と奥行き, tall: 高さ, faces: 6 面の色, born: 現れた刻み,
+//   move: 転がっている途中の動き { d, cells: 進む歩数, to: 着地する所, slam: 浮き上がって落ちるか, start, end }, waited: 続けて進めなかった回数,
+//   hop: その場で跳ねる動き { at: 始まる刻み, height, length } }
+// 走り手はさらに { line, d: 引いている線と向き（盤の外へ出たら line は null）, turn: 寄りのために先に決めた、次に曲がる所 { d, line },
+//   playful: はしゃぎ屋か, exiting: 盤の外へ去る途中か, isFinale: 最後の線を引く者か }
+// 碁盤目の走り手はさらに { grid: true, d: 向き, band: 受け持つ帯の番号, foot: 着地する拍（0 か 1）, side: 列の中を進む向き, plan: 次の列へ出るまでの歩み, edges: 6 面のふち（edgeValue の値） }
+// 決まった道を通る箱（重鎮・差し色の箱・大重鎮・直しの黒箱）はさらに { inner: 中の四角（直方体だけ）, field: 色面, steps: 残りの道（転がる向きの一覧）, claim: 次に下りる所, paused: 塗った面を下ろす前に止まったか }
+//   赤青黄の重鎮は { backSteps: 戻る道の歩数 }、大重鎮は { big: true }、直しの黒箱は { fixer: true } も持つ
+// faces は [右, 下（手前）, 左, 上（奥）, 底, 上面] の順
+function rolled(f, d) {
+  const g = f.slice(), o = back(d);
+  g[DOWN] = f[d]; g[d] = f[UP]; g[UP] = f[o]; g[o] = f[DOWN];
+  return g;
+}
+// 向き d へまっすぐ進むと、床に付く 4 面がすべて同じ色になるか（休みの柄）
+const isRest = (f, d) => f[d] === f[DOWN] && f[UP] === f[DOWN] && f[back(d)] === f[DOWN];
+
+// 線を引く走り手の塗り分け。赤青黄では 6 面とも黒。ブロードウェイでは、黄 4 面・赤 1 面・青 1 面を基本に、ところどころを灰に替え、ok を満たす向きに置く
+function runnerFaces(ok) {
+  if (era.kind === 'rby') return new Array(6).fill(BLACK);
+  for (;;) {
+    const f = [RED, BLUE, YELLOW, YELLOW, YELLOW, YELLOW];
+    if (Math.random() < GRAY_ADD) f[2] = GRAY;
+    if (Math.random() < GRAY_SWAP) f[randInt(2)] = GRAY;
+    if (ok(shuffle(f))) return f;
+  }
+}
+
+// 向き d へ 1 回転がったあとの置き方
+function rollBox({ x, z, w, h, tall }, d) {
+  if (DX[d]) return { x: d === 0 ? x + w : x - tall, z, w: tall, h, tall: w };
+  return { x, z: d === 1 ? z + h : z - tall, w, h: tall, tall: h };
+}
+
+// 直方体の塗った面にある、中の四角 { color, at: 箱の中心から見た中心 [x, y, z], half: 各軸の長さの半分 } を、向き d へ 1 回転がす
+function rollInner({ color, at, half }, d) {
+  const turn = ([x, y, z], sign) => (DX[d] ? [DX[d] * y, sign * DX[d] * x, z] : [x, sign * DZ[d] * z, DZ[d] * y]);
+  return { color, at: turn(at, -1), half: turn(half, 1).map(Math.abs) };
+}
+
+const isStamper = (c) => !!c.steps;        // 決まった道を通る箱か
+const isHeavy = (c) => c.s > 2;            // 重鎮か大重鎮
+
+function addCube(props) {
+  cubes.push({ w: props.s, h: props.s, tall: props.s, move: null, waited: 0, born: -99, ...props });
+}
+
+// 箱 c が、床の上の rect に着地してよいか。重鎮と差し色の箱が次に下りる所（claim）には、外からは入らない。
+// passing なら、重鎮のほかとの重なりも claim も見ない（すれ違わせる）
+function isFree(c, rect, passing = false) {
+  return !cubes.some((o) => o !== c && (isHeavy(o) || !passing) && (overlaps(rect, o) || (o.move && overlaps(rect, o.move.to))
+    || (!passing && o.claim && overlaps(rect, o.claim) && !overlaps(c, o.claim))));
+}
+
+// 向き d へ転がり（cells が 2 なら跳び）始める。ふさがっていれば false
+function startMove(c, d, duration, cells = 1) {
+  const next = rollBox(c, d);
+  const to = cells === 2 ? rollBox(next, d) : next;
+  if (!isFree(c, to, !isHeavy(c) && c.waited >= STUCK_TRIES) || (cells === 2 && !isFree(c, next))) { c.waited++; return false; }
+  c.waited = 0;
+  // キメと最後のマスは、重鎮のほかが、浮き上がってから小節の頭に落ちる（最後のマスの前は、ほかの箱は止まっている）
+  const slam = !isHeavy(c) && pulse % 8 === 6 && duration === 2 && (inKime() || pulse < restUntil);
+  c.move = { d, cells, to, slam, start: pulse, end: pulse + duration };
+  return true;
+}
+
+// 着地。面を回し、底の色を床に付ける
+function land(c) {
+  const { d, cells, to } = c.move;
+  for (let i = 0; i < cells; i++) {
+    c.faces = rolled(c.faces, d);
+    if (c.edges) c.edges = rolled(c.edges, d);
+  }
+  if (c.inner) c.inner = rollInner(c.inner, d);
+  if (cells === 2) board.done[cellAt(board, c.x + DX[d], c.z + DZ[d])] = 1;   // 飛ばしたマスは白いまま残す
+  Object.assign(c, to);
+  c.move = null;
+  const color = c.faces[DOWN];
+  if (color !== BLANK && isOnBoard(c)) {
+    stamp(c, color, d, c.edges?.[DOWN]);
+    if (c.inner) {
+      const { at, half, color: innerColor } = c.inner;
+      stamp({ x: c.x + c.w / 2 + at[0] - half[0], z: c.z + c.h / 2 + at[2] - half[2], w: 2 * half[0], h: 2 * half[2] }, innerColor, d);
+    }
+  }
+  if (isHeavy(c)) {
+    const near = { x: c.x - BUMP_RANGE, z: c.z - BUMP_RANGE, w: c.w + 2 * BUMP_RANGE, h: c.h + 2 * BUMP_RANGE };
+    for (const o of cubes) if (!isHeavy(o) && overlaps(near, o)) o.hop = { at: pulse + 0.15, ...BUMP_HOP };
+  }
+}
+
+// 床に色を付ける。筆は、長い辺に沿って（正方形なら転がった向き d に沿って）動かしたように見せる。
+// edge は面のふち（edgeValue の値。0 でなし）。盤の外周に当たる辺には付けない
+function stamp({ x, z, w, h }, color, d, edge = 0) {
+  const along = w === h ? DX[d] !== 0 : w > h;
+  const brush = Math.min(w, h, 7) | (along ? 8 : 0) | randInt(16) << 4;   // 短い辺（1〜7）・横向きか・跡をずらす番号
+  for (let j = z; j < z + h; j++) for (let i = x; i < x + w; i++) {
+    const c = cellAt(board, i, j);
+    board.paint[c] = color;
+    board.brush[c] = brush;
+    board.done[c] = 1;
+    // ふちに当たる辺（0: 右、1: 下、2: 左、3: 上）
+    const sides = edge && ((i === x + w - 1 && i + 1 < board.W) | (j === z + h - 1 && j + 1 < board.H) << 1 | (i === x && i > 0) << 2 | (j === z && j > 0) << 3);
+    board.edge[c] = sides ? edge + sides : 0;
+  }
+  board.changed = true;
+}
+
+// 面のふちの値。色 hex と幅（EDGE_UNIT の何倍か）を詰める。下位 4 ビットは、stamp がふちに当たる辺を入れる
+const edgeValue = (hex, width) => hex * 256 + width * 16;
+
+// ---- 拍 ----
+const inKime = () => Math.floor(pulse / 8) % KIME_BARS === KIME_BARS - 1;
+// 縦横の掛け合い
+const inCall = () => pulse >= callUntil - 8 * CALL_BARS[1] && pulse < callUntil && phase === 'draw';
+// キメのとき（続けては行わない）、これから線を引く走り手が縦横どちらにもいれば、掛け合いを決め、始まるまでに全景へ引く
+// （片方しかいないと、着地のない拍ができる。残りが 4 マス以下の者は、途中でいなくなるので数えない）
+function startCall() {
+  if (era.kind !== 'boogie' || close || pulse % (8 * KIME_BARS) || pulse < callUntil + 8 * KIME_BARS) return;
+  const on = cubes.filter((c) => !isStamper(c) && c.s === 1 && isOnBoard(c) && undoneOnWay(c) > 4);
+  const across = on.filter((c) => DX[c.d]).length;
+  if (!across || across === on.length) return;
+  callUntil = pulse + 8 * (CALL_BARS[0] + CALL_BARS[1]);
+  if (isFollowing()) nextShot();
+  else shot.t = 0;
+}
+// この刻みに、箱 c が向き d へ転がり始めるなら、かける刻みの数。始めないなら 0
+function stepDuration(c, d) {
+  const q = pulse % 8;
+  if (c.big) return pulse % 16 === 8 ? 8 : 0;   // 大重鎮は 2 小節に 1 歩。1 小節かけて転がり、小節の頭に着地する
+  if (isHeavy(c)) return isLogRoll(c, d) ? (q % 4 === 0 ? 4 : 0) : q === 4 ? 4 : 0;
+  if (inKime() && q >= 4) return q === 6 ? 2 : 0;   // キメ。1 拍止まってから、全員が小節の頭で着地する
+  if (c.fixer) return 1;                    // 直しの黒箱は急ぐ
+  // 去る者と、行く手に引く所が残っていない者は、急ぐ（引き終えた線をたどるだけの時間を短くする）
+  if (c.exiting || (c.s === 1 && c.line && !inCall() && isOnBoard(c) && undoneOnWay(c) === 0)) return q % c.s === 0 ? c.s : 0;
+  if (c.s === 2) return q % 4 === (c.foot ?? 0) * 2 ? 4 : 0;   // 碁盤目では、半数ずつ交互の拍に着地する（foot が 0 か 1）
+  if (inCall()) return q % 4 === (DX[d] ? 0 : 2) ? 2 : 0;   // 横と縦が、1 拍ずつ交互に着地する
+  const together = Math.floor(pulse / 8 / SECTION_BARS) % 2 === 0;
+  if (!together && c.playful) return q % 4 < 2 ? 1 : 0;   // 半拍で 2 歩続けて転がり、ひと息おく
+  return q % 2 === 0 ? 2 : 0;
+}
+
+// ---- 走り手 ----
+// 走り手 c の行く手に残る、引いていないマスの数
+const undoneOnWay = (c) => undoneAhead(c.line, c.line.h ? c.x : c.z, c.d);
+// 線 l を使っている（曲がって入ると決めている者も含む）走り手の向き。いなければ null
+function lineDirection(l) {
+  for (const c of cubes) {
+    if (c.line === l) return c.d;
+    if (c.turn?.line === l) return c.turn.d;
+  }
+  return null;
+}
+// 1 本の線では、同じ時に 1 つの向きだけを使う（向かい合って動けなくなるのを防ぐ）
+const canUse = (l, d) => (lineDirection(l) ?? d) === d;
+
+// 盤の端に置いた立方体 box を、向き d の逆へ、画面の外へ出るまでさかのぼらせる
+function backOut(box, d) {
+  const v = viewRect(), s = box.w;
+  while (!isOutOfView(box, s, v)) { box.x -= DX[d] * s; box.z -= DZ[d] * s; }
+  return box;
+}
+
+// 画面の外から、線 l に向き d で入る走り手の置き方
+function entryBox(l, d) {
+  const box = { x: l.pos, z: l.pos, w: l.w, h: l.w };
+  box[l.h ? 'x' : 'z'] = d < 2 ? 0 : l.b - l.w;
+  return backOut(box, d);
+}
+
+// 走り手が足りなければ、まだ引いていない線へ 1 個送る
+function sendRunners() {
+  const active = cubes.filter((c) => !isStamper(c) && !c.exiting).length;
+  // 描き始めは 2 個から増やす。赤青黄は線の柄を読ませる必要がないので、始めからそろえる
+  const room = Math.min(tier().runners, era.kind === 'rby' ? Infinity : 2 + Math.floor(phaseTime / INTRO_STEP)) - active;
+  if (room <= 0) return;
+  const open = board.lines.filter((l) => lineDirection(l) === null && lineLeft(l) > 0);
+  let left = open.filter((l) => !board.finale.includes(l));
+  // ほかの線に送り終え、どの色面もあと 1 回下ろすだけになったら、几帳面が最後の線を引く。
+  // （早いと最後のマスの前で長く待ち、遅いと線を引く箱がいなくなる）
+  const isFinale = !left.length && board.fields.every((f) => f.sent && f.left <= 1);
+  if (isFinale) left = open.length <= room ? open : [];   // 全部の線へ続けて送れるまで待ち、着く時をそろえる
+  const entries = left.flatMap((l) => (l.h ? [0, 2] : [1, 3])
+    .filter((d) => (d < 2 ? l.a === 0 : l.b === (l.h ? board.W : board.H)))
+    .map((d) => ({ l, d, box: entryBox(l, d), w: lineLeft(l) * l.w })))
+    // 入る所が空いていて、同じ道を外へ出ていく者と向かい合わせにならない
+    .filter(({ l, d, box }) => isFree({}, box) && !cubes.some((c) => c.exiting && c.d === back(d) && (l.h ? c.z === l.pos : c.x === l.pos)));
+  if (!entries.length) return;
+  const { l, d, box } = pickWeighted(entries);
+  const playful = l.w === 1 && !isFinale && Math.random() < tier().playful;
+  addCube({ s: l.w, playful, d, line: l, isFinale, ...box, faces: runnerFaces((f) => !isRest(f, d)) });
+}
+
+// いまのマスで進む { d: 向き, line: 曲がる先の線（まっすぐなら null）} を選ぶ
+function chooseDirection(c) {
+  const at = cellAt(board, c.x, c.z);
+  const [own, other] = c.line.h ? [board.lineH, board.lineV] : [board.lineV, board.lineH];
+  const m = other[at], straight = { d: c.d, line: null };
+  if (c.turn) return c.turn.line === m ? c.turn : straight;
+  if (!m || c.s === 2 || c.isFinale || m.w === 2 || board.finale.includes(m)) return straight;
+  const turns = (m.h ? [0, 2] : [1, 3]).filter((d) => canUse(m, d))
+    .map((d) => ({ d, line: m, n: undoneAhead(m, m.h ? c.x : c.z, d) })).sort((p, q) => q.n - p.n || Math.random() - 0.5);
+  if (own[at] !== c.line) return turns[0];   // T 字に突き当たった
+  const chance = undoneOnWay(c) === 0 ? 0.85 : era.kind === 'rby' ? 0 : TURN_CHANCE;   // 赤青黄では、線を 1 本ずつ引き切る
+  return turns.find((t) => t.n >= 3 && Math.random() < chance * (isRest(c.faces, t.d) ? 0.3 : 1)) ?? straight;   // 黄だけの柄は減らす
+}
+
+function canJump(c, d) {
+  if (!c.playful || pulse % 4 !== 0 || inCall() || (inKime() && pulse % 8 > 0)) return false;   // 跳びは表拍で着地させる
+  if (!inBoard(c.x + 2 * DX[d], c.z + 2 * DZ[d])) return false;
+  const next = cellAt(board, c.x + DX[d], c.z + DZ[d]), after = cellAt(board, c.x + 2 * DX[d], c.z + 2 * DZ[d]);
+  const [own, other] = c.line.h ? [board.lineH, board.lineV] : [board.lineV, board.lineH];
+  return own[after] === c.line && !other[next] && !board.done[next] && Math.random() < JUMP_CHANCE;
+}
+
+// 最後の線を引く者が、最後のマスの前に着いたか
+const isAtLast = (c) => c.isFinale && c.line && !c.move && undoneOnWay(c) === 1 && !board.done[cellAt(board, c.x + DX[c.d], c.z + DZ[c.d])];
+// 残りが、最後の線それぞれの最後のマスだけになり、どれもすぐに押せるか
+function isAllReady() {
+  const n = cubes.filter((c) => isAtLast(c) && isFree(c, rollBox(c, c.d))).length;
+  return n > 0 && linesLeft() === n && areFieldsDone();
+}
+
+function thinkRunner(c) {
+  const duration = stepDuration(c, c.d);
+  // 最後の線を引く者は、最後のマスの前で待つ。重鎮か差し色の箱が下りてくる所なら、待たずに引き終えて道をあける
+  if (!duration || (isAtLast(c) && !cubes.some((o) => o.claim && overlaps(c, o.claim)))) return;
+  const { d, line } = isOnBoard(c) ? chooseDirection(c) : { d: c.d, line: null };   // ふさがって動けなければ、次の拍に選び直す
+  if ((!line && isOnBoard(c) && canJump(c, d) && startMove(c, d, 4, 2)) || startMove(c, d, duration)) {
+    if (line) Object.assign(c, { line, d, turn: null });
+    return;
+  }
+  if (c.exiting) {
+    // 出ていく先がふさがっていたら、脇へよける
+    const side = (d + pick([1, 3])) % 4;
+    if (c.waited > 2 && !isOnBoard(rollBox(c, side))) startMove(c, side, duration);
+  } else if (c.waited > 1 && cubes.some((o) => o.claim && overlaps(c, o.claim) && overlaps(rollBox(c, d), o))) {
+    // 重鎮か差し色の箱が下りてくる所で、その箱に行く手をふさがれたら、同じ線の者がみな折り返して、道をあける
+    for (const o of cubes) if (o.line === c.line) Object.assign(o, { d: back(o.d), turn: null, waited: 0 });
+  }
+}
+
+// ---- 重鎮と差し色 ----
+// 直方体が、寝たまま横へ転がるか（立つ・倒れるより軽いので、倍の速さで続けて転がす）
+const isLogRoll = (box, d) => box.tall === rollBox(box, d).tall && box.w !== box.h;
+
+// 色面 f を置く箱が、画面の外から入り、塗った面を順に下ろして、また外へ出る道。塗った面は、ほかの床には付けない。avoid（長方形の一覧）は通らない。
+// 戻り値は { box: 最初の置き方, steps: 転がる向きの一覧, out: 初めて塗った面を下ろす姿から、box まで逆にたどる向きの一覧 } か null
+function planRoute(f, avoid) {
+  const v = viewRect();
+  const targets = f.slab ? [f] : Array.from({ length: f.n }, (_, i) => (
+    { x: f.x + (f.across ? i * f.s : 0), z: f.z + (f.across ? 0 : i * f.s), w: f.s, h: f.s }));
+  if (Math.random() < 0.5) targets.reverse();
+  if (avoid.some((r) => overlaps(r, f))) return null;
+
+  // 塗った面を from に下ろした姿から、goal に下ろす（goal が無ければ、画面の外へ出る）までの、かかる時間（直進は長めに見積もる）が最も短い道。
+  // 入る道は、外へ出る道を逆にたどる。直方体は立った姿勢から倒して下ろすので、isEntry では立つことから始める
+  const search = (from, goal, isEntry = false) => {
+    const { x, z, w, h } = from;
+    const queues = [[{ box: { x, z, w, h, tall: f.s }, face: DOWN, up: -1, key: 0, prev: null }]];   // 着くまでの時間（半小節）ごとの、調べる姿。up は立ち上がった向き
+    const best = new Map();
+    const dirs = shuffle([0, 1, 2, 3]);
+    for (let now = 0; now < queues.length; now++) for (const node of queues[now] ?? []) {
+      if (best.get(node.key) < now) continue;   // もっと早く着く道で、もう調べた
+      if (node.isGoal) {
+        const steps = [];
+        for (let p = node; p.prev; p = p.prev) steps.unshift(p.d);
+        return { box: node.box, steps };
+      }
+      const at = node.face;
+      for (const d of dirs) {
+        const box = rollBox(node.box, d);
+        const face = at === d ? DOWN : at === DOWN ? back(d) : at === back(d) ? UP : at === UP ? d : at;
+        const out = isOutOfView(box, box.tall, v);
+        const isGoal = goal ? face === DOWN && box.x === goal.x && box.z === goal.z : out && face !== DOWN;
+        if ((face === DOWN || out) && !isGoal) continue;
+        if (isEntry && !node.prev && f.slab && box.tall === f.s) continue;
+        const up = box.tall > f.s ? d : -1;
+        const key = (((box.x + 256) * 512 + box.z + 256) * 3 + (box.w > f.s ? 1 : box.h > f.s ? 2 : 0)) * 30 + face * 5 + up + 1;
+        const time = now + (isLogRoll(node.box, d) ? 1 : 2) + (node.up === d ? STRAIGHT_COST : 0);
+        if (best.get(key) <= time || avoid.some((r) => overlaps(r, box))) continue;
+        best.set(key, time);
+        (queues[time] ??= []).push({ box, face, up, key, isGoal, d, prev: node });
+      }
+    }
+    return null;
+  };
+
+  const entry = search(targets[0], null, true);
+  if (!entry) return null;
+  const steps = entry.steps.map(back).reverse();
+  for (let i = 0; i < targets.length; i++) {
+    const leg = search(targets[i], targets[i + 1]);
+    if (!leg) return null;
+    steps.push(...leg.steps);
+  }
+  return { box: entry.box, steps, out: entry.steps };
+}
+
+// 道の途中で床に接する長方形の一覧
+function routeRects(c) {
+  let box = c;
+  return [c, ...c.steps.map((d) => (box = rollBox(box, d)))];
+}
+
+// 塗った面を次に下ろすところか（下ろしている途中も含む）
+const isStamping = (c) => c.faces[c.steps[0]] >= 0;
+
+// 置いていない色面があれば箱を送る。差し色は、下の色面を置き終えてから送る。置き終えて去る重鎮は、数に入れない。
+function sendStampers() {
+  const stampers = cubes.filter(isStamper);
+  const avoid = stampers.flatMap(routeRects);
+  const isFull = stampers.filter((c) => isHeavy(c) && c.field.left).length >= tier().heavies || progress() < HEAVY_PROGRESS;
+  for (const f of board.fields) {
+    if (f.sent || (f.base ? f.base.left : isFull)) continue;
+    const route = planRoute(f, avoid);
+    if (!route) continue;
+    f.sent = true;
+    // 塗りは、色面に下りた姿から、入る道を逆にたどって最初の姿にする
+    let faces = [BLANK, BLANK, BLANK, BLANK, f.color, BLANK], i = f.inner;
+    let inner = i && { color: i.color, at: [i.x + i.w / 2 - f.x - f.w / 2, -f.s / 2, i.z + i.h / 2 - f.z - f.h / 2], half: [i.w / 2, 0, i.h / 2] };
+    for (const d of route.out) {
+      faces = rolled(faces, d);
+      inner &&= rollInner(inner, d);
+    }
+    addCube({ s: f.s, faces, inner, ...route.box, steps: route.steps, field: f });
+    return;
+  }
+}
+
+function thinkStamper(c) {
+  const d = c.steps[0];
+  if (d === undefined) return;
+  // 大重鎮は、盤のすぐ外で出番を待つ。待つ間は、次に下りる所を押さえない（重鎮の道をふさがない）
+  if (c.big && !board.bigGo && isInside(rollBox(c, d))) {
+    if (board.fields.some((f) => f.left && !f.big && !f.repair) || !isRouteOpen(c)) return;
+    board.bigGo = true;
+  }
+  const duration = stepDuration(c, d);
+  c.claim = rollBox(c, d);
+  if (!duration) return;
+  // 塗った面を下ろす前に、1 小節長く止まる（大重鎮は、1 歩ごとに 1 小節止まるので、足さない）
+  if (isHeavy(c) && !c.big && c.field.left && isStamping(c) && !c.paused) { c.paused = true; return; }
+  if (startMove(c, d, duration)) {
+    c.claim = null;
+    c.paused = false;
+  }
+}
+
+// ---- 碁盤目の走り手 ----
+// 帯 [lo, hi)（省くと盤の全体）に、地のまま残っているマスの数
+function gridLeft([lo, hi] = [0, Infinity]) {
+  let n = 0;
+  for (let j = 0; j < board.H / GRID_CELL; j++) for (let i = 0; i < board.W / GRID_CELL; i++) {
+    if (across(i, j) >= lo && across(i, j) < hi && !board.done[cellAt(board, i * GRID_CELL, j * GRID_CELL)]) n++;
+  }
+  return n;
+}
+// マス (i, j) の、進む向きに垂直な番号と、進む向きの番号（入った側の縁が 0）
+const across = (i, j) => (DX[board.d0] ? j : i);
+const along = (i, j) => [i, j, board.W / GRID_CELL - 1 - i, board.H / GRID_CELL - 1 - j][board.d0];
+
+// 碁盤目の走り手の塗り。その巡の組の 4 色のうち 2 色を 2 面ずつ、ok を満たす向きに置く。ふちの色と幅は、明るい組では 1 つ、暗い組では面ごとに変える
+function gridFaces(ok) {
+  for (;;) {
+    const [p, q, a, b] = shuffle([0, 1, 2, 3]);
+    const faces = shuffle([p, p, q, q, a, b]);
+    if (!ok(faces)) continue;
+    const edges = faces.map(() => (board.dark ? edgeValue(pick(GRID_DARK_EDGES), randIntIn(GRID_EDGE_JITTER)) : edgeValue(GRID_LIGHT_EDGE, GRID_EDGE_WIDTH)));
+    return { faces, edges };
+  }
+}
+
+// side は、列（進む向きに垂直なマスの並び）の中を進む向き
+function addGridRunner(box, band, ok = () => true) {
+  const plus = DX[board.d0] ? 1 : 0, p = (plus ? box.z : box.x) / GRID_CELL;
+  addCube({ s: GRID_CELL, ...box, d: board.d0, band, foot: band % 2, grid: true, plan: [], side: p === board.bands[band][0] ? plus : back(plus), ...gridFaces(ok) });
+}
+
+// 帯 [lo, hi) の入り口のマス。盤の縁の、帯の両端のどちらかを選ぶ
+function bandEntry([lo, hi]) {
+  const d = board.d0, s = GRID_CELL, p = pick([lo, hi - 1]) * s;
+  const box = { x: p, z: p, w: s, h: s };
+  box[DX[d] ? 'x' : 'z'] = [0, 0, board.W - s, board.H - s][d];
+  return box;
+}
+
+// 帯のうち、まだ走り手を送っていないものへ、画面の外から送る
+function sendGridRunners() {
+  board.bands.forEach((band, k) => {
+    if (board.sent[k]) return;
+    const box = backOut(bandEntry(band), board.d0);
+    if (!isFree({}, box)) return;
+    board.sent[k] = true;
+    addGridRunner(box, k);
+  });
+}
+
+// 帯の端にいる走り手が、次の列へ出るまでの歩み。1 列をまっすぐ塗る。ときどき、その前に 2×2 マスを 1 周する
+// （元のマスに戻っても箱の向きが変わるので、柄の周期が崩れる。1 周しないと、同じ柄が数列ごとに繰り返す）
+function planRow(c) {
+  const [lo, hi] = board.bands[c.band], f = board.d0, side = c.side;
+  const steps = [...new Array(hi - lo - 1).fill(side), f];
+  c.side = back(side);
+  if (!isOnBoard(rollBox(c, f)) || Math.random() > GRID_LOOP) return steps;
+  const [a, b] = pick([[f, side], [side, f]]);
+  return [a, b, back(a), back(b), ...steps];
+}
+
+// 次の 1 歩が、帯の最後の地のマスか
+function isAtBandEnd(c) {
+  if (c.move || !c.plan.length || gridLeft(board.bands[c.band]) !== 1) return false;
+  const { x, z } = rollBox(c, c.plan[0]);
+  return !board.done[cellAt(board, x, z)];
+}
+
+// 帯の中を端から端まで往復しながら、1 列ずつ前へ進む。2 列以上遅れた者がいれば、待つ（ほぼ一列に並んで行進して見える）
+function thinkGridRunner(c) {
+  const duration = stepDuration(c, c.d);
+  if (!duration) return;
+  if (c.exiting || !isOnBoard(c)) { startMove(c, board.d0, duration); return; }   // まっすぐ入り、まっすぐ出る
+  if (!c.plan.length) c.plan = planRow(c);
+  const row = (o) => along(o.x / GRID_CELL, o.z / GRID_CELL);
+  if (isAtBandEnd(c) || (c.plan[0] === board.d0 && cubes.some((o) => isOnBoard(o) && row(o) < row(c) - 1))) return;   // 最後のマスは、全員がそろってから押す
+  if (startMove(c, c.plan[0], duration)) c.plan.shift();
+}
+
+// 全員が帯の最後のマスの手前にそろったら、その全員と、押す向き
+function gridFinal() {
+  const ready = cubes.filter((c) => c.grid && isAtBandEnd(c));
+  return ready.length && ready.length === gridLeft() ? ready.map((c) => ({ c, d: c.plan[0] })) : null;
+}
+
+// ---- 大重鎮と直しの黒箱 ----
+// 赤青黄の色面 f を置く重鎮と大重鎮。盤の縁の外から、色面の長い辺の向きにまっすぐ入り、塗った面を 1 面ずつ下ろして色面を延ばし、来た道をまっすぐ戻る
+function sendStraight(f) {
+  const s = f.s, d = f.dIn, v = viewRect();
+  // 最後に下ろす所から、逆に転がして最初の姿を求める。そこから戻る間に下りる面にも、同じ色を塗っておく
+  let box = { x: f.x + (d === 0 ? f.w - s : 0), z: f.z + (d === 1 ? f.h - s : 0), w: s, h: s, tall: s };
+  let faces = [BLANK, BLANK, BLANK, BLANK, f.color, BLANK];
+  if (f.n > 1) faces[back(d)] = f.color;
+  if (f.n > 2) faces[UP] = f.color;
+  if (!f.big) faces[(d + 1) % 4] = otherColor(f);   // 床に下りない脇の面は、違う色にする
+  const steps = [];
+  for (let i = 1; i < f.n || !isOutOfView(box, s, v); i++) {
+    box = rollBox(box, back(d));
+    faces = rolled(faces, back(d));
+    steps.push(d);
+  }
+  const c = { s, faces, ...box, steps: [...steps, ...steps.map(back)], field: f, big: f.big, backSteps: steps.length };
+  // ほかの重鎮の道と重なるうちは送らない。大重鎮は、盤のすぐ外で待てるので、そこまでの道だけを見る
+  if (!isRouteOpen(c, routeRects(c).filter((r) => !f.big || !isInside(r)))) return;
+  f.sent = true;
+  addCube(c);
+}
+
+// 赤青黄で、色面 f を囲む線を引き終えたか
+function isEnclosed(f) {
+  for (let z = Math.max(f.z - 1, 0); z <= Math.min(f.z + f.h, board.H - 1); z++) for (let x = Math.max(f.x - 1, 0); x <= Math.min(f.x + f.w, board.W - 1); x++) {
+    const c = cellAt(board, x, z);
+    if ((board.lineH[c] || board.lineV[c]) && !board.done[c]) return false;
+  }
+  return true;
+}
+
+// 赤青黄で、色面を囲む線が引き終わったら重鎮を、線を引いた走り手がみな去ったら大重鎮を送る。大重鎮が戻り始めたら、直しの黒箱を送る
+function sendRbyStampers() {
+  const { big, repair } = board;
+  const isFull = cubes.filter((c) => isHeavy(c) && c.field.left).length >= tier().heavies;
+  const next = board.fields.find((f) => !f.sent && f !== big && f !== repair && isEnclosed(f));
+  if (next && !isFull) sendStraight(next);
+  else if (!big.sent && linesLeft() === 0 && cubes.every(isStamper) && board.fields.every((f) => f.sent || f === big || f === repair)) sendStraight(big);
+  const c = cubes.find((o) => o.big);
+  if (!repair.sent && big.left === 0 && (!c || c.steps.length < c.backSteps || c.move?.d === back(big.dIn))) sendFixer();
+}
+
+// 箱 c のこれからの道 rects が、重鎮の道と重ならないか（向かい合うと動けなくなる）。直しの黒箱は、大重鎮のすぐ後ろを追ってよい
+const isRouteOpen = (c, rects = routeRects(c)) => !cubes.some((o) => o !== c && isStamper(o) && !(c.fixer && o.big)
+  && routeRects(o).some((q) => rects.some((r) => overlaps(r, q))));
+
+// 直しの黒箱。消えた細い線の、盤の反対側の端から入り、その線の上を一直線に走って、消えた所を引き直しながら盤の外へ出る
+function sendFixer() {
+  const v = viewRect(), d = back(board.big.dIn);
+  const c = { s: 1, ...entryBox(board.repair.line, d), tall: 1, faces: runnerFaces(), steps: [], field: board.repair, fixer: true };
+  let box = c;
+  do {
+    box = rollBox(box, d);
+    c.steps.push(d);
+  } while (!isOutOfView(box, 1, v));
+  if (!isRouteOpen(c)) return;
+  board.repair.sent = true;
+  addCube(c);
+}
+
+// 消えた線の最後のマスの手前に着き、すぐに押せる直しの黒箱
+function rbyFinal() {
+  const c = cubes.find((o) => o.fixer);
+  if (!c || c.move || board.repair.left !== 1) return null;
+  const to = rollBox(c, c.steps[0]);
+  return overlaps(to, board.repair) && isFree(c, to) ? [{ c, d: c.steps[0] }] : null;
+}
+
+// ---- 一巡 ----
+// 引き終えた線の割合
+function progress() {
+  return 1 - linesLeft() / board.lines.reduce((sum, l) => sum + l.b - l.a, 0);
+}
+
+const setPhase = (name) => { phase = name; phaseTime = 0; };
+const isComplete = () => linesLeft() === 0 && areFieldsDone() && (era.kind !== 'grid' || gridLeft() === 0);
+// 完成の 1 歩を押す箱と向きの一覧。まだそろっていなければ null
+function finalMovers() {
+  if (era.kind === 'grid') return gridFinal();
+  if (era.kind === 'rby') return rbyFinal();
+  return isAllReady() ? cubes.filter(isAtLast).map((c) => ({ c, d: c.d })) : null;
+}
+
+// 描き終えたら、盤にいる走り手は、線の上を色を残しながら急いで外へ出る。まだ盤に入っていない走り手は引き返す
+function startLeave() {
+  setPhase('leave');
+  if (era.kind !== 'rby') restUntil = pulse + FINALE_REST;   // 赤青黄では、直しの黒箱が止まらずに盤の外へ出てから跳ねる
+  for (const c of cubes) {
+    if (isStamper(c)) continue;
+    c.hop = { at: pulse, ...FINALE_HOP };
+    c.isFinale = false;   // 線の端まで来たら、ほかの走り手と同じように曲がる
+    if (c.grid) Object.assign(c, { exiting: true, d: board.d0 });   // 碁盤目では、みな進んできた向きへ出る
+    else if (!c.exiting && !isOnBoard(c.move?.to ?? c)) Object.assign(c, { exiting: true, line: null, d: back(c.d), waited: 0 });
+  }
+}
+
+// 次の盤を用意し、前の盤をその 1 マスに縮めて置く
+function startPull() {
+  setPhase('pull');
+  look = { ...wideLook(), v: {} };   // 眺めている間に全景へ戻りきっている
+  const old = board;
+  board = makeBoard();
+  pull = { old, ...pullTile(old) };
+  pull.scale = pull.s / Math.max(old.W, old.H);
+  swapBoards();
+}
+
+// 縮んだ絵が溶ける、次の盤の 1 マス { x, z, s: 大きさ, color, d: 最初の走り手の向き, line: その線, band: 帯 }。
+// 碁盤目では、帯の入り口のマスを、絵の平均の色にいちばん近い次の組の色にする。ほかでは、線の端のマス
+function pullTile(old) {
+  if (era.kind === 'grid') {
+    const band = randInt(board.bands.length);
+    const tile = { ...bandEntry(board.bands[band]), s: GRID_CELL, d: board.d0, band };
+    const avg = new THREE.Color(0, 0, 0);
+    let n = 0;
+    for (const i of old.paint) if (i !== BLANK) { avg.add(old.colors[i]); n++; }
+    avg.multiplyScalar(1 / Math.max(n, 1));
+    const gap = (c) => (c.r - avg.r) ** 2 + (c.g - avg.g) ** 2 + (c.b - avg.b) ** 2;
+    tile.color = board.colors.reduce((best, c, i) => (gap(c) < gap(board.colors[best]) ? i : best), 0);
+    return tile;
+  }
+  const line = pick(board.lines.filter((l) => l.w === 1 && !l.stops && !board.finale.includes(l)));
+  const atStart = Math.random() < 0.5;
+  const k = atStart ? 0 : line.b - 1;
+  return { s: 1, color: era.kind === 'rby' ? BLACK : YELLOW, line, d: line.h ? (atStart ? 0 : 2) : (atStart ? 1 : 3),
+    x: line.h ? k : line.pos, z: line.h ? line.pos : k };
+}
+
+// 縮んだ絵の四角から、最初の走り手が立ち上がる
+function endPull() {
+  const { x, z, d, line, color } = pull;
+  // 上面も四角と同じ色にして、継ぎ目を見せない
+  if (era.kind === 'grid') {
+    board.sent[pull.band] = true;
+    addGridRunner({ x, z, born: pulse }, pull.band, (f) => f[DOWN] === color && f[UP] === color);
+  } else {
+    addCube({ s: 1, x, z, d, line, born: pulse, faces: runnerFaces((f) => f[DOWN] === YELLOW && f[UP] === YELLOW && !isRest(f, d)) });
+  }
+  pull = null;
+  canvasGlow = CANVAS_DRAW;
+  restUntil = pulse + 6;
+  startDraw();
+}
+
+function startDraw() {
+  setPhase('draw');
+  closeWait = randIn(CLOSE_WAIT);
+  shot = { n: 0, t: 0, cube: null };   // 描き始めは、最初の走り手を追う
+}
+
+// 1 刻み進める
+function onPulse() {
+  if (pulse % 8 === 0) beatSeconds = tier().beat;
+  for (const c of cubes) {
+    if (c.move?.end !== pulse) continue;
+    land(c);
+    if (isStamper(c)) {
+      if (c.faces[DOWN] !== BLANK && c.field.left && overlaps(c, c.field)) c.field.left--;
+      c.steps.shift();
+      // 仕上げた直しの黒箱は、盤の縁から 1u あけた所で、ひと息おいて一度高く跳ねてから去る
+      if (c.fixer && phase !== 'draw' && gapBetween(c, { x: 0, z: 0, w: board.W, h: board.H }) === 1) {
+        c.hop = { at: pulse + FIXER_PAUSE, ...FINALE_HOP };
+        restUntil = c.hop.at + FINALE_REST;
+      }
+    } else if (!isOnBoard(c) && (c.x - board.W / 2) * DX[c.d] + (c.z - board.H / 2) * DZ[c.d] > 0) {   // 進む向きの端から、盤の外へ出た
+      c.exiting = true;
+      c.line = null;
+    }
+  }
+  if (phase === 'draw' && isComplete()) startLeave();
+
+  // 画面の外へ出たものを片付ける
+  const v = viewRect();
+  cubes = cubes.filter((c) => c.move || !(isStamper(c) ? !c.steps.length : c.exiting) || !isOutOfView(c, c.tall, v));
+
+  if (phase === 'draw') {
+    if (era.kind === 'grid') sendGridRunners();
+    else {
+      if (pulse % 2 === 0) sendRunners();
+      if (era.kind === 'rby') sendRbyStampers();
+      else if (pulse % 8 === 0) sendStampers();
+    }
+    startCall();
+    // 残りが最後の 1 歩だけになったら全員が止まり、それを押す者が、小節の頭に着地する
+    const movers = finalMovers();
+    if (movers) {
+      if (pulse >= restUntil) restUntil = Math.ceil((pulse + HUSH_PULSES) / 8) * 8;
+      else if (pulse === restUntil - 2) for (const { c, d } of movers) startMove(c, d, 2);
+    }
+  }
+  // 赤青黄は長めに止まる。仕上がったあとは止まらない（直しの黒箱が、続けて盤の外へ出る）
+  if (pulse % (8 * KIME_BARS) === 0 && (era.kind !== 'rby' || phase === 'draw')) restUntil = Math.max(restUntil, pulse + KIME_REST * (era.kind === 'rby' ? 2 : 1));
+  for (const c of cubes.slice().sort((p, q) => q.s - p.s)) {
+    if (c.move || pulse < restUntil) continue;
+    if (isStamper(c)) thinkStamper(c);
+    else if (c.grid) thinkGridRunner(c);
+    else thinkRunner(c);
+  }
+  if (phase === 'leave' && !cubes.some((c) => isOnBoard(c.move?.to ?? c))) setPhase('hold');   // 盤の外を去っていく間も、絵を眺める時間に数える
+}
+
+function updateCycle(dt) {
+  phaseTime += dt;
+  clock += dt / beatSeconds * 2;
+  while (pulse + 1 <= clock) {
+    pulse++;
+    onPulse();
+  }
+  if (phase === 'hold' && phaseTime >= HOLD_SECONDS && !cubes.length) startPull();
+  else if (phase === 'pull') {
+    // 縮んだ絵が溶ける先の 1 マス。早く置くと、正方形でない絵の脇からのぞく
+    if (!pull.stamped && phaseTime >= PULL_SECONDS * (1 - TILE_SETTLE)) {
+      pull.stamped = true;
+      stamp({ x: pull.x, z: pull.z, w: pull.s, h: pull.s }, pull.color, pull.d);
+    }
+    if (phaseTime >= PULL_SECONDS) endPull();
+  }
+}
+
+// ---- 寄り ----
+// もうすぐ角に来る走り手を選び、そこで曲がることを先に決めてから寄る
+function startClose() {
+  const found = [];
+  for (const c of cubes) {
+    if (isStamper(c) || c.s === 2 || !c.line || !isOnBoard(c)) continue;
+    const l = c.line;
+    for (const m of board.lines) {
+      const [x, z] = l.h ? [m.pos, l.pos] : [l.pos, m.pos], k = m.h ? x : z;   // 交わる所
+      const n = (x - c.x) * DX[c.d] + (z - c.z) * DZ[c.d];
+      if (m.h === l.h || m.w === 2 || board.finale.includes(m) || n < CLOSE_AHEAD[0] || n > CLOSE_AHEAD[1]
+        || k < m.a || k >= m.b || m.pos < l.a - 1 || m.pos > l.b) continue;
+      // 曲がったあとに進む向きの側面が、あまり回り込まずに見える向きだけ（画面の奥へ曲がるものは除く）
+      for (const d of (m.h ? [0, 2] : [1])) if (canUse(m, d)) found.push({ c, x, z, d, m, w: 1 + undoneAhead(m, k, d) });
+    }
+  }
+  if (!found.length) return;
+  const { c, x, z, d, m } = pickWeighted(found);   // これから引く所が多い向きを選びやすくする
+  c.turn = { d, line: m };
+  // カメラは、曲がる先の側面と、もう 1 つの側面が見える斜めに置く
+  const vx = DX[d] || 0.5 * (DX[c.d] || 1), vz = DZ[d] || 0.6;
+  close = { x: x + 0.5, z: z + 0.5, az: Math.atan2(vx, vz), cube: c, t: 0, hold: 0, e: 0 };
+  close.look = { ...closeGoal(), v: {} };
+}
+
+// 赤青黄。塗った面を下ろす前に止まった重鎮に、正面から寄る
+function startHeavyClose() {
+  const c = cubes.find((o) => isHeavy(o) && !o.big && o.paused && o.claim && isOnBoard(o.claim));
+  if (!c) return;
+  close = { x: c.claim.x + c.claim.w / 2, z: c.claim.z + c.claim.h / 2, az: 0, heavy: true, cube: c, t: 0, hold: 0, e: 0 };
+  close.look = { ...closeGoal(), v: {} };
+}
+
+// 寄りの構図の中心。角（重鎮なら下ろす所）と箱の間に置く
+function closeGoal() {
+  const p = cubeCenter(close.cube);
+  return { x: mix(close.x, p.x, CLOSE_FOLLOW), z: mix(close.z, p.z, CLOSE_FOLLOW) };
+}
+
+function updateClose(dt) {
+  if (!close) {
+    if (phase !== 'draw' || !era.close) return;
+    closeWait -= dt;
+    if (closeWait > 0) return;
+    if (era.close === 'heavy') {
+      if (!board.bigGo) startHeavyClose();
+      return;
+    }
+    const stamping = cubes.some((c) => isHeavy(c) && isStamping(c));
+    if (!stamping && !cubes.some((c) => c.isFinale) && pulse >= callUntil && progress() > CLOSE_PROGRESS) startClose();
+    return;
+  }
+  close.t += dt;
+  if (!close.out) easeTo(close.look, closeGoal(), CLOSE_EASE, dt);
+  if (close.heavy ? !close.cube.paused && !close.cube.move : !close.cube.turn) close.hold += dt;   // 角を曲がった（重鎮なら、面を下ろした）
+  const over = close.hold > 4 * beatSeconds || close.t > CLOSE_MAX || phase !== 'draw' || board.bigGo;
+  close.out ||= over;
+  close.e = clamp(close.e + (close.out ? -dt : dt) / CLOSE_MOVE, 0, 1);
+  if (close.out && close.e === 0) {
+    close = null;
+    closeWait = randIn(CLOSE_WAIT);
+  }
+}
+
+// ---- 描画 ----
+const toLinear = (hex) => new THREE.Color(hex);
+const floorColor = toLinear(FLOOR_COLOR);
+const canvasColor = toLinear(CANVAS_COLOR);
+const blackBoxColor = toLinear(BLACK_BOX), blackRimColor = toLinear(BLACK_RIM);
+const colorOf = (i) => (i === BLANK ? floorColor : board.colors[i]);
+
+// 盤の絵。1 マス 1 テクセルで、ミップマップがきれいに縮むよう、2 の累乗の大きさの左上に置く
+const TEXTURE_SIZE = 64;
+const weaveFrame = { value: new THREE.Vector4(0, 0, WEAVE_THREADS, WEAVE_STRENGTH) };   // 床と盤で共有し、境目で布目をずらさない
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000).rotateX(-Math.PI / 2),
+  new THREE.ShaderMaterial({ vertexShader: BOARD_VERT, fragmentShader: FLOOR_FRAG, transparent: true, depthWrite: false,
+    uniforms: { color: { value: floorColor }, weaveFrame } }));
+floor.renderOrder = -3;
+scene.add(floor);
+class BoardView {
+  constructor(parent) {
+    this.data = new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4);
+    this.texture = new THREE.DataTexture(this.data, TEXTURE_SIZE, TEXTURE_SIZE);
+    Object.assign(this.texture, { colorSpace: THREE.SRGBColorSpace, magFilter: THREE.LinearFilter,
+      minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true });
+    this.edgeData = new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4);
+    this.edgeTexture = new THREE.DataTexture(this.edgeData, TEXTURE_SIZE, TEXTURE_SIZE);
+    this.edgeTexture.colorSpace = THREE.SRGBColorSpace;
+    this.material = new THREE.ShaderMaterial({ vertexShader: BOARD_VERT, fragmentShader: BOARD_FRAG, transparent: true, depthWrite: false,
+      uniforms: { map: { value: this.texture }, edgeMap: { value: this.edgeTexture }, flatColor: { value: new THREE.Color() }, flatness: { value: 0 },
+        canvas: { value: new THREE.Vector4(0, 0, 0, 0) }, canvasTint: { value: new THREE.Vector3() }, canvasEdge: { value: new THREE.Vector2() }, opacity: { value: 1 }, weaveFrame } });
+    const geometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    this.mesh = new THREE.Mesh(geometry, this.material);
+    this.mesh.renderOrder = -2;
+    parent.add(this.mesh);
+  }
+
+  // 盤を囲む正方形と、そのまわりの CANVAS_PAD を描く
+  setBoard(b) {
+    const size = Math.max(b.W, b.H) + 2 * CANVAS_PAD;
+    const x0 = (b.W - size) / 2, z0 = (b.H - size) / 2;
+    this.offset = { x: Math.floor((TEXTURE_SIZE - b.W) / 2), z: Math.floor((TEXTURE_SIZE - b.H) / 2) };
+    this.mesh.scale.set(size, 1, size);
+    this.mesh.position.set(b.W / 2, 0, b.H / 2);
+    const uv = this.mesh.geometry.attributes.uv;
+    const u0 = (x0 + this.offset.x) / TEXTURE_SIZE, v0 = (z0 + this.offset.z) / TEXTURE_SIZE, du = size / TEXTURE_SIZE;
+    uv.setXY(0, u0, v0); uv.setXY(1, u0 + du, v0);
+    uv.setXY(2, u0, v0 + du); uv.setXY(3, u0 + du, v0 + du);
+    uv.needsUpdate = true;
+    this.size = { W: b.W, H: b.H };
+    this.setCanvas(0);
+    this.update(b);
+  }
+
+  // 画布の強さ。square を 1 にすると、画布の範囲を、盤を囲む正方形まで広げ、縁をまっすぐにする（縮みきったときに、ちょうど 1 マスになる）
+  setCanvas(strength, square = 0) {
+    const { W, H } = this.size, { x, z } = this.offset, size = Math.max(W, H);
+    const dx = (size - W) / 2 * square, dz = (size - H) / 2 * square;
+    this.material.uniforms.canvas.value.set(x - dx, z - dz, x + W + dx, z + H + dz);
+    this.material.uniforms.canvasTint.value.set(canvasColor.r - floorColor.r, canvasColor.g - floorColor.g, canvasColor.b - floorColor.b).multiplyScalar(strength);
+    this.material.uniforms.canvasEdge.value.set(CANVAS_EDGE * (1 - square), Math.min(1, strength / CANVAS_DRAW));
+  }
+
+  update(b) {
+    const hex = (i) => (i === BLANK ? FLOOR_COLOR : b.palette[i]);
+    for (let j = 0; j < TEXTURE_SIZE; j++) for (let i = 0; i < TEXTURE_SIZE; i++) {
+      const x = i - this.offset.x, z = j - this.offset.z;
+      const inside = x >= 0 && z >= 0 && x < b.W && z < b.H;
+      const c = hex(inside ? b.paint[cellAt(b, x, z)] : BLANK);
+      const e = inside ? b.edge[cellAt(b, x, z)] : 0, k = (j * TEXTURE_SIZE + i) * 4;
+      this.data.set([c >> 16, c >> 8 & 255, c & 255, inside ? b.brush[cellAt(b, x, z)] : 0], k);
+      this.edgeData.set([e >>> 24, e >>> 16 & 255, e >>> 8 & 255, e & 255], k);
+    }
+    this.texture.needsUpdate = this.edgeTexture.needsUpdate = true;
+    b.changed = false;
+  }
+}
+let boardView = new BoardView(world);
+let oldBoardView = new BoardView(oldWorld);
+oldWorld.visible = false;
+
+// 盤を次の盤に替え、前の盤を oldWorld に移す
+function swapBoards() {
+  const { old, scale, x, z } = pull;
+  [boardView, oldBoardView] = [oldBoardView, boardView];
+  world.add(boardView.mesh);
+  oldWorld.add(oldBoardView.mesh);
+  oldBoardView.mesh.renderOrder = -1;   // 次の盤の上、箱の影の下に重ねる
+  boardView.mesh.renderOrder = -2;
+  boardView.material.uniforms.flatness.value = 0;
+  boardView.material.uniforms.opacity.value = 1;
+  boardView.setBoard(board);
+  oldBoardView.material.uniforms.flatColor.value.copy(board.colors[pull.color]);
+  oldWorld.scale.setScalar(scale);
+  oldWorld.position.set(x + pull.s / 2 - old.W / 2 * scale, 0.0005, z + pull.s / 2 - old.H / 2 * scale);
+}
+
+const FACE_ORDER = [0, 2, UP, DOWN, 1, 3];   // BoxGeometry の面の順（右・左・上・下・手前・奥）
+// 塗った面（不透明）と、無塗装の面（透ける）を、別の材質で 2 回に分けて描く。
+// face は面の幅・高さ（短い辺を 1 とする）と、無塗装か（1 か 0）
+const blankUniforms = { blankColor: { value: toLinear(BLANK_COLOR) }, blankEdge: { value: toLinear(BLANK_EDGE) } };
+function makeCubeMaterial(isBlank) {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: isBlank, depthWrite: !isBlank });
+  material.customProgramCacheKey = () => `cube${isBlank}`;
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, blankUniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 face, innerAt, innerHalf, innerColor;\nattribute vec4 edge;\nvarying vec3 vFace, vInner, vInnerHalf, vInnerColor;\nvarying vec4 vEdge;\nvarying vec2 vFaceUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFace = face;\nvFaceUv = uv;\nvInner = position - innerAt;\nvInnerHalf = innerHalf;\nvInnerColor = innerColor;\nvEdge = edge;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 blankColor, blankEdge;\nvarying vec3 vFace, vInner, vInnerHalf, vInnerColor;\nvarying vec4 vEdge;\nvarying vec2 vFaceUv;')
+      .replace('#include <color_fragment>', isBlank ? `
+        if (vFace.z < 0.5) discard;
+        vec2 inset = min(vFaceUv, 1.0 - vFaceUv) * vFace.xy;   // 面のふちからの距離
+        float edge = min(inset.x, inset.y) - ${BLANK_EDGE_WIDTH};
+        float inner = clamp(edge / max(fwidth(edge), 1e-5) + 0.5, 0.0, 1.0);
+        diffuseColor = vec4(mix(blankEdge, blankColor, inner), mix(1.0, ${BLANK_ALPHA}, inner));` : `#include <color_fragment>
+        if (vFace.z > 0.5) discard;
+        vec3 room = vInnerHalf - abs(vInner);   // 中の四角のふちまでの距離
+        float depth = min(room.x, min(room.y, room.z));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vInnerColor, clamp(depth / max(fwidth(depth), 1e-5) + 0.5, 0.0, 1.0));
+        vec2 rimAt = min(vFaceUv, 1.0 - vFaceUv) * vFace.xy;   // 面のふち（碁盤目と、黒い箱）。幅は短い辺に対する比
+        float rim = vEdge.w - min(rimAt.x, rimAt.y);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vEdge.rgb, clamp(rim / max(fwidth(rim), 1e-5) + 0.5, 0.0, 1.0) * step(1e-4, vEdge.w));`);
+  };
+  return material;
+}
+const cubeMaterial = makeCubeMaterial(false);
+const blankMaterial = makeCubeMaterial(true);
+const shadowGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+// 箱の見た目（本体と影）。作り直さずに使い回す
+const views = [];
+function cubeView(i) {
+  if (views[i]) return views[i];
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  for (const name of ['color', 'face', 'innerAt', 'innerHalf', 'innerColor']) geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(24 * 3), 3));
+  geometry.setAttribute('edge', new THREE.BufferAttribute(new Float32Array(24 * 4), 4));
+  const body = new THREE.Mesh(geometry, cubeMaterial);
+  body.matrixAutoUpdate = false;
+  const shadow = new THREE.Mesh(shadowGeometry, new THREE.ShaderMaterial({ vertexShader: SHADOW_VERT, fragmentShader: SHADOW_FRAG,
+    transparent: true, depthWrite: false,
+    uniforms: { halfSize: { value: new THREE.Vector2() }, soft: { value: 1 }, alpha: { value: 1 } } }));
+  body.frustumCulled = shadow.frustumCulled = false;
+  // 無塗装の面。影の上に重ねる
+  const blank = new THREE.Mesh(geometry, blankMaterial);
+  blank.matrixAutoUpdate = false;
+  blank.frustumCulled = false;
+  blank.renderOrder = 1;
+  body.add(blank);
+  world.add(body, shadow);
+  return (views[i] = { body, shadow, faces: null });
+}
+
+// 動き m の進み（0〜1）
+const moveProgress = (m) => clamp((clock - m.start) / (m.end - m.start), 0, 1);
+// 転がりの進み（0〜1）から、傾き（0〜1 で 90°）を決める。性格は、持ち上げ方と落とし方に出す
+function rollEase(c, u) {
+  if (isHeavy(c)) return u < 0.7 ? 0.5 * (1 - (1 - u / 0.7) ** 2) : 0.5 + 0.5 * ((u - 0.7) / 0.3) ** 2;   // 辺で立って、ためてから落ちる
+  return u ** 1.9;
+}
+
+const matrixA = new THREE.Matrix4(), matrixB = new THREE.Matrix4();
+function drawCube(c, view) {
+  const { body, shadow } = view;
+  body.visible = shadow.visible = true;
+  if (view.faces !== c.faces) {
+    view.faces = c.faces;
+    const { color, face, innerAt, innerHalf, innerColor, edge } = body.geometry.attributes;
+    // 箱は 1 辺 1 の立方体を伸ばして描くので、中の四角も箱の大きさで割る。面に垂直な軸では、広げておいて判定に効かせない
+    const size = [c.w, c.tall, c.h];
+    const { at, half } = c.inner ?? { at: [0, 0, 0], half: [-1, -1, -1] };
+    const tint = colorOf(c.inner?.color ?? BLANK).toArray();
+    for (let k = 0; k < 24; k++) {
+      innerAt.setXYZ(k, ...at.map((v, i) => v / size[i]));
+      innerHalf.setXYZ(k, ...half.map((v, i) => (v === 0 ? 2 : v / size[i])));
+      innerColor.setXYZ(k, ...tint);
+    }
+    innerAt.needsUpdate = innerHalf.needsUpdate = innerColor.needsUpdate = true;
+    FACE_ORDER.forEach((f, i) => {
+      const side = f === 0 || f === 2, flat = f === UP || f === DOWN;
+      const span = [(side ? c.h : c.w) / c.s, (flat ? c.h : c.tall) / c.s];
+      const e = c.edges?.[f] ?? 0;
+      const isBlack = c.faces[f] === BLACK;   // 黒い箱のふちは、床には付けない
+      const rim = isBlack ? [...blackRimColor.toArray(), BLACK_RIM_WIDTH / c.s] : [...toLinear(Math.floor(e / 256)).toArray(), (e >> 4 & 15) * EDGE_UNIT / c.s];
+      for (let k = 0; k < 4; k++) {
+        color.setXYZ(i * 4 + k, ...(isBlack ? blackBoxColor : colorOf(c.faces[f])).toArray());
+        face.setXYZ(i * 4 + k, ...span, c.faces[f] === BLANK ? 1 : 0);
+        edge.setXYZW(i * 4 + k, ...rim);
+      }
+    });
+    color.needsUpdate = face.needsUpdate = edge.needsUpdate = true;
+  }
+
+  const { s, w, h, tall } = c;
+  let x = c.x + w / 2, z = c.z + h / 2;
+  const grow = smooth((clock - c.born) / 4);   // 縮んだ絵から立ち上がる高さ
+  let lift = c.hop ? arc(clamp((clock - c.hop.at) / c.hop.length, 0, 1)) : 0;   // 床からの離れ具合。影を薄める
+  // 透ける箱は、底が床と同じ高さだとちらつくので、わずかに浮かせる
+  let y = (isStamper(c) ? 0.02 : 0) + tall * grow / 2 + (c.hop ? c.hop.height * lift : 0);
+  let angle = 0, spanX = w / 2, spanZ = h / 2;
+  const m = c.move;
+  if (m) {
+    const u = moveProgress(m);
+    if (m.cells === 2) {   // 跳びながら半回転
+      angle = Math.PI * u;
+      x += DX[m.d] * 2 * s * u; z += DZ[m.d] * 2 * s * u;
+      lift = arc(u);
+      y += JUMP_HEIGHT * lift;
+    } else {               // 進む側の辺を軸に 90°
+      angle = Math.PI / 2 * rollEase(c, u);
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      // 進む向きの長さを l とすると、真下に写る範囲は、軸から見て -l·cos 〜 tall·sin
+      const l = DX[m.d] ? w : h;
+      const forward = l / 2 + (-l * cos + tall * sin) / 2;
+      x += DX[m.d] * forward; z += DZ[m.d] * forward;
+      y += (l * sin + tall * cos - tall) / 2;
+      const span = (l * cos + tall * sin) / 2;
+      if (DX[m.d]) spanX = span; else spanZ = span;
+      lift = Math.sin(2 * angle) * 0.5;
+      if (m.slam) {
+        lift = arc(u);
+        y += KIME_LIFT * s * lift;
+      }
+    }
+  }
+  body.matrix.makeTranslation(x, y, z);
+  if (angle) body.matrix.multiply(DX[m.d] ? matrixA.makeRotationZ(-DX[m.d] * angle) : matrixA.makeRotationX(DZ[m.d] * angle));
+  body.matrix.multiply(matrixB.makeScale(w, tall * Math.max(grow, 0.001), h));
+  shadow.position.set(x, 0.004, z);
+  const uniforms = shadow.material.uniforms;
+  uniforms.halfSize.value.set(spanX, spanZ);
+  uniforms.soft.value = s * SHADOW_SOFT * (1 + 0.6 * lift);
+  uniforms.alpha.value = SHADOW_ALPHA * (isStamper(c) ? BLANK_SHADOW : 1) * grow * (1 - 0.45 * clamp(lift, 0, 1));
+}
+
+function drawWorld() {
+  if (board.changed) boardView.update(board);
+  oldWorld.visible = !!pull;
+  let n = 0;
+  for (const c of cubes) drawCube(c, cubeView(n++));
+  for (; n < views.length; n++) views[n].body.visible = views[n].shadow.visible = false;
+}
+
+// ---- カメラ ----
+// 床の点 (x, z) を画面の中心に置く。h は画面の縦に入る長さ、tilt は真上からの傾き、az は方位（0 で画面の下が手前）
+function placeCamera(x, z, h, tilt, az) {
+  const aspect = innerWidth / innerHeight;
+  const sin = Math.sin(tilt);
+  camera.top = h / 2; camera.bottom = -h / 2;
+  camera.right = h * aspect / 2; camera.left = -camera.right;
+  camera.position.set(x + Math.sin(az) * sin * CAMERA_DISTANCE, Math.cos(tilt) * CAMERA_DISTANCE, z + Math.cos(az) * sin * CAMERA_DISTANCE);
+  camera.up.set(-Math.sin(az), 0, -Math.cos(az));
+  camera.lookAt(x, 0, z);
+  camera.updateProjectionMatrix();
+}
+
+// 転がっている途中も含めた、箱の床の上の中心
+function cubeCenter(c) {
+  const to = c.move?.to ?? c;
+  const k = c.move ? moveProgress(c.move) : 0;
+  return { x: mix(c.x + c.w / 2, to.x + to.w / 2, k), z: mix(c.z + c.h / 2, to.z + to.h / 2, k) };
+}
+
+// state の値を、行き過ぎずに goal へ近づける（速さ v がつながるので、途中で goal が変わっても急に曲がらない）
+function easeTo(state, goal, seconds, dt) {
+  const decay = Math.exp(-dt / seconds);
+  for (const key in goal) {
+    const d = state[key] - goal[key], v = state.v[key] ?? 0;
+    const step = (v + d / seconds) * dt;
+    state[key] = goal[key] + (d + step) * decay;
+    state.v[key] = (v - step / seconds) * decay;
+  }
+}
+
+const isInside = (c) => overlaps(c, { x: 0, z: 0, w: board.W, h: board.H });
+
+// 中景で追えるか。仕事を終えて去る箱と、差し色の箱は追わない
+const canFollow = (c) => (isHeavy(c) ? c.steps.length > 0 : !!c.line);
+// 追う相手。盤に入っている箱を優先し、重鎮、残りの長い線を引く走り手の順に選ぶ
+function pickStar() {
+  const rank = (c) => (isInside(c) ? 1000 : 0) + (isHeavy(c) ? 500 : lineLeft(c.line));
+  return cubes.filter(canFollow).reduce((p, q) => (p && rank(p) >= rank(q) ? p : q), null);
+}
+
+const wideLook = () => ({ x: 0, z: 0, zoom: 0, tilt: VIEW_TILT, az: 0 });   // 全景
+// 中景。sweep は、正面から離れる向きへ回り込んだ角度（度）
+const followLook = ({ scale, tilt, az }, sweep = 0) => (
+  { x: 0, z: 0, zoom: Math.log(scale), tilt: tilt * Math.PI / 180, az: (az + Math.sign(az) * sweep) * Math.PI / 180 });
+
+const isFollowing = () => shot.n % 2 === 0;
+const nextShot = () => { shot = { n: shot.n + 1, t: 0, cube: null }; };
+
+// 完成が近いか。傾けたまま引いて、全員がそろって止まり、跳ねるのを見せる（赤青黄では、大重鎮が入る前から完成まで動かさない）
+function isClimax() {
+  if (phase !== 'draw') return false;
+  if (era.kind === 'grid') return gridLeft() <= GRID_CLIMAX * board.W * board.H / GRID_CELL ** 2;
+  if (era.kind === 'rby') return !!board.bigGo;
+  return linesLeft() <= FINALE_LEFT;
+}
+
+// 俯瞰。全景と、箱を追う中景を行き来する
+function updateLook(dt, view) {
+  const climax = isClimax();
+  if (!close) shot.t += dt;
+  if (!climax && shot.t > (isFollowing() ? FOLLOW_SECONDS : WIDE_SECONDS)) nextShot();
+  let goal = wideLook();
+  if (phase === 'draw' && (climax || isFollowing())) {
+    const c = shot.cube;
+    if (era.kind !== 'grid' && (!cubes.includes(c) || !canFollow(c) || !isInside(c))) shot.cube = pickStar();
+    goal = followLook(era.follow[Math.floor(shot.n / 2) % era.follow.length], era.sweep * (Math.min(shot.t / FOLLOW_SECONDS, 1) - 0.5));
+    if (climax) {
+      // 斜めに見ると横に広がるので、盤の幅が収まるまで引く
+      const wide = board.W * Math.cos(goal.az) + board.H * Math.abs(Math.sin(goal.az)) + 2 * MARGIN;
+      goal.zoom = Math.max(0, Math.log(wide / (view.h * innerWidth / innerHeight)));
+    } else if (era.kind === 'grid') {
+      // 碁盤目では、1 個の箱は追わず、並んで進む走り手の列の中ほどを中心にする
+      const on = cubes.filter((c) => c.grid && isInside(c)).map(cubeCenter);
+      if (on.length) {
+        goal.x = FOLLOW_REACH * (on.reduce((a, p) => a + p.x, 0) / on.length - view.x);
+        goal.z = FOLLOW_REACH * (on.reduce((a, p) => a + p.z, 0) / on.length - view.z);
+      }
+    } else if (shot.cube) {
+      // 盤の外の白い床ばかりが写らないよう、箱より少し盤の中央へ寄せる
+      const p = cubeCenter(shot.cube);
+      goal.x = FOLLOW_REACH * (clamp(p.x, 0, board.W) - view.x);
+      goal.z = FOLLOW_REACH * (clamp(p.z, 0, board.H) - view.z);
+    }
+  }
+  easeTo(look, goal, FOLLOW_EASE, dt);
+}
+
+function updateCamera(dt) {
+  drift = (drift + dt * 0.11) % (2 * Math.PI);
+  const view = viewRect();
+  const dx = DRIFT * Math.sin(drift), dz = DRIFT * Math.sin(2 * drift);
+  if (pull) {
+    // 前の盤を見ていた構図から、次の盤の構図まで、同じ割合で引く。動かない 1 点を中心に縮めると、絵がまっすぐ寄っていく
+    const { old, scale, x, z } = pull;
+    const from = viewRect(old);
+    const x0 = x + pull.s / 2 + (from.x + dx - old.W / 2) * scale, z0 = z + pull.s / 2 + (from.z + dz - old.H / 2) * scale, h0 = from.h * scale;
+    const x1 = view.x + dx, z1 = view.z + dz, h1 = view.h;
+    const t = clamp(phaseTime / PULL_SECONDS, 0, 1);
+    const e = t < 0.15 ? t * t / 0.3 / 0.85 : t > 0.85 ? 1 - (1 - t) ** 2 / 0.3 / 0.85 : (t - 0.075) / 0.85;   // 動き始めと終わりだけゆるめる
+    const h = h0 * (h1 / h0) ** e;
+    const k = (h - h0) / (h1 - h0);
+    placeCamera(mix(x0, x1, k), mix(z0, z1, k), h, VIEW_TILT, 0);
+    const flat = smooth(Math.log(TILE_FADE[0] * h / h1) / Math.log(TILE_FADE[0] / TILE_FADE[1]));
+    oldBoardView.material.uniforms.flatness.value = flat;
+    oldBoardView.material.uniforms.opacity.value = 1 - smooth((t - 1 + TILE_SETTLE) / TILE_SETTLE);
+    // 次の画布は、始めは床に溶かしておき、引くにつれて浮かび上がらせる
+    oldBoardView.setCanvas(canvasGlow, smooth(e / 0.7));
+    boardView.setCanvas(CANVAS_DRAW * smooth((e - 0.1) / 0.7));
+    // 布目は、細かくなって消えるまで前の盤のものを使い、引き終わり近くで次の盤のものを出す（始めから次の盤のものにすると、巨大な布目が写る）
+    if (e < 0.5) weaveFrame.value.set(oldWorld.position.x, oldWorld.position.z, WEAVE_THREADS / scale, WEAVE_STRENGTH);
+    else weaveFrame.value.set(0, 0, WEAVE_THREADS, WEAVE_STRENGTH * smooth((e - 0.7) / 0.3));
+    return;
+  }
+  weaveFrame.value.set(0, 0, WEAVE_THREADS, WEAVE_STRENGTH);
+  canvasGlow += ((phase === 'draw' ? CANVAS_DRAW : 1) - canvasGlow) * (1 - Math.exp(-dt / CANVAS_EASE));
+  boardView.setCanvas(canvasGlow);
+  updateLook(dt, view);
+  const h = view.h * Math.exp(look.zoom);
+  const e = close ? smooth(close.e) : 0;
+  const closeH = CLOSE_HEIGHT * Math.max(1, innerHeight / innerWidth);
+  placeCamera(
+    mix(view.x + look.x + dx, close?.look.x ?? 0, e), mix(view.z + look.z + dz, close?.look.z ?? 0, e),
+    h * (closeH / h) ** e, mix(look.tilt, CLOSE_TILT, e),
+    close ? mix(look.az, close.az + (close.heavy ? 0 : CLOSE_SWEEP) * (close.t / CLOSE_MAX - 0.5), e) : look.az);
+}
+
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+// 時代を替え、骨組みを作り直して、次の絵を描き始める
+function setScene(index) {
+  sceneIndex = (index + SCENES.length) % SCENES.length;
+  era = SCENES[sceneIndex];
+  sceneNameEl.textContent = era.name;
+  cubes = [];
+  gridDark = Math.random() < 0.5;
+  pull = close = null;
+  clock = pulse = restUntil = callUntil = 0;
+  drift = 0;
+  canvasGlow = CANVAS_DRAW;
+  look = { ...followLook(era.follow[0]), v: {} };
+  beatSeconds = tier().beat;
+  board = makeBoard();
+  boardView.setBoard(board);
+  startDraw();
+  // 最初の走り手が盤に入って線を引き始めるまで、見せずに進める
+  while (board.done.reduce((sum, v) => sum + v, 0) < era.opening) {
+    updateCycle(0.05);
+    updateCamera(0.05);
+  }
+  shot.t = 0;
+}
+
+const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
+
+// ---- 強度 ----
+function setLevel(value) {
+  level = clamp(value, 0, BOOGIE_LEVELS.length - 1);
+}
+
+// ---- メインループ ----
+let last = performance.now();
+function tick(now) {
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  if (!isFading()) {   // 暗転中は止めておく
+    updateCycle(dt);
+    updateClose(dt);
+    updateCamera(dt);
+    drawWorld();
+  }
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  // シーン切替（Space・左右スワイプ）。次の時代へ
+  changeScene: nextScene,
+  intensity: {
+    up: () => setLevel(level + 1),
+    down: () => setLevel(level - 1),
+    level: () => level / (BOOGIE_LEVELS.length - 1),   // ゲージの位置（0..1）
+  },
+  onResize() {
+    renderer.setSize(innerWidth, innerHeight);
+  },
+});
+
+// ---- 開始 ----
+setScene(randInt(SCENES.length));   // 時代はランダムに選ぶ
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
