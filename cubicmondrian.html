@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cubic Mondrian</title>
 <link rel="stylesheet" href="common.css">
+<style>
+  /* 床が白いので、強度のゲージを黒系にする */
+  #intensity { background: rgba(0,0,0,0.15); }
+  #intensity .fill { background: rgba(0,0,0,0.6); }
+</style>
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
@@ -16,8 +21,8 @@
 <body>
 <div id="hud">
   Scene: <span id="scene-name"></span><br>
-  <span class="pc-only">Space: 次の時代へ / F・ダブルクリック: 全画面 / ↑↓: にぎやかさ</span>
-  <span class="touch-only">左右スワイプ: 次の時代へ / 上下スワイプ: にぎやかさ</span>
+  <span class="pc-only">Space: 次の時代へ / F・ダブルクリック: 全画面 / ↑↓: 速さ</span>
+  <span class="touch-only">左右スワイプ: 次の時代へ / 上下スワイプ: 速さ</span>
 </div>
 <script type="module">
 import * as THREE from 'three';
@@ -97,30 +102,9 @@ const BIG_ACROSS = [0.42, 0.62];           // 同じく、転がる向きに垂�
 const RBY_GRAY = 0.5;                      // 灰も加えて 4 色にしようとする確率（色面を 3 つ置ける盤は少ないので、実際に出るのは 1 割ほど）
 const BIG_COLORS = [RED, RED, RED, BLUE, YELLOW];   // 大重鎮の色面の色（赤が多い）
 
-// 強度の段（シーンごと）。runners・heavies は盤に同時にいる上限、beat は 1 拍の秒数、playful は走り手のうち、はしゃぎ屋の割合（残りは几帳面）。
-// 重鎮やはしゃぎ屋のいないシーンには、その項目がない。どの段でも、描き始めから完成までが、平均で 2 分以内に収まるようにする
-const BOOGIE_LEVELS = [
-  { runners: 6, heavies: 2, beat: 0.44, playful: 0.2 },
-  { runners: 6, heavies: 2, beat: 0.43, playful: 0.3 },
-  { runners: 6, heavies: 2, beat: 0.4, playful: 0.35 },
-  { runners: 9, heavies: 2, beat: 0.35, playful: 0.5 },
-  { runners: 12, heavies: 3, beat: 0.3, playful: 0.65 },
-];
-const GRID_LEVELS = [
-  { runners: 3, beat: 0.4 },
-  { runners: 4, beat: 0.37 },
-  { runners: 4, beat: 0.34 },
-  { runners: 6, beat: 0.3 },
-  { runners: 8, beat: 0.26 },
-];
-const RBY_LEVELS = [
-  { runners: 5, heavies: 2, beat: 0.52 },
-  { runners: 6, heavies: 2, beat: 0.51 },
-  { runners: 6, heavies: 2, beat: 0.5 },
-  { runners: 7, heavies: 2, beat: 0.44 },
-  { runners: 8, heavies: 3, beat: 0.38 },
-];
-const INITIAL_LEVEL = 2;
+// 強度（拍の速さの倍率。全シーン共通）
+const SPEED_STEP = 1.2;                    // 1 段ごとの倍率
+const SPEED_LEVELS = 2;                    // 最初の 1 倍から、上下それぞれに変えられる段の数
 
 // 拍と動き
 const SECTION_BARS = 4;                    // 全員が表拍でそろう時間と、細かく刻む時間を、この小節数ごとに入れ替える
@@ -128,7 +112,7 @@ const CALL_BARS = [1, 2];                  // 縦横の掛け合い。キメか�
 const KIME_BARS = 8;                       // この小節数ごとに、全員でそろって着地する（キメ）
 const KIME_LIFT = 1;                       // キメで転がりながら浮く高さ（箱の 1 辺に対する比。重鎮は浮かない）
 const KIME_REST = 2;                       // キメの着地のあと、全員が止まっている刻みの数
-const FINALE_LINES = 3;                    // 最後に残し、同時に引き終える線の数（強度 1 段目の走り手の数を超えない）
+const FINALE_LINES = 3;                    // 最後に残し、同時に引き終える線の数（走り手の数 runners を超えない）
 const FINALE_EDGE = 2;                     // その線を選ぶとき、短さに対して、盤の縁への近さを重んじる度合い（0 で短さだけ）
 const HUSH_PULSES = 8;                     // 最後のマスの前に、全員が止まって待つ刻みの数の下限（そのあとの最初の小節の頭で着地する）
 const FINALE_HOP = { height: 1.5, length: 2 };   // 最後のマスの着地で、走り手の全員がその場で跳ねる高さ（u）と刻みの数
@@ -172,7 +156,7 @@ const CLOSE_EASE = 0.5;                    // 寄りで箱を追う遅れ（秒�
 const CLOSE_HEAVY_AZ = 12 * Math.PI / 180; // 重鎮への寄りの方位。直前の中景と同じ側から見る
 const CLOSE_SWEEP = 30 * Math.PI / 180;    // 寄りのあいだに回り込む角度（CLOSE_MAX 秒ぶん）
 const CLOSE_AHEAD = [8, 14];               // 寄る相手が角まで残している歩数（寄り終わる前に曲がらないよう、CLOSE_MOVE.corner より長くかかる歩数にする）
-const CLOSE_MAX = 9;                       // 角を曲がらないまま寄り続ける上限（秒）
+const CLOSE_MAX = 9;                       // 角を曲がらないまま寄り続ける上限（強度が 1 倍のときの秒数。拍に合わせて延び縮みする）
 
 // 油彩
 const OIL_STRENGTH = 0.22;                 // 床に付いた色の、筆の跡の強さ（0 で平らな色）
@@ -187,13 +171,15 @@ const BLANK_SHADOW = 0.5;                  // 透ける箱（重鎮と差し色�
 // sweep は 1 回の中景のあいだに、ゆっくり回り込む角度（度）、reach は中景の中心を、盤の中央から箱のほうへずらす割合（1 で箱が画面の中央）
 // far は箱が出入りする所の遠さ（全景で画面に入る範囲に対する比。省くと 1）
 // close は寄る相手（'corner': 角を曲がる走り手、'heavy': 塗った面を下ろす重鎮、null: 寄らない）
+// runners・heavies は盤に同時にいる走り手・重鎮の上限、playful は走り手のうち、はしゃぎ屋の割合（残りは几帳面）。いないシーンには、その項目がない
+// beat は強度が 1 倍のときの 1 拍の秒数。描き始めから完成までが、平均で 90 秒程度になるようにする
 // opening は起動時とシーン切替で、見せずに描いておくマスの数
 const SCENES = [
-  { name: 'Checkerboard', kind: 'grid', levels: GRID_LEVELS, sweep: 18, reach: 0.9, close: null, opening: 16,
+  { name: 'Checkerboard', kind: 'grid', runners: 4, beat: 0.34, sweep: 18, reach: 0.9, close: null, opening: 16,
     follow: [{ scale: 0.68, tilt: 38, az: 22 }, { scale: 0.77, tilt: 30, az: -18 }, { scale: 0.65, tilt: 43, az: 26 }, { scale: 0.73, tilt: 34, az: -24 }] },
-  { name: 'Red Blue Yellow', kind: 'rby', levels: RBY_LEVELS, sweep: 4, reach: 0.4, far: 1.05, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
+  { name: 'Red Blue Yellow', kind: 'rby', runners: 6, heavies: 2, beat: 0.5, sweep: 4, reach: 0.4, far: 1.05, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
     follow: [{ scale: 0.74, tilt: 32, az: 12 }, { scale: 0.82, tilt: 28, az: -10 }, { scale: 0.76, tilt: 32, az: 10 }, { scale: 0.8, tilt: 30, az: -12 }] },
-  { name: 'Broadway', kind: 'boogie', levels: BOOGIE_LEVELS, sweep: 10, reach: 0.6, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
+  { name: 'Broadway', kind: 'boogie', runners: 6, heavies: 2, playful: 0.35, beat: 0.4, sweep: 10, reach: 0.6, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
     follow: [{ scale: 0.48, tilt: 40, az: 20 }, { scale: 0.62, tilt: 28, az: -13 }, { scale: 0.56, tilt: 34, az: 16 }, { scale: 0.52, tilt: 43, az: -23 }] },
 ];
 
@@ -371,9 +357,9 @@ scene.add(world, oldWorld);
 // ---- 状態 ----
 let sceneIndex = 0;
 let era = SCENES[0];                       // いまのシーン
-let level = INITIAL_LEVEL;                 // 強度の段。拍の速さは次の小節の頭で beatSeconds に移す
-const tier = () => era.levels[level];      // いまのシーンの、いまの段
-let beatSeconds = tier().beat;
+let level = 0;                             // 強度の段（0 で 1 倍、正で速い）。次の小節の頭で beatSeconds に移す
+const currentBeat = () => era.beat / SPEED_STEP ** level;   // いまのシーンと強度での、1 拍の秒数
+let beatSeconds = currentBeat();
 let clock = 0;                             // 時刻（刻み）
 let pulse = 0;                             // 処理し終えた刻み
 let board = null;                          // いまの盤（makeBoard の戻り値）
@@ -557,7 +543,7 @@ function gridBoard(narrow) {
   const nx = narrow ? GRID_NARROW : GRID_CELLS, nz = GRID_CELLS;
   const b = emptyBoard(nx * GRID_CELL, nz * GRID_CELL, []);
   const d0 = randInt(4), across = DX[d0] ? nz : nx;
-  const n = Math.min(tier().runners, Math.floor(across / 2));   // 帯が 1 マス幅だと曲がれず、同じ柄を繰り返す
+  const n = Math.min(era.runners, Math.floor(across / 2));   // 帯が 1 マス幅だと曲がれず、同じ柄を繰り返す
   const bands = Array.from({ length: n }, (_, i) => [Math.round(i * across / n), Math.round((i + 1) * across / n)]);
   return Object.assign(b, { d0, bands, sent: bands.map(() => false), dark: gridDark });
 }
@@ -839,7 +825,7 @@ function entryBox(l, d) {
 function sendRunners() {
   const active = cubes.filter((c) => !isStamper(c) && !c.exiting).length + (pull ? 1 : 0);   // 縮んだ絵から立ち上がる箱も数える
   // 描き始めは 2 個から増やす。赤青黄は線の柄を読ませる必要がないので、始めからそろえる
-  const room = Math.min(tier().runners, era.kind === 'rby' ? Infinity : 2 + Math.floor(phaseTime / INTRO_STEP)) - active;
+  const room = Math.min(era.runners, era.kind === 'rby' ? Infinity : 2 + Math.floor(phaseTime / INTRO_STEP)) - active;
   if (room <= 0) return;
   const open = board.lines.filter((l) => l !== pull?.line && lineDirection(l) === null && lineLeft(l) > 0);
   let left = open.filter((l) => !board.finale.includes(l));
@@ -854,7 +840,7 @@ function sendRunners() {
     .filter(({ l, d, box }) => isFree({}, box) && !cubes.some((c) => c.exiting && c.d === back(d) && (l.h ? c.z === l.pos : c.x === l.pos)));
   if (!entries.length) return;
   const { l, d, box } = pickWeighted(entries);
-  const playful = l.w === 1 && !isFinale && Math.random() < tier().playful;
+  const playful = l.w === 1 && !isFinale && Math.random() < era.playful;
   addCube({ s: l.w, playful, d, line: l, isFinale, ...box, faces: runnerFaces((f) => !isRest(f, d)) });
 }
 
@@ -980,7 +966,7 @@ const isStamping = (c) => c.faces[c.steps[0]] >= 0;
 function sendStampers() {
   const stampers = cubes.filter(isStamper);
   const avoid = stampers.flatMap(routeRects);
-  const isFull = stampers.filter((c) => isHeavy(c) && c.field.left).length >= tier().heavies || progress() < HEAVY_PROGRESS;
+  const isFull = stampers.filter((c) => isHeavy(c) && c.field.left).length >= era.heavies || progress() < HEAVY_PROGRESS;
   for (const f of board.fields) {
     if (f.sent || (f.base ? f.base.left : isFull)) continue;
     const route = planRoute(f, avoid);
@@ -1137,7 +1123,7 @@ function isEnclosed(f) {
 // 赤青黄で、色面を囲む線が引き終わったら重鎮を、線を引いた走り手がみな去ったら大重鎮を送る。大重鎮が戻り始めたら、直しの黒箱を送る
 function sendRbyStampers() {
   const { big, repair } = board;
-  const isFull = cubes.filter((c) => isHeavy(c) && c.field.left).length >= tier().heavies;
+  const isFull = cubes.filter((c) => isHeavy(c) && c.field.left).length >= era.heavies;
   const next = board.fields.find((f) => !f.sent && f !== big && f !== repair && isEnclosed(f));
   if (next && !isFull) sendStraight(next);
   else if (!big.sent && linesLeft() === 0 && cubes.every(isStamper) && board.fields.every((f) => f.sent || f === big || f === repair)) sendStraight(big);
@@ -1254,7 +1240,7 @@ function startDraw() {
 
 // 1 刻み進める
 function onPulse() {
-  if (pulse % 8 === 0) beatSeconds = tier().beat;
+  if (pulse % 8 === 0) beatSeconds = currentBeat();
   for (const c of cubes) {
     if (c.move?.end !== pulse) continue;
     land(c);
@@ -1380,7 +1366,7 @@ function updateClose(dt) {
   close.t += dt;
   if (!close.out) easeTo(close.look, closeGoal(), CLOSE_EASE, dt);
   if (close.heavy ? !close.cube.paused && !close.cube.move : !close.cube.turn) close.hold += dt;   // 角を曲がった（重鎮なら、面を下ろした）
-  close.out ||= close.hold > 4 * beatSeconds || close.t > CLOSE_MAX || phase !== 'draw' || board.bigGo;
+  close.out ||= close.hold > 4 * beatSeconds || close.t > CLOSE_MAX * beatSeconds / era.beat || phase !== 'draw' || board.bigGo;
   close.e = clamp(close.e + (close.out ? -dt : dt) / CLOSE_MOVE[era.close], 0, 1);
   if (close.out && close.e === 0) {
     close = null;
@@ -1776,7 +1762,7 @@ function setScene(index) {
   drift = 0;
   canvasGlow = CANVAS_DRAW;
   look = { ...followLook(era.follow[0]), v: {} };
-  beatSeconds = tier().beat;
+  beatSeconds = currentBeat();
   board = makeBoard();
   boardView.setBoard(board);
   startDraw();
@@ -1792,7 +1778,7 @@ const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
 
 // ---- 強度 ----
 function setLevel(value) {
-  level = clamp(value, 0, BOOGIE_LEVELS.length - 1);
+  level = clamp(value, -SPEED_LEVELS, SPEED_LEVELS);
 }
 
 // ---- メインループ ----
@@ -1818,7 +1804,7 @@ setupControls({
   intensity: {
     up: () => setLevel(level + 1),
     down: () => setLevel(level - 1),
-    level: () => level / (BOOGIE_LEVELS.length - 1),   // ゲージの位置（0..1）
+    level: () => (level / SPEED_LEVELS + 1) / 2,   // ゲージの位置（0..1）
   },
   onResize() {
     renderer.setSize(innerWidth, innerHeight);
