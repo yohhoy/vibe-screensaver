@@ -63,15 +63,14 @@ const FRONT_LIGHT = 0.16;                  // 手前を向いた側面に足す�
 const BOARD_SIZE = [20, 24];               // 盤の 1 辺の半分（1 辺を偶数にして、2u の立方体で割り切れるようにする）
 const BOARD_NARROW = [14, 16];             // 縦長の画面での、短い辺の半分
 const WIDE_CHANCE = 0.3;                   // 少し横長の盤にする確率
-const LINE_COUNT = [5, 8];                 // 1 つの向きの線の数
+const LINE_COUNT = [6, 8];                 // 1 つの向きの線の数
 const LINE_COUNT_NARROW = [3, 5];          // 同じく、縦長の盤の縦線
 const GAPS = [2, 2, 2, 3, 3, 4, 4, 5, 7, 9, 11, 13];   // 線の間隔の候補
 const TIGHT_GAP = 2;                       // 線が寄り集まる所の間隔。縦線・横線のそれぞれに、必ず 1 つは作る
 const WIDE_GAP = 9;                        // 広く空いた所の間隔。同じく、必ず 1 つは作る
-const T_CHANCE = 0.5;                      // 線を T 字で止めようとする確率（止める相手が無ければ端まで届く。赤青黄でも使う）
-const FIELD_SIZE = [3, 5];                 // 色面の短い辺 ＝ 重鎮の 1 辺（赤青黄でも使う）
-const FIELD_COUNT = [2, 5];
-const MAX_COVER = 0.45;                    // 線と色面が盤を覆う割合の上限
+const T_CHANCE = 0.5;                      // 線を T 字で止めようとする確率（ほかの線が突き当たる線は、止めない）
+const FIELD_SIZE = [3, 5];                 // 色面の短い辺 ＝ 重鎮の 1 辺
+const FIELD_COUNT = [4, 6];
 const SLAB_CHANCE = 0.6;                   // 色面を、直方体の重鎮が 1 回で置く確率（残りは立方体が何回かに分けて置く）
 const STRAIGHT_COST = 2;                   // 直方体が、立った向きのまま前へ倒れることを、道選びで避ける度合い（半小節の数。0 で避けず、立つ・倒れるの直進ばかりになる）
 const SLAB_LENGTH = 10;                    // 直方体の長さの上限（長いほど、立ったときに奥を隠す）
@@ -86,20 +85,22 @@ const GRID_LOOP = 0.6;                     // 列を塗る前に、2×2 マス�
 const GRID_CLIMAX = 0.1;                   // 地のマスの残りがこの割合を切ったら、カメラを引いて全体を見せる
 
 // 赤青黄（Red Blue Yellow）
-const RBY_LINES = [2, 4];                  // 1 つの向きの線の数
-const RBY_GAP = 3;                         // 線と線、線と盤の縁のすき間の下限
-const RBY_THICK = [1, 2];                  // 太い線の数の上限（すき間が足りなければ太くしない）
-const RBY_WHITE = 0.6;                     // 白い区画が盤を占める割合の下限
-const RBY_FIELD_COUNT = [2, 4];            // 重鎮が置く色面の数（大重鎮の色面のほかに）
-const BIG_RATIO = 0.25;                    // 大重鎮の 1 辺（盤の短い辺に対する比）
-const BIG_THREE = 0.4;                     // 大重鎮の色面の長い辺を、1 辺の 3 倍にする確率（残りは 2 倍）
-const RBY_GRAY = 0.3;                      // 灰も加えて 4 色にしようとする確率（色面を 3 つ置ける盤は少ないので、実際に出るのは 1 割ほど）
+const RBY_LINES = [2, 3];                  // 1 つの向きの線の数
+const RBY_GAP = 4;                         // 線と線、線と盤の縁のすき間の下限（太い線の脇は、これより 1 狭いことがある）
+const RBY_THICK = [1, 2];                  // 太い線の数の上限（太くできる線が足りなければ、これより少ない）
+const RBY_WHITE = 0.5;                     // 白い区画が盤を占める割合の下限
+const RBY_FIELD_SIDE = [3, 9];             // 重鎮の、転がる向きの 1 辺
+const RBY_FIELD_AREA = 0.1;                // 重鎮が置く色面 1 つが盤を占める割合の上限（大重鎮の色面と、大小の差をつける）
+const RBY_APART = 5;                       // 重鎮が置く色面どうしのすき間の下限
+const BIG_ALONG = [0.48, 0.68];            // 大重鎮の色面の、転がる向きの長さ（盤の辺に対する比）
+const BIG_ACROSS = [0.42, 0.62];           // 同じく、転がる向きに垂直な長さ
+const RBY_GRAY = 0.5;                      // 灰も加えて 4 色にしようとする確率（色面を 3 つ置ける盤は少ないので、実際に出るのは 1 割ほど）
 const BIG_COLORS = [RED, RED, RED, BLUE, YELLOW];   // 大重鎮の色面の色（赤が多い）
 
-// 強度の段（シーンごと）。runners・heavies は盤に同時にいる上限、beat は 1 拍の秒数、playful は小さな走り手のうち、はしゃぎ屋の割合（残りは几帳面）。
+// 強度の段（シーンごと）。runners・heavies は盤に同時にいる上限、beat は 1 拍の秒数、playful は走り手のうち、はしゃぎ屋の割合（残りは几帳面）。
 // 重鎮やはしゃぎ屋のいないシーンには、その項目がない。どの段でも、描き始めから完成までが、平均で 2 分以内に収まるようにする
 const BOOGIE_LEVELS = [
-  { runners: 5, heavies: 2, beat: 0.44, playful: 0.2 },
+  { runners: 6, heavies: 2, beat: 0.44, playful: 0.2 },
   { runners: 6, heavies: 2, beat: 0.43, playful: 0.3 },
   { runners: 6, heavies: 2, beat: 0.4, playful: 0.35 },
   { runners: 9, heavies: 2, beat: 0.35, playful: 0.5 },
@@ -140,7 +141,7 @@ const JUMP_HEIGHT = 1.5;                   // 跳ぶ高さ（u）
 const BUMP_RANGE = 5;                      // 重鎮の着地で跳ねる走り手の、重鎮のふちからの距離
 const BUMP_HOP = { height: 0.5, length: 1.1 };   // 跳ねる高さ（u）と刻みの数
 const STUCK_TRIES = 48;                    // 走り手が続けてこの回数だけ進めなかったら、重鎮のほかの箱と重なってもすれ違わせる
-const GRAY_ADD = 0.5;                      // 走り手の黄の 1 面を灰に替える確率
+const GRAY_ADD = 0.3;                      // 走り手の黄の 1 面を灰に替える確率
 const GRAY_SWAP = 0.3;                     // 走り手の赤か青を灰に替える確率（両方が起こると、灰が 2 面になる）
 
 // 一巡
@@ -403,23 +404,22 @@ let look = null;                           // 俯瞰のいまの位置 { x, z: �
 //   赤青黄はさらに { big: 大重鎮の色面, repair: 大重鎮が消す細い線（直しの黒箱が引き直す）, bigGo: 大重鎮が盤に入ってよいか }
 // 色面: { x, z, w, h, s: 短い辺, n: 長さ ÷ 短い辺, across: 横に長いか, color, slab: 直方体が 1 回で置くか, left: 塗った面を下ろす残りの回数,
 //   sent: 箱を送ったか, inner: 中の四角（slab だけ）, base: 下に敷く色面（1 マスの差し色だけ）}
-//   赤青黄の色面はさらに { dIn: 箱が盤に入る向き }、大重鎮の色面は { big: true }、消えた線は { repair: true, line: その線 }
+//   赤青黄の色面はさらに { s: 重鎮の、転がる向きの 1 辺, n: 面を下ろす回数, dIn: 箱が盤に入る向き }、大重鎮の色面は { big: true }、消えた線は { repair: true, line: その線 }
 const cellAt = (b, x, z) => z * b.W + x;
 const isOnBoard = ({ x, z, w, h }) => x >= 0 && z >= 0 && x + w <= board.W && z + h <= board.H;
 const inBoard = (x, z) => isOnBoard({ x, z, w: 1, h: 1 });
 
-// 長さ length に幅 widths の線を不揃いに並べ、位置の一覧を返す。うまく収まらなければ null
-function placeLines(length, widths) {
-  const total = length - widths.reduce((a, b) => a + b, 0);
+// 長さ length に count 本の線を不揃いに並べ、位置の一覧を返す。うまく収まらなければ null
+function placeLines(length, count) {
   for (let i = 0; i < 200; i++) {
-    const gaps = Array.from({ length: widths.length + 1 }, () => pick(GAPS));
-    if (gaps.reduce((a, b) => a + b, 0) !== total) continue;
+    const gaps = Array.from({ length: count + 1 }, () => pick(GAPS));
+    if (gaps.reduce((a, b) => a + b, count) !== length) continue;
     if (gaps.some((g, k) => k >= 2 && g === gaps[k - 1] && g === gaps[k - 2])) continue;   // 等間隔を続けない
     // 間隔に差をつける。寄り集まる所は線と線の間（両端の余白を除く）、広く空く所は端の余白でもよい
     if (Math.min(...gaps.slice(1, -1)) > TIGHT_GAP || Math.max(...gaps) < WIDE_GAP) continue;
     let x = 0;
-    const at = widths.map((w, k) => { x += gaps[k]; const p = x; x += w; return p; });
-    if (at.some((p, k) => p <= length / 2 && p + widths[k] >= length / 2)) continue;   // 中央には置かない
+    const at = gaps.slice(0, -1).map((g) => (x += g + 1) - 1);
+    if (at.some((p) => p <= length / 2 && p + 1 >= length / 2)) continue;   // 中央には置かない
     return at;
   }
   return null;
@@ -468,10 +468,11 @@ const gapBetween = (p, q) => Math.max(p.x - q.x - q.w, q.x - p.x - p.w, p.z - q.
 function chooseFields(b) {
   const want = randIntIn(FIELD_COUNT);
   const fields = [];
-  for (const f of shuffle(fieldCandidates(b)).sort((p, q) => q.w * q.h - p.w * p.h)) {
+  // 大きいものほど選びやすくし、小さいものも混ぜる
+  for (const f of fieldCandidates(b).map((o) => ({ ...o, key: o.w * o.h * Math.random() })).sort((p, q) => q.key - p.key)) {
     if (fields.length >= want) break;
     const [x, z] = center(f);
-    if (!fields.length && Math.hypot(x / b.W - 0.5, z / b.H - 0.5) < 0.2) continue;   // いちばん大きな色面は中心から外す
+    if (!fields.length && Math.hypot(x / b.W - 0.5, z / b.H - 0.5) < 0.2) continue;   // 最初に選ぶ（たいてい大きな）色面は中心から外す
     if (fields.some((o) => gapBetween(f, o) < 1)) continue;
     // 同じ色は近くに置かず、使った数の少ない色を選ぶ
     const used = (c) => fields.filter((o) => o.color === c).length;
@@ -503,44 +504,34 @@ function emptyBoard(W, H, lines) {
 // 線が覆うマスの数
 const lineArea = (b) => b.lineH.filter((l, i) => l || b.lineV[i]).length;
 
-// 線 l を、partners（端まで届く細い線）のどれかに突き当てて T 字で止める。ちょうどよい長さにできなければ false
-function stopAtLine(l, partners) {
-  const length = l.b;
-  const ends = partners.flatMap((o) => [{ o, a: 0, b: o.pos }, { o, a: o.pos + 1, b: length }])
-    .filter((e) => e.b - e.a > length * 0.3 && e.b - e.a < length * 0.9);
-  if (!ends.length) return false;
-  const { o, a, b } = pick(ends);
-  Object.assign(l, { a, b, stops: true });
-  o.met = true;
-  return true;
-}
-
 // ブロードウェイの盤。条件に合う骨組みにならなければ null
 function boogieBoard(narrow) {
   const H = randIntIn(BOARD_SIZE) * 2;
   const W = narrow ? randIntIn(BOARD_NARROW) * 2 : H + (Math.random() < WIDE_CHANCE ? randIntIn([2, 4]) * 2 : 0);
-  const nv = randIntIn(narrow ? LINE_COUNT_NARROW : LINE_COUNT), nh = randIntIn(LINE_COUNT);
-  const widths = new Array(nv + nh).fill(1);
-  for (let i = randIntIn([1, 2]); i > 0; i--) widths[randInt(widths.length)] = 2;   // 太い線
-  const xs = placeLines(W, widths.slice(0, nv)), zs = placeLines(H, widths.slice(nv));
+  const xs = placeLines(W, randIntIn(narrow ? LINE_COUNT_NARROW : LINE_COUNT)), zs = placeLines(H, randIntIn(LINE_COUNT));
   if (!xs || !zs) return null;
 
-  const make = (h) => (pos, i) => ({ h, pos, w: widths[h ? nv + i : i], a: 0, b: h ? W : H });
-  const vs = xs.map(make(false)), hs = zs.map(make(true));
+  const vs = xs.map((pos) => ({ h: false, pos, w: 1, a: 0, b: H })), hs = zs.map((pos) => ({ h: true, pos, w: 1, a: 0, b: W }));
   const lines = [...vs, ...hs];
-  // T 字で止める線。止める相手は、端まで届く細い線にする
-  for (const l of lines) l.stops = l.w === 1 && Math.random() < T_CHANCE;
-  for (const l of lines.filter((o) => o.stops)) l.stops = stopAtLine(l, (l.h ? vs : hs).filter((o) => o.w === 1 && !o.stops));
+  // T 字。ときどき、端まで届く線に突き当てて止める。突き当てられた線は、短くしない
+  for (const l of lines) {
+    const ends = (l.h ? vs : hs).filter((o) => !o.stops).flatMap((o) => [{ o, a: 0, b: o.pos }, { o, a: o.pos + 1, b: l.b }])
+      .filter((e) => e.b - e.a > l.b * 0.3 && e.b - e.a < l.b * 0.9);
+    if (l.met || !ends.length || Math.random() > T_CHANCE) continue;
+    const { o, a, b } = pick(ends);
+    Object.assign(l, { a, b, stops: true });
+    o.met = true;
+  }
 
   const b = emptyBoard(W, H, lines);
   b.fields = chooseFields(b);
-  if (!b.fields || lineArea(b) + b.fields.reduce((sum, f) => sum + f.w * f.h, 0) > W * H * MAX_COVER) return null;
+  if (!b.fields) return null;
 
   // 最後に残す線。ほかの線が突き当たらない、短い線
   // 短く、盤の縁に近い線を選ぶ（引き終えた者は、突き当たった線を近い縁へ出るので、縁に近いほど早く去る）
   const finaleCost = (l) => l.b - l.a + FINALE_EDGE * Math.min(l.pos, (l.h ? H : W) - 1 - l.pos);
-  b.finale = lines.filter((l) => l.w === 1 && !l.met).sort((p, q) => finaleCost(p) - finaleCost(q)).slice(0, FINALE_LINES);
-  if (b.finale.length < FINALE_LINES || lines.filter((l) => l.w === 1 && !l.stops && !b.finale.includes(l)).length < 3) return null;
+  b.finale = lines.filter((l) => !l.met).sort((p, q) => finaleCost(p) - finaleCost(q)).slice(0, FINALE_LINES);
+  if (b.finale.length < FINALE_LINES || lines.filter((l) => !l.stops && !b.finale.includes(l)).length < 3) return null;
 
   for (const f of b.fields.slice()) {
     f.slab = f.n * f.s <= SLAB_LENGTH && Math.random() < SLAB_CHANCE;
@@ -576,83 +567,73 @@ function gridBoard(narrow) {
   return Object.assign(b, { d0, bands, sent: bands.map(() => false), dark: gridDark });
 }
 
-// 赤青黄の盤。いちばん大きな色面を、盤の角に、長い辺を x の向きに置いた形で作り、最後に回して裏返す。
-// 色面は、短い辺が盤の縁に、長い辺の片側が細い線に接し、幅は大重鎮の 1 辺より 1 狭い（大重鎮が下ろすと、その細い線が消える）。条件に合わなければ null
+// 赤青黄の盤。いちばん大きな色面が左上の角にあり、大重鎮が右へ転がる形で線を決め、回して裏返してから、色を入れる区画を選ぶ。
+// 大重鎮の幅は、色面より 1 広い（下ろすと、色面の脇の細い線が消える）。条件に合わなければ null
 function rbyBoard(narrow) {
   const H = randIntIn(BOARD_SIZE) * 2;
   const W = narrow ? randIntIn(BOARD_NARROW) * 2 : H + (Math.random() < WIDE_CHANCE ? randIntIn([2, 4]) * 2 : 0);
-  const flip = W < H || (W === H && Math.random() < 0.5);   // 長い辺を、盤の長い向きにそろえる
+  const flip = Math.random() < 0.5, mx = Math.random() < 0.5, mz = Math.random() < 0.5;   // 縦と横を入れ替えるか・左右と上下を裏返すか
   const [A, B] = flip ? [H, W] : [W, H];   // 回す前の盤の幅と奥行き
-  const S = Math.round(Math.min(W, H) * BIG_RATIO);
-  const k = A >= 3 * S + 2 * RBY_GAP + 2 && Math.random() < BIG_THREE ? 3 : 2;
-  const line = (h, pos, a = 0) => ({ h, pos, w: 1, a, b: h ? A : B });
-  const vs = [line(false, k * S)], hs = [line(true, S - 1)];   // 大きな色面を囲む 2 本。hs[0] が、消える細い線
-  // ほかの線。どの線とも、盤の縁とも RBY_GAP 以上あける。大きな色面の上には、細い線で止めて入れない
-  const hasRoom = (list, pos, length) => pos >= RBY_GAP && pos + 1 + RBY_GAP <= length
-    && list.every((o) => pos >= o.pos + 1 + RBY_GAP || pos + 1 + RBY_GAP <= o.pos);
+  // 大重鎮が色を置く回数・転がる向きの 1 辺・色面の奥行き
+  const n = randIntIn([2, 3]), s = Math.round(A * randIn(BIG_ALONG) / n), D = Math.round(B * randIn(BIG_ACROSS));
+  const line = (h, pos, a = 0) => ({ h, pos, w: 1, a, b: h ? A : B, stops: a > 0 });
+  const vs = [line(false, n * s)], hs = [line(true, D)];   // 大きな色面を囲む 2 本。hs[0] が、消える細い線
+  // ほかの線。どの線とも、盤の縁とも RBY_GAP 以上あける。大きな色面に当たる線は、囲む線で止める
   const nv = randIntIn(RBY_LINES), nh = randIntIn(RBY_LINES);
   for (let i = 0; i < 80 && (vs.length < nv || hs.length < nh); i++) {
     const h = vs.length >= nv || (hs.length < nh && Math.random() < 0.5);
-    const [list, length] = h ? [hs, B] : [vs, A];
-    const pos = randInt(length);
-    if (hasRoom(list, pos, length)) list.push(line(h, pos, !h && pos < k * S ? S : 0));
+    const [list, [end], length] = h ? [hs, vs, B] : [vs, hs, A];
+    const pos = randIntIn([RBY_GAP, length - RBY_GAP - 1]);
+    if (list.some((o) => Math.abs(pos - o.pos) <= RBY_GAP)) continue;
+    const isStopped = pos < list[0].pos;
+    end.met ||= isStopped;
+    list.push(line(h, pos, isStopped ? end.pos + 1 : 0));
   }
   if (vs.length < nv || hs.length < nh) return null;
-  // 太い線。消える細い線のほかの、端から端まで届く線から選ぶ（2u の走り手は曲がれず、線が途中で止まると、端を越えて塗ってしまう）
-  for (const l of shuffle([...vs, ...hs.slice(1)].filter((o) => o.a === 0)).slice(0, randIntIn(RBY_THICK))) {
-    if ((l.h ? hs : vs).every((o) => o === l || l.pos + 1 + RBY_GAP <= o.pos || l.pos >= o.pos + o.w + RBY_GAP)) l.w = 2;
-  }
-  // T 字。足した線のうち、ときどき、端まで届く細い線に突き当てて止める（大きな色面を囲む 2 本は止めない）
-  for (const l of [...vs.slice(1), ...hs.slice(1)]) {
-    if (l.w === 2 || l.a > 0 || l.met || Math.random() > T_CHANCE) continue;   // 突き当てられた線は、短くしない
-    stopAtLine(l, (l.h ? vs : hs).filter((o) => o.w === 1 && o.a === 0 && !o.stops));
-  }
-  // 区画（線で区切られた白い所）。どれも長方形になるので、左上の角から、線に当たるまで右と下へ広げる
-  const plan = emptyBoard(A, B, [...vs, ...hs]), regions = [];
-  const isWhite = (x, z) => x >= 0 && z >= 0 && x < A && z < B && !plan.lineH[cellAt(plan, x, z)] && !plan.lineV[cellAt(plan, x, z)];
-  for (let z = 0; z < B; z++) for (let x = 0; x < A; x++) {
-    if (!isWhite(x, z) || isWhite(x - 1, z) || isWhite(x, z - 1)) continue;
-    let w = 1, h = 1;
-    while (isWhite(x + w, z)) w++;
-    while (isWhite(x, z + h)) h++;
-    regions.push({ x, z, w, h });
-  }
-  // 先頭は、角にある大きな色面の区画。ほかの線に横切られていたら、やり直す
-  if (regions[0].w !== k * S || regions[0].h !== S - 1) return null;
-  // 重鎮が置ける区画。短い辺が重鎮の 1 辺で、長い辺がその 1〜3 倍（n）。重鎮は長い辺の向きにまっすぐ入る。
-  // 4 歩ごとに同じ面が下りるので、盤の縁から 4 - n 歩までに届く所なら、塗った面はほかに下りない
-  const entries = (g) => [g.x, g.z, A - g.x - g.w, B - g.z - g.h].map((gap, d) => ({ gap, d }))
-    .filter(({ gap, d }) => gap <= (4 - g.n) * g.s && (g.n === 1 || !!DX[d] === g.across)).map((e) => e.d);
-  const fits = regions.slice(1).map((g) => ({ ...g, s: Math.min(g.w, g.h), n: Math.max(g.w, g.h) / Math.min(g.w, g.h), across: g.w >= g.h }))
-    .filter((g) => g.s >= FIELD_SIZE[0] && g.s <= FIELD_SIZE[1] && Number.isInteger(g.n) && g.n <= 3 && entries(g).length);
-  // 仕上がりに赤・青・黄がそろうよう、大重鎮の色のほかの 2 色を重鎮に割り当てる。まれに灰も加えて 4 色にする。色の数だけ置けない盤は、やり直す
-  const bigColor = pick(BIG_COLORS);
-  const colors = [...shuffle([YELLOW, RED, BLUE].filter((c) => c !== bigColor)), ...(Math.random() < RBY_GRAY ? [GRAY] : [])];
-  if (fits.length < colors.length) return null;
-  const fields = shuffle(fits).slice(0, Math.max(colors.length, randIntIn(RBY_FIELD_COUNT)))
-    .map((f, i) => ({ ...f, color: colors[i] ?? pick([YELLOW, RED, BLUE]), dIn: pick(entries(f)), left: f.n }));
-  const covered = lineArea(plan) + [regions[0], ...fields].reduce((sum, f) => sum + f.w * f.h, 0);
-  if (covered > A * B * (1 - RBY_WHITE)) return null;
+  // 太い線。消える細い線のほかの、端まで届き、ほかの線が突き当たらない線から選ぶ（2u の走り手は線の途中で止まれず、1u の走り手は太い線へ曲がれない）
+  const thick = shuffle([...vs, ...hs.slice(1)].filter((o) => !o.stops && !o.met)).slice(0, randIntIn(RBY_THICK));
+  if (!thick.length) return null;
+  for (const l of thick) l.w = 2;
 
   // 回して裏返す
-  const mx = Math.random() < 0.5, mz = Math.random() < 0.5;
   const turn = ({ x, z, w, h }) => {
     if (flip) [x, z, w, h] = [z, x, h, w];
     return { x: mx ? W - x - w : x, z: mz ? H - z - h : z, w, h };
   };
-  const turnLine = (l) => {
+  const b = emptyBoard(W, H, [...vs, ...hs].map((l) => {
     const r = turn(l.h ? { x: l.a, z: l.pos, w: l.b - l.a, h: l.w } : { x: l.pos, z: l.a, w: l.w, h: l.b - l.a });
-    const h = flip ? !l.h : l.h;
-    return { h, w: l.w, stops: !!l.stops, ...(h ? { pos: r.z, a: r.x, b: r.x + r.w } : { pos: r.x, a: r.z, b: r.z + r.h }) };
-  };
-  const turnDir = (d) => {
-    if (flip) d ^= 1;   // 右と下、左と上を入れ替える
-    return (DX[d] ? mx : mz) ? back(d) : d;
-  };
-  const b = emptyBoard(W, H, [...vs, ...hs].map(turnLine));
-  b.fields = fields.map((f) => ({ ...f, ...turn(f), dIn: turnDir(f.dIn) }));
-  b.big = { ...turn({ x: 0, z: 0, w: k * S, h: S }), s: S, n: k, color: bigColor, left: k, big: true, dIn: turnDir(0) };
-  b.repair = { ...turn({ x: 0, z: S - 1, w: k * S, h: 1 }), line: b.lines[vs.length], color: BLACK, left: k * S, repair: true };
+    return { h: l.h !== flip, w: l.w, stops: l.stops, ...(l.h !== flip ? { pos: r.z, a: r.x, b: r.x + r.w } : { pos: r.x, a: r.z, b: r.z + r.h }) };
+  }));
+  const big = turn({ x: 0, z: 0, w: n * s, h: D });
+
+  // 重鎮が色を置ける区画（線で区切られた白い所）。どれも長方形になるので、左上の角から、線に当たるまで右と下へ広げる
+  const isWhite = (x, z) => x >= 0 && z >= 0 && x < W && z < H && !b.lineH[cellAt(b, x, z)] && !b.lineV[cellAt(b, x, z)];
+  // 盤の縁に接し、その縁からまっすぐ入る重鎮が、1〜3 回（n）で埋められるなら、その入り方の一覧
+  const entries = (g) => [g.x, g.z, W - g.x - g.w, H - g.z - g.h].flatMap((gap, d) => (gap ? [] : [1, 2, 3].map((n) => ({ dIn: d, n, left: n, s: (DX[d] ? g.w : g.h) / n }))))
+    .filter((e) => Number.isInteger(e.s) && e.s >= RBY_FIELD_SIDE[0] && e.s <= RBY_FIELD_SIDE[1]);
+  // 大きな色面と、線（太さは 2 まで）だけをはさんで並ぶ範囲（角どうしで向き合うのはよい）
+  const beside = [{ ...big, x: big.x - 3, w: big.w + 6 }, { ...big, z: big.z - 3, h: big.h + 6 }];
+  const regions = [];
+  for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    if (!isWhite(x, z) || isWhite(x - 1, z) || isWhite(x, z - 1)) continue;
+    const g = { x, z, w: 1, h: 1 };
+    while (isWhite(x + g.w, z)) g.w++;
+    while (isWhite(x, z + g.h)) g.h++;
+    if (g.w * g.h <= W * H * RBY_FIELD_AREA && entries(g).length && !beside.some((r) => overlaps(r, g))) regions.push(g);
+  }
+  // 仕上がりに赤・青・黄がそろうよう、大重鎮の色のほかの 2 色を重鎮に割り当てる。まれに灰も加えて 4 色にする。色の数だけ置けない盤は、やり直す
+  const bigColor = pick(BIG_COLORS);
+  const colors = [...shuffle([YELLOW, RED, BLUE].filter((c) => c !== bigColor)), ...(Math.random() < RBY_GRAY ? [GRAY] : [])];
+  for (const g of shuffle(regions)) {
+    if (b.fields.length < colors.length && b.fields.every((o) => gapBetween(g, o) >= RBY_APART)) {
+      b.fields.push({ ...g, ...pick(entries(g)), color: colors[b.fields.length] });
+    }
+  }
+  if (b.fields.length < colors.length) return null;
+  if (lineArea(b) + [big, ...b.fields].reduce((sum, f) => sum + f.w * f.h, 0) > W * H * (1 - RBY_WHITE)) return null;
+
+  b.big = { ...turn({ x: 0, z: 0, w: n * s, h: D + 1 }), s, n, color: bigColor, left: n, big: true, dIn: flip ? (mz ? 3 : 1) : (mx ? 2 : 0) };
+  b.repair = { ...turn({ x: 0, z: D, w: n * s, h: 1 }), line: b.lines[vs.length], color: BLACK, left: n * s, repair: true };
   b.fields.push(b.big, b.repair);
   return b;
 }
@@ -689,7 +670,7 @@ const isOutOfView = (rect, tall, v) => rect.x + rect.w <= v.x0 || rect.x >= v.x1
   || rect.z + rect.h <= v.z0 || rect.z >= v.z1 + tall * Math.tan(VIEW_TILT);
 
 // ---- 箱 ----
-// { s: 1 辺（直方体では短い辺。1・2 は走り手と差し色の箱、3 以上は重鎮）, x, z: 左上のマス, w, h: 床に接する幅と奥行き, tall: 高さ, faces: 6 面の色, born: 現れた刻み,
+// { s: 1 辺（直方体では短い辺、赤青黄の重鎮では転がる向きの 1 辺。1・2 は走り手と差し色の箱、3 以上は重鎮）, x, z: 左上のマス, w, h: 床に接する幅と奥行き, tall: 高さ, faces: 6 面の色, born: 現れた刻み,
 //   move: 転がっている途中の動き { d, cells: 進む歩数, to: 着地する所, slam: 浮き上がって落ちるか, start, end }, waited: 続けて進めなかった回数,
 //   hop: その場で跳ねる動き { at: 始まる刻み, height, length } }
 // 走り手はさらに { line, d: 引いている線と向き（盤の外へ出たら line は null）, turn: 寄りのために先に決めた、次に曲がる所 { d, line },
@@ -819,7 +800,7 @@ function startCall() {
 function stepDuration(c, d) {
   const q = pulse % 8;
   if (c.big) return pulse % 16 === 8 ? 8 : 0;   // 大重鎮は 2 小節に 1 歩。1 小節かけて転がり、小節の頭に着地する
-  if (isHeavy(c)) return isLogRoll(c, d) ? (q % 4 === 0 ? 4 : 0) : q === 4 ? 4 : 0;
+  if (isHeavy(c)) return !c.backSteps && isLogRoll(c, d) ? (q % 4 === 0 ? 4 : 0) : q === 4 ? 4 : 0;   // 赤青黄の重鎮は、横へ転がるときも急がない
   if (inKime() && q >= 4) return q === 6 ? 2 : 0;   // キメ。1 拍止まってから、全員が小節の頭で着地する
   if (c.fixer) return 1;                    // 直しの黒箱は急ぐ
   // 去る者と、行く手に引く所が残っていない者は、急ぐ（引き終えた線をたどるだけの時間を短くする）
@@ -1128,11 +1109,11 @@ function gridFinal() {
 }
 
 // ---- 大重鎮と直しの黒箱 ----
-// 赤青黄の色面 f を置く重鎮と大重鎮。盤の縁の外から、色面の長い辺の向きにまっすぐ入り、塗った面を 1 面ずつ下ろして色面を延ばし、来た道をまっすぐ戻る
+// 赤青黄の色面 f を置く重鎮と大重鎮。色面が接する盤の縁の外からまっすぐ入り、塗った面を 1 面ずつ下ろして色面を延ばし、来た道をまっすぐ戻る
 function sendStraight(f) {
   const s = f.s, d = f.dIn, v = viewRect();
   // 最後に下ろす所から、逆に転がして最初の姿を求める。そこから戻る間に下りる面にも、同じ色を塗っておく
-  let box = { x: f.x + (d === 0 ? f.w - s : 0), z: f.z + (d === 1 ? f.h - s : 0), w: s, h: s, tall: s };
+  let box = { x: f.x + (d === 0 ? f.w - s : 0), z: f.z + (d === 1 ? f.h - s : 0), w: DX[d] ? s : f.w, h: DX[d] ? f.h : s, tall: s };
   let faces = [BLANK, BLANK, BLANK, BLANK, f.color, BLANK];
   if (f.n > 1) faces[back(d)] = f.color;
   if (f.n > 2) faces[UP] = f.color;
@@ -1353,12 +1334,12 @@ function updateCycle(dt) {
 function startClose() {
   const found = [];
   for (const c of cubes) {
-    if (isStamper(c) || c.s === 2 || !c.line || !isOnBoard(c)) continue;
+    if (isStamper(c) || !c.line || !isOnBoard(c)) continue;
     const l = c.line;
     for (const m of board.lines) {
       const [x, z] = l.h ? [m.pos, l.pos] : [l.pos, m.pos], k = m.h ? x : z;   // 交わる所
       const n = (x - c.x) * DX[c.d] + (z - c.z) * DZ[c.d];
-      if (m.h === l.h || m.w === 2 || board.finale.includes(m) || n < CLOSE_AHEAD[0] || n > CLOSE_AHEAD[1]
+      if (m.h === l.h || board.finale.includes(m) || n < CLOSE_AHEAD[0] || n > CLOSE_AHEAD[1]
         || k < m.a || k >= m.b || m.pos < l.a - 1 || m.pos > l.b) continue;
       // 曲がったあとに進む向きの側面が、あまり回り込まずに見える向きだけ（画面の奥へ曲がるものは除く）
       for (const d of (m.h ? [0, 2] : [1])) if (canUse(m, d)) found.push({ c, x, z, d, m, w: 1 + undoneAhead(m, k, d) });
