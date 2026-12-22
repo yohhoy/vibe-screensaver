@@ -326,3 +326,14 @@ u は、盤の最小のマスの 1 辺の長さ。
 - Checkerboard の輪郭は、面のふちの色・幅・ふちに当たる辺を、マスごとに 2 枚目のテクスチャに詰めて渡し、盤のシェーダーで描く。1 画素に近い細さになったら消す（引くときにちらつく）。
 - 影は、箱の下に敷くぼけた板で描く。影の描画先とポストエフェクトは使わない。
 - 引き始めに座標を次の盤のものに替え、前の盤を 1 マスに縮めて置き、カメラをその分だけ近づける。巡るたびに数値が大きく（小さく）なるのを防ぐ。
+
+## 参照資料
+
+各シーンが作風を借りた原画。リンク先は所蔵館の作品ページにする（画像への直リンクは切れやすい）。
+
+| 資料 | 使ったこと |
+|---|---|
+| [Composition with Grid 9: Checkerboard Composition with Bright Colors](https://www.kunstmuseum.nl/en/collection/composition-grid-9-checkerboard-composition-bright-colors)（1919、デン・ハーグ美術館） | Checkerboard の明るい組。同じ大きさのマスで埋める格子、白と灰が半分ほどを占める色、濃い灰の途切れない線 |
+| [Composition with Grid 8: Checkerboard Composition with Dark Colors](https://www.kunstmuseum.nl/en/collection/composition-grid-8-checkerboard-composition-dark-colors)（1919、デン・ハーグ美術館） | Checkerboard の濃い組。濃く鮮やかな色、色と太さの揺れる線分 |
+| [Composition with Red, Blue and Yellow](https://collection.kunsthaus.ch/en/collection/item/2455/)（1930、チューリッヒ美術館） | Red Blue Yellow。角の大きな色面と、縁に離れた小さな色面が、黒い線と広い白をはさんで釣り合う構図 |
+| [Broadway Boogie Woogie](https://www.moma.org/collection/works/78682)（1942–43、ニューヨーク近代美術館） | Broadway。黒を使わず色の線だけで組む格子、交差点に散る小さな色の四角、線の間の色面 |
