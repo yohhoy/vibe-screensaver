@@ -347,6 +347,14 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 シーン切替: 次の曲（Ballad・Waltz・Polka） / 強度: 曲のテンポ / S: 譜面を出す・消す
 
+## [キュービック・モンドリアン](https://yohhoy.github.io/vibe-screensaver/cubicmondrian.html)
+
+[<img src="docs/images/cubicmondrian.jpg" width="480" alt="キュービック・モンドリアン">](https://yohhoy.github.io/vibe-screensaver/cubicmondrian.html)
+
+白い床を色とりどりの箱が拍に合わせて転がり、着いた面の色が 1 枚の抽象画になっていきます。絵が仕上がると、その絵を 1 マスにして、次の絵が始まります。
+
+シーン切替: 次の時代 / 強度: 拍の速さ
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
