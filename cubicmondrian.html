@@ -101,32 +101,36 @@ const BIG_ALONG = [0.48, 0.68];            // 大重鎮の色面の、転がる�
 const BIG_ACROSS = [0.42, 0.62];           // 同じく、転がる向きに垂直な長さ
 const RBY_GRAY = 0.5;                      // 灰も加えて 4 色にしようとする確率（色面を 3 つ置ける盤は少ないので、実際に出るのは 1 割ほど）
 const BIG_COLORS = [RED, RED, RED, BLUE, YELLOW];   // 大重鎮の色面の色（赤が多い）
+const FIXER_BUMP_REST = 4;                 // 直しの黒箱が、大重鎮の着地で跳ね始めてから、また進み始めるまでの刻みの数（BUMP_HOP の長さを引いた残りが、止まって見える間）
+const FIXER_PAUSE = 4;                     // 直しの黒箱が、盤の外で止まってから跳ねるまでの刻みの数
 
 // 強度（拍の速さの倍率。全シーン共通）
 const SPEED_STEP = 1.2;                    // 1 段ごとの倍率
 const SPEED_LEVELS = 2;                    // 最初の 1 倍から、上下それぞれに変えられる段の数
 
-// 拍と動き
-const SECTION_BARS = 4;                    // 全員が表拍でそろう時間と、細かく刻む時間を、この小節数ごとに入れ替える
-const CALL_BARS = [1, 2];                  // 縦横の掛け合い。キメからの 1 区切り（KIME_BARS）のうち、始まる小節と、続く小節の数
+// 拍と動き（複数のシーンで使う）
 const KIME_BARS = 8;                       // この小節数ごとに、全員でそろって着地する（キメ）
+const PHRASE = 8 * KIME_BARS;              // その 1 区切りの刻みの数。キメのない Broadway でも、掛け合いを始める区切りに使う
 const KIME_LIFT = 1;                       // キメで転がりながら浮く高さ（箱の 1 辺に対する比。重鎮は浮かない）
-const KIME_REST = 2;                       // キメの着地のあと、全員が止まっている刻みの数
-const FINALE_LINES = 3;                    // 最後に残し、同時に引き終える線の数（走り手の数 runners を超えない）
-const FINALE_EDGE = 2;                     // その線を選ぶとき、短さに対して、盤の縁への近さを重んじる度合い（0 で短さだけ）
 const HUSH_PULSES = 8;                     // 最後のマスの前に、全員が止まって待つ刻みの数の下限（そのあとの最初の小節の頭で着地する）
 const FINALE_HOP = { height: 1.5, length: 2 };   // 最後のマスの着地で、走り手の全員がその場で跳ねる高さ（u）と刻みの数
-const FIXER_PAUSE = 2;                     // 直しの黒箱が、盤の外で止まってから跳ねるまでの刻みの数
 const FINALE_REST = 4;                     // 最後のマスの着地から、去り始めるまでの刻みの数
-const FINALE_LEFT = 36;                    // 線の残りが、合わせてこのマス数以下になったら、カメラを引いて全体を見せる
-const TURN_CHANCE = 0.2;                   // 行く手に引く所が残っているときに、交差点で曲がる確率
-const JUMP_CHANCE = 0.15;                  // はしゃぎ屋が、1 歩のかわりに跳ぶ確率
-const JUMP_HEIGHT = 1.5;                   // 跳ぶ高さ（u）
 const BUMP_RANGE = 5;                      // 重鎮の着地で跳ねる走り手の、重鎮のふちからの距離
 const BUMP_HOP = { height: 0.5, length: 1.1 };   // 跳ねる高さ（u）と刻みの数
 const STUCK_TRIES = 48;                    // 走り手が続けてこの回数だけ進めなかったら、重鎮のほかの箱と重なってもすれ違わせる
+
+// ブロードウェイ（Broadway）の走り手と、完成
+const SECTION_BARS = 4;                    // 全員が表拍でそろう時間と、細かく刻む時間を、この小節数ごとに入れ替える
+const CALL_BARS = [1, 2];                  // 縦横の掛け合い。1 区切り（PHRASE）のうち、始まる小節と、続く小節の数
+const TURN_CHANCE = 0.2;                   // 行く手に引く所が残っているときに、交差点で曲がる確率
+const JUMP_CHANCE = 0.1;                   // はしゃぎ屋が、1 歩のかわりに跳ぶ確率
+const JUMP_HEIGHT = 1.5;                   // 跳ぶ高さ（u）
 const GRAY_ADD = 0.3;                      // 走り手の黄の 1 面を灰に替える確率
 const GRAY_SWAP = 0.3;                     // 走り手の赤か青を灰に替える確率（両方が起こると、灰が 2 面になる）
+const FINALE_LINES = 3;                    // 最後に残し、同時に引き終える線の数（走り手の数 runners を超えない）
+const FINALE_EDGE = 2;                     // その線を選ぶとき、短さに対して、盤の縁への近さを重んじる度合い（0 で短さだけ）
+const FINALE_OUTER = [3, 15];              // 最後の線を十字路で分けるときの、十字路の外側（盤の縁まで）の長さ
+const FINALE_LEFT = 36;                    // 線の残りが、合わせてこのマス数以下になったら、カメラを引いて全体を見せる
 
 // 一巡
 const OPENING_CELLS = 4;                   // 起動時とシーン切替で、このマス数まで引いた所から見せる（白い床だけの画面は、止まって見える）
@@ -141,6 +145,7 @@ const TILE_FADE = [6, 1.3];                // 縮む絵の大きさ（次の盤�
 const VIEW_TILT = 15 * Math.PI / 180;      // 真上からの傾き
 const MARGIN = 2.5;                        // 盤のまわりの余白
 const ENTRY_MARGIN = 12;                   // 箱が出入りする所の、盤のふちからの距離の下限（中景は盤の外も写すので、全景の画面のすぐ外では見えてしまう）
+const ENTRY_FADE = 4;                      // 箱が出入りする所から、この距離（u）を進むあいだに現れる・消える（ENTRY_MARGIN より短くして、盤の上では薄めない）
 const DRIFT = 0.35;                        // 俯瞰（全景と中景）の平行移動の振れ幅
 const WIDE_SECONDS = 9;                    // 1 回の全景でいる時間（秒）
 const FOLLOW_SECONDS = 16;                 // 1 回の中景で箱を追う時間（秒）
@@ -170,16 +175,17 @@ const BLANK_SHADOW = 0.5;                  // 透ける箱（重鎮と差し色�
 // follow は中景の構図。順に使う。scale は画面に入る長さ（全景に対する比）、tilt は真上からの傾き、az は方位（度。0 で正面、正で右から見る）
 // sweep は 1 回の中景のあいだに、ゆっくり回り込む角度（度）、reach は中景の中心を、盤の中央から箱のほうへずらす割合（1 で箱が画面の中央）
 // far は箱が出入りする所の遠さ（全景で画面に入る範囲に対する比。省くと 1）
+// kimeRest はキメの着地のあと、全員が止まっている刻みの数（省くと、キメを設けない）
 // close は寄る相手（'corner': 角を曲がる走り手、'heavy': 塗った面を下ろす重鎮、null: 寄らない）
-// runners・heavies は盤に同時にいる走り手・重鎮の上限、playful は走り手のうち、はしゃぎ屋の割合（残りは几帳面）。いないシーンには、その項目がない
+// runners・heavies は盤に同時にいる走り手・重鎮の上限、playful は走り手がはしゃぎ屋になる確率（残りと、縮んだ絵から立ち上がる 1 個・最後の線を引く者は几帳面）。いないシーンには、その項目がない
 // beat は強度が 1 倍のときの 1 拍の秒数。描き始めから完成までが、平均で 90 秒程度になるようにする
 // opening は起動時とシーン切替で、見せずに描いておくマスの数
 const SCENES = [
-  { name: 'Checkerboard', kind: 'grid', runners: 4, beat: 0.34, sweep: 18, reach: 0.9, close: null, opening: 16,
+  { name: 'Checkerboard', kind: 'grid', runners: 4, beat: 0.34, kimeRest: 2, sweep: 18, reach: 0.9, close: null, opening: 16,
     follow: [{ scale: 0.68, tilt: 38, az: 22 }, { scale: 0.77, tilt: 30, az: -18 }, { scale: 0.65, tilt: 43, az: 26 }, { scale: 0.73, tilt: 34, az: -24 }] },
-  { name: 'Red Blue Yellow', kind: 'rby', runners: 6, heavies: 2, beat: 0.5, sweep: 4, reach: 0.4, far: 1.05, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
+  { name: 'Red Blue Yellow', kind: 'rby', runners: 6, heavies: 2, beat: 0.5, kimeRest: 4, sweep: 4, reach: 0.4, far: 1.05, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
     follow: [{ scale: 0.74, tilt: 32, az: 12 }, { scale: 0.82, tilt: 28, az: -10 }, { scale: 0.76, tilt: 32, az: 10 }, { scale: 0.8, tilt: 30, az: -12 }] },
-  { name: 'Broadway', kind: 'boogie', runners: 6, heavies: 2, playful: 0.35, beat: 0.4, sweep: 10, reach: 0.6, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
+  { name: 'Broadway', kind: 'boogie', runners: 6, heavies: 2, playful: 0.25, beat: 0.4, sweep: 10, reach: 0.6, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
     follow: [{ scale: 0.48, tilt: 40, az: 20 }, { scale: 0.62, tilt: 28, az: -13 }, { scale: 0.56, tilt: 34, az: 16 }, { scale: 0.52, tilt: 43, az: -23 }] },
 ];
 
@@ -367,7 +373,7 @@ let cubes = [];
 let phase = 'draw';                        // 'draw' 描く → 'leave' 出ていく → 'hold' 眺める → 'pull' 引く
 let phaseTime = 0;                         // phase が始まってからの秒数
 let callUntil = 0;                         // この刻みまで、縦横の掛け合い
-let restUntil = 0;                         // この刻みまで、全員が止まる
+let restUntil = 0;                         // この刻みまで、全員が止まる（直しの黒箱だけは、自分の restUntil に従う）
 let pull = null;                           // 引いている間の { old: 前の盤, scale: 縮める比, stamped: 縮んだ絵が溶ける 1 マスを置いたか, ほかは pullTile の戻り値 }
 let close = null;                          // 寄っている間の { x, z, az: 角（重鎮なら下ろす所）の位置と方位, look: 構図の中心, cube: 相手, heavy: 相手が重鎮か, t: 秒数, hold: 曲がって（下ろして）からの秒数, e: 寄り具合 0〜1, out: 戻り中か }
 let closeWait = 0;                         // 次に寄るまでの秒数
@@ -378,10 +384,11 @@ let gridDark = false;                      // 碁盤目で、いまの盤が濃�
 let look = null;                           // 俯瞰のいまの位置 { x, z: 盤の中心からのずれ, zoom: 全景に対する比の対数, tilt: 傾き, az: 方位, v: それぞれの速さ }
 
 // ---- 骨組み ----
-// 線: { h: 横線か, pos: 幅の方向の位置, w: 幅, a, b: 長さの方向の範囲 [a, b), stops: T 字で止まるか, met: ほかの線が突き当たるか }
+// 線: { h: 横線か, pos: 幅の方向の位置, w: 幅, a, b: 長さの方向の範囲 [a, b), stops: T 字で止まるか（ブロードウェイでは、突き当たる線）, met: ほかの線が突き当たるか,
+//   next: 最後の線を十字路で分けた、外側の線 }
 // 盤: { W, H, lines, fields, lineH, lineV: マスごとの線, paint: マスごとの色, brush: マスごとの筆の跡, edge: マスごとのふち（碁盤目だけ）, done: 引き終えたか,
 //   changed: 描き直しが要るか, finale: 最後に残す線の一覧, palette: 色の一覧, colors: その THREE.Color }
-//   碁盤目はさらに { d0: 走り手の進む向き, bands: 帯の一覧 [lo, hi)（進む向きに垂直な、マスの番号）, sent: 帯に走り手を送ったか, dark: 濃い組か }
+//   碁盤目はさらに { d0: 走り手の進む向き, bands: 帯の一覧 [lo, hi)（進む向きに垂直な、マスの番号）, sent: 帯に走り手を送ったか, zigzag: ジグザグに塗る担当の帯を、回す順に並べたもの, dark: 濃い組か }
 //   赤青黄はさらに { big: 大重鎮の色面, repair: 大重鎮が消す細い線（直しの黒箱が引き直す）, bigGo: 大重鎮が盤に入ってよいか }
 // 色面: { x, z, w, h, s: 短い辺, n: 長さ ÷ 短い辺, across: 横に長いか, color, slab: 直方体が 1 回で置くか, left: 塗った面を下ろす残りの回数,
 //   sent: 箱を送ったか, inner: 中の四角（slab だけ）, base: 下に敷く色面（1 マスの差し色だけ）}
@@ -485,6 +492,24 @@ function emptyBoard(W, H, lines) {
 // 線が覆うマスの数
 const lineArea = (b) => b.lineH.filter((l, i) => l || b.lineV[i]).length;
 
+// 最後の線 l を十字路で分け、外側（十字路から盤の縁まで）を、先に引く別の線にする。最後のマスは十字路の手前になり、引き終えた者は外側をまっすぐ去る。
+// ちょうどよい十字路が無ければ分けない（最後のマスは盤の縁になる）
+function splitFinale(b, l) {
+  const [min, max] = FINALE_OUTER, end = l.h ? b.W : b.H;
+  const cuts = b.lines.filter((o) => o.h !== l.h && !o.stops && !b.finale.includes(o) && o.pos > l.a && o.pos < l.b)
+    .flatMap((o) => [{ o, outer: [l.a, o.pos], inner: [o.pos + 1, l.b] }, { o, outer: [o.pos + 1, l.b], inner: [l.a, o.pos] }])
+    .filter(({ outer: [p, q], inner }) => (p === 0 || q === end) && q - p >= min && q - p <= max && inner[1] - inner[0] >= min);
+  if (!cuts.length) return;
+  const { o, outer: [a, c], inner } = pick(cuts);
+  l.next = { h: l.h, pos: l.pos, w: 1, a, b: c, stops: o };
+  [l.a, l.b] = inner;
+  o.met = true;
+  b.lines.push(l.next);
+  const own = l.h ? b.lineH : b.lineV, at = (k) => (l.h ? cellAt(b, k, l.pos) : cellAt(b, l.pos, k));
+  own[at(o.pos)] = null;   // 十字路のマスは、T 字と同じく、突き当たる線だけのものにする
+  for (let k = a; k < c; k++) own[at(k)] = l.next;
+}
+
 // ブロードウェイの盤。条件に合う骨組みにならなければ null
 function boogieBoard(narrow) {
   const H = randIntIn(BOARD_SIZE) * 2;
@@ -500,7 +525,7 @@ function boogieBoard(narrow) {
       .filter((e) => e.b - e.a > l.b * 0.3 && e.b - e.a < l.b * 0.9);
     if (l.met || !ends.length || Math.random() > T_CHANCE) continue;
     const { o, a, b } = pick(ends);
-    Object.assign(l, { a, b, stops: true });
+    Object.assign(l, { a, b, stops: o });
     o.met = true;
   }
 
@@ -508,11 +533,11 @@ function boogieBoard(narrow) {
   b.fields = chooseFields(b);
   if (!b.fields) return null;
 
-  // 最後に残す線。ほかの線が突き当たらない、短い線
-  // 短く、盤の縁に近い線を選ぶ（引き終えた者は、突き当たった線を近い縁へ出るので、縁に近いほど早く去る）
+  // 最後に残す線。ほかの線が突き当たらない線から、短く、盤の縁に近いものを選ぶ（引く者は、突き当たる線を近い縁から入ってくるので、縁に近いほど早く着く）
   const finaleCost = (l) => l.b - l.a + FINALE_EDGE * Math.min(l.pos, (l.h ? H : W) - 1 - l.pos);
   b.finale = lines.filter((l) => !l.met).sort((p, q) => finaleCost(p) - finaleCost(q)).slice(0, FINALE_LINES);
   if (b.finale.length < FINALE_LINES || lines.filter((l) => !l.stops && !b.finale.includes(l)).length < 3) return null;
+  for (const l of b.finale) splitFinale(b, l);
 
   for (const f of b.fields.slice()) {
     f.slab = f.n * f.s <= SLAB_LENGTH && Math.random() < SLAB_CHANCE;
@@ -545,7 +570,7 @@ function gridBoard(narrow) {
   const d0 = randInt(4), across = DX[d0] ? nz : nx;
   const n = Math.min(era.runners, Math.floor(across / 2));   // 帯が 1 マス幅だと曲がれず、同じ柄を繰り返す
   const bands = Array.from({ length: n }, (_, i) => [Math.round(i * across / n), Math.round((i + 1) * across / n)]);
-  return Object.assign(b, { d0, bands, sent: bands.map(() => false), dark: gridDark });
+  return Object.assign(b, { d0, bands, sent: bands.map(() => false), zigzag: shuffle(bands.map((_, i) => i)), dark: gridDark });
 }
 
 // 赤青黄の盤。いちばん大きな色面が左上の角にあり、大重鎮が右へ転がる形で線を決め、回して裏返してから、色を入れる区画を選ぶ。
@@ -654,11 +679,11 @@ const isOutOfView = (rect, tall, v) => rect.x + rect.w <= v.x0 || rect.x >= v.x1
 // { s: 1 辺（直方体では短い辺、赤青黄の重鎮では転がる向きの 1 辺。1・2 は走り手と差し色の箱、3 以上は重鎮）, x, z: 左上のマス, w, h: 床に接する幅と奥行き, tall: 高さ, faces: 6 面の色, born: 現れた刻み,
 //   move: 転がっている途中の動き { d, cells: 進む歩数, to: 着地する所, slam: 浮き上がって落ちるか, start, end }, waited: 続けて進めなかった回数,
 //   hop: その場で跳ねる動き { at: 始まる刻み, height, length } }
-// 走り手はさらに { line, d: 引いている線と向き（盤の外へ出たら line は null）, turn: 寄りのために先に決めた、次に曲がる所 { d, line },
+// 走り手はさらに { line, d: 引いている線と向き（盤の外へ出たら line は null）, turn: 寄りか最後の線のために先に決めた、次に曲がる所 { d, line },
 //   playful: はしゃぎ屋か, exiting: 盤の外へ去る途中か, isFinale: 最後の線を引く者か }
-// 碁盤目の走り手はさらに { grid: true, d: 向き, band: 受け持つ帯の番号, foot: 着地する拍（0 か 1）, side: 列の中を進む向き, plan: 次の列へ出るまでの歩み, edges: 6 面のふち（edgeValue の値） }
+// 碁盤目の走り手はさらに { grid: true, d: 向き, band: 受け持つ帯の番号, side: 列の中を進む向き, plan: 次の列へ出るまでの歩み, edges: 6 面のふち（edgeValue の値） }
 // 決まった道を通る箱（重鎮・差し色の箱・大重鎮・直しの黒箱）はさらに { inner: 中の四角（直方体だけ）, field: 色面, steps: 残りの道（転がる向きの一覧）, claim: 次に下りる所, paused: 塗った面を下ろす前に止まったか }
-//   赤青黄の重鎮は { backSteps: 戻る道の歩数 }、大重鎮は { big: true }、直しの黒箱は { fixer: true } も持つ
+//   ブロードウェイの重鎮は { offbeat: 小節の頭でなく、3 拍目に着地するか }、赤青黄の重鎮は { backSteps: 戻る道の歩数 }、大重鎮は { big: true }、直しの黒箱は { fixer: true, restUntil: この刻みまで止まる（全員の止まりには従わない） } も持つ
 // faces は [右, 下（手前）, 左, 上（奥）, 底, 上面] の順
 function rolled(f, d) {
   const g = f.slice(), o = back(d);
@@ -738,7 +763,12 @@ function land(c) {
   }
   if (isHeavy(c)) {
     const near = { x: c.x - BUMP_RANGE, z: c.z - BUMP_RANGE, w: c.w + 2 * BUMP_RANGE, h: c.h + 2 * BUMP_RANGE };
-    for (const o of cubes) if (!isHeavy(o) && overlaps(near, o)) o.hop = { at: pulse + 0.15, ...BUMP_HOP };
+    for (const o of cubes) {
+      // 直しの黒箱は、大重鎮の着地のたびに、離れていても進まずに跳ねる。完成したあとは、最後に跳ねる動きを消さないように、跳ねさせない
+      if (isHeavy(o) || !(o.fixer ? c.big && phase === 'draw' : overlaps(near, o))) continue;
+      o.hop = { at: pulse + 0.15, ...BUMP_HOP };
+      if (o.fixer) o.restUntil = pulse + FIXER_BUMP_REST;
+    }
   }
 }
 
@@ -763,14 +793,15 @@ function stamp({ x, z, w, h }, color, d, edge = 0) {
 const edgeValue = (hex, width) => hex * 256 + width * 16;
 
 // ---- 拍 ----
-const inKime = () => Math.floor(pulse / 8) % KIME_BARS === KIME_BARS - 1;
+const phrase = () => Math.floor(pulse / PHRASE);   // 何番目の区切りか
+const inKime = () => era.kimeRest && pulse % PHRASE >= PHRASE - 8;   // 区切りの最後の小節
 // 縦横の掛け合い
 const inCall = () => pulse >= callUntil - 8 * CALL_BARS[1] && pulse < callUntil && phase === 'draw';
-// キメのとき（続けては行わない）、これから線を引く走り手が縦横どちらにもいれば、掛け合いを決め、始まるまでに全景へ引く
+// 区切りの頭で（続けては行わない）、これから線を引く走り手が縦横どちらにもいれば、掛け合いを決め、始まるまでに全景へ引く
 // （片方しかいないと、着地のない拍ができる。残りが 4 マス以下の者は、途中でいなくなるので数えない）
 function startCall() {
-  if (era.kind !== 'boogie' || close || pulse % (8 * KIME_BARS) || pulse < callUntil + 8 * KIME_BARS) return;
-  const on = cubes.filter((c) => !isStamper(c) && c.s === 1 && isOnBoard(c) && undoneOnWay(c) > 4);
+  if (era.kind !== 'boogie' || close || pulse % PHRASE || pulse < callUntil + PHRASE) return;
+  const on = cubes.filter((c) => !isStamper(c) && isOnBoard(c) && undoneOnWay(c) > 4);
   const across = on.filter((c) => DX[c.d]).length;
   if (!across || across === on.length) return;
   callUntil = pulse + 8 * (CALL_BARS[0] + CALL_BARS[1]);
@@ -781,12 +812,12 @@ function startCall() {
 function stepDuration(c, d) {
   const q = pulse % 8;
   if (c.big) return pulse % 16 === 8 ? 8 : 0;   // 大重鎮は 2 小節に 1 歩。1 小節かけて転がり、小節の頭に着地する
-  if (isHeavy(c)) return !c.backSteps && isLogRoll(c, d) ? (q % 4 === 0 ? 4 : 0) : q === 4 ? 4 : 0;   // 赤青黄の重鎮は、横へ転がるときも急がない
+  if (isHeavy(c)) return !c.backSteps && isLogRoll(c, d) ? (q % 4 === 0 ? 4 : 0) : q === (c.offbeat ? 0 : 4) ? 4 : 0;   // 赤青黄の重鎮は、横へ転がるときも急がない
+  if (c.fixer) return 1;                    // 直しの黒箱は急ぐ。キメにも加わらない
   if (inKime() && q >= 4) return q === 6 ? 2 : 0;   // キメ。1 拍止まってから、全員が小節の頭で着地する
-  if (c.fixer) return 1;                    // 直しの黒箱は急ぐ
   // 去る者と、行く手に引く所が残っていない者は、急ぐ（引き終えた線をたどるだけの時間を短くする）
   if (c.exiting || (c.s === 1 && c.line && !inCall() && isOnBoard(c) && undoneOnWay(c) === 0)) return q % c.s === 0 ? c.s : 0;
-  if (c.s === 2) return q % 4 === (c.foot ?? 0) * 2 ? 4 : 0;   // 碁盤目では、半数ずつ交互の拍に着地する（foot が 0 か 1）
+  if (c.s === 2) return q % 4 === (c.grid ? gridBeat(c) : 0) && !(inKime() && q === 3) ? 4 : 0;   // 3 刻み目からでは、キメに間に合わない
   if (inCall()) return q % 4 === (DX[d] ? 0 : 2) ? 2 : 0;   // 横と縦が、1 拍ずつ交互に着地する
   const together = Math.floor(pulse / 8 / SECTION_BARS) % 2 === 0;
   if (!together && c.playful) return q % 4 < 2 ? 1 : 0;   // 半拍で 2 歩続けて転がり、ひと息おく
@@ -806,6 +837,8 @@ function lineDirection(l) {
 }
 // 1 本の線では、同じ時に 1 つの向きだけを使う（向かい合って動けなくなるのを防ぐ）
 const canUse = (l, d) => (lineDirection(l) ?? d) === d;
+// 線 l に沿って、座標の増える向き（isForward が偽なら減る向き）
+const directionOn = (l, isForward) => (l.h ? 0 : 1) + (isForward ? 0 : 2);
 
 // 盤の端に置いた立方体 box を、向き d の逆へ、画面の外へ出るまでさかのぼらせる
 function backOut(box, d) {
@@ -821,6 +854,12 @@ function entryBox(l, d) {
   return backOut(box, d);
 }
 
+// T 字で止まる最後の線 l への入り方。突き当たる線を近い縁から進み、T 字で曲がって外へ向かって引く（引き終えたら、まっすぐ去れる）
+function finaleEntry(l) {
+  const o = l.stops, d = directionOn(o, l.pos < (o.h ? board.W : board.H) / 2);
+  return { l: o, d, box: entryBox(o, d), w: 1, turn: { d: directionOn(l, l.a > o.pos), line: l } };
+}
+
 // 走り手が足りなければ、まだ引いていない線へ 1 個送る
 function sendRunners() {
   const active = cubes.filter((c) => !isStamper(c) && !c.exiting).length + (pull ? 1 : 0);   // 縮んだ絵から立ち上がる箱も数える
@@ -833,15 +872,15 @@ function sendRunners() {
   // （早いと最後のマスの前で長く待ち、遅いと線を引く箱がいなくなる）
   const isFinale = !left.length && board.fields.every((f) => f.sent && f.left <= 1);
   if (isFinale) left = open.length <= room ? open : [];   // 全部の線へ続けて送れるまで待ち、着く時をそろえる
-  const entries = left.flatMap((l) => (l.h ? [0, 2] : [1, 3])
+  const entries = left.flatMap((l) => (isFinale && l.stops ? [finaleEntry(l)] : (l.h ? [0, 2] : [1, 3])
     .filter((d) => (d < 2 ? l.a === 0 : l.b === (l.h ? board.W : board.H)))
-    .map((d) => ({ l, d, box: entryBox(l, d), w: lineLeft(l) * l.w })))
-    // 入る所が空いていて、同じ道を外へ出ていく者と向かい合わせにならない
-    .filter(({ l, d, box }) => isFree({}, box) && !cubes.some((c) => c.exiting && c.d === back(d) && (l.h ? c.z === l.pos : c.x === l.pos)));
+    .map((d) => ({ l, d, box: entryBox(l, d), w: lineLeft(l) * l.w }))))
+    // 入る所が空いていて、同じ線を逆向きに進む者や、同じ道を外へ出ていく者と向かい合わせにならない
+    .filter(({ l, d, box }) => canUse(l, d) && isFree({}, box) && !cubes.some((c) => c.exiting && c.d === back(d) && (l.h ? c.z === l.pos : c.x === l.pos)));
   if (!entries.length) return;
-  const { l, d, box } = pickWeighted(entries);
+  const { l, d, box, turn } = pickWeighted(entries);
   const playful = l.w === 1 && !isFinale && Math.random() < era.playful;
-  addCube({ s: l.w, playful, d, line: l, isFinale, ...box, faces: runnerFaces((f) => !isRest(f, d)) });
+  addCube({ s: l.w, playful, d, line: l, turn, isFinale, ...box, faces: runnerFaces((f) => !isRest(f, d)) });
 }
 
 // いまのマスで進む { d: 向き, line: 曲がる先の線（まっすぐなら null）} を選ぶ
@@ -849,7 +888,9 @@ function chooseDirection(c) {
   const at = cellAt(board, c.x, c.z);
   const [own, other] = c.line.h ? [board.lineH, board.lineV] : [board.lineV, board.lineH];
   const m = other[at], straight = { d: c.d, line: null };
-  if (c.turn) return c.turn.line === m ? c.turn : straight;
+  if (c.turn) return (c.line.h ? c.x : c.z) === c.turn.line.pos ? c.turn : straight;   // T 字の角のマスは、止まる線には含まれないので、位置で比べる
+  const { next } = c.line;   // 十字路で分けた最後の線を引き終えたら、十字路をまっすぐ越えて外側の線へ移る
+  if (next && own[at] !== c.line && own[cellAt(board, c.x + DX[c.d], c.z + DZ[c.d])] === next) return { d: c.d, line: next };
   if (!m || c.s === 2 || c.isFinale || m.w === 2 || board.finale.includes(m)) return straight;
   const toEdge = (d) => [board.W - c.x, board.H - c.z, c.x, c.z][d];
   // 完成したあとは、行く手から向かってくる者がいなければ、同じ線を反対向きに出てもよい
@@ -862,7 +903,7 @@ function chooseDirection(c) {
 }
 
 function canJump(c, d) {
-  if (!c.playful || pulse % 4 !== 0 || inCall() || (inKime() && pulse % 8 > 0)) return false;   // 跳びは表拍で着地させる
+  if (!c.playful || pulse % 4 !== 0 || inCall()) return false;   // 跳びは表拍で着地させる
   if (!inBoard(c.x + 2 * DX[d], c.z + 2 * DZ[d])) return false;
   const next = cellAt(board, c.x + DX[d], c.z + DZ[d]), after = cellAt(board, c.x + 2 * DX[d], c.z + 2 * DZ[d]);
   const [own, other] = c.line.h ? [board.lineH, board.lineV] : [board.lineV, board.lineH];
@@ -870,7 +911,7 @@ function canJump(c, d) {
 }
 
 // 最後の線を引く者が、最後のマスの前に着いたか
-const isAtLast = (c) => c.isFinale && c.line && !c.move && undoneOnWay(c) === 1 && !board.done[cellAt(board, c.x + DX[c.d], c.z + DZ[c.d])];
+const isAtLast = (c) => c.isFinale && c.line && !c.turn && !c.move && undoneOnWay(c) === 1 && !board.done[cellAt(board, c.x + DX[c.d], c.z + DZ[c.d])];
 // 残りが、最後の線それぞれの最後のマスだけになり、どれもすぐに押せるか
 function isAllReady() {
   const n = cubes.filter((c) => isAtLast(c) && isFree(c, rollBox(c, c.d))).length;
@@ -967,6 +1008,9 @@ function sendStampers() {
   const stampers = cubes.filter(isStamper);
   const avoid = stampers.flatMap(routeRects);
   const isFull = stampers.filter((c) => isHeavy(c) && c.field.left).length >= era.heavies || progress() < HEAVY_PROGRESS;
+  // 着地を、まだ色面を置いている重鎮（いなければ、最後に入った重鎮）と半小節ずらす
+  const heavies = stampers.filter(isHeavy), rival = heavies.find((c) => c.field.left) ?? heavies.at(-1);
+  const offbeat = !!rival && !rival.offbeat;
   for (const f of board.fields) {
     if (f.sent || (f.base ? f.base.left : isFull)) continue;
     const route = planRoute(f, avoid);
@@ -979,7 +1023,7 @@ function sendStampers() {
       faces = rolled(faces, d);
       inner &&= rollInner(inner, d);
     }
-    addCube({ s: f.s, faces, inner, ...route.box, steps: route.steps, field: f });
+    addCube({ s: f.s, offbeat, faces, inner, ...route.box, steps: route.steps, field: f });
     return;
   }
 }
@@ -1029,10 +1073,14 @@ function gridFaces(color) {
   return { faces, edges };
 }
 
+// 走り手 c が、2 拍（4 刻み）のうち何刻み目に転がり始めるか。端の帯から半拍ずつ順に着地する波と、半数ずつ交互の拍に着地する歩みを、キメごとに入れ替える。
+// 波は、キメのあとに止まる 2 刻みが明けた所で、端から始める
+const gridBeat = (c) => (phrase() % 2 === 0 ? (c.band + 2) % 4 : c.band % 2 * 2);
+
 // side は、列（進む向きに垂直なマスの並び）の中を進む向き
 function addGridRunner(box, band, color) {
   const plus = DX[board.d0] ? 1 : 0, p = (plus ? box.z : box.x) / GRID_CELL;
-  addCube({ s: GRID_CELL, ...box, d: board.d0, band, foot: band % 2, grid: true, plan: [], side: p === board.bands[band][0] ? plus : back(plus), ...gridFaces(color) });
+  addCube({ s: GRID_CELL, ...box, d: board.d0, band, grid: true, plan: [], side: p === board.bands[band][0] ? plus : back(plus), ...gridFaces(color) });
 }
 
 // 帯 [lo, hi) の入り口のマス。盤の縁の、帯の両端のどちらかを選ぶ
@@ -1054,13 +1102,18 @@ function sendGridRunners() {
   });
 }
 
-// 帯の端にいる走り手が、次の列へ出るまでの歩み。1 列をまっすぐ塗る。ときどき、その前に 2×2 マスを 1 周する
+// 帯の端にいる走り手が、次の列へ出るまでの歩み。1 列をまっすぐ塗る。ジグザグの担当（キメごとに替わる）は、2 列を縫うように塗る。ときどき、その前に 2×2 マスを 1 周する
 // （元のマスに戻っても箱の向きが変わるので、柄の周期が崩れる。1 周しないと、同じ柄が数列ごとに繰り返す）
 function planRow(c) {
-  const [lo, hi] = board.bands[c.band], f = board.d0, side = c.side;
-  const steps = [...new Array(hi - lo - 1).fill(side), f];
+  const [lo, hi] = board.bands[c.band], n = hi - lo, f = board.d0, side = c.side;
+  const hasNext = isOnBoard(rollBox(c, f));
+  let steps = [...new Array(n - 1).fill(side), f];
+  if (hasNext && board.zigzag[phrase() % board.zigzag.length] === c.band) {
+    steps = steps.flatMap((d, k) => [k % 2 ? back(f) : f, d]);   // 前・横・後ろ・横…。最後の横のかわりに、前へ出る
+    if (n % 2 === 0) steps.push(f);   // 手前の列で終わるので、もう 1 歩進む
+  }
   c.side = back(side);
-  if (!isOnBoard(rollBox(c, f)) || Math.random() > GRID_LOOP) return steps;
+  if (!hasNext || Math.random() > GRID_LOOP) return steps;
   const [a, b] = pick([[f, side], [side, f]]);
   return [a, b, back(a), back(b), ...steps];
 }
@@ -1138,7 +1191,7 @@ const isRouteOpen = (c, rects = routeRects(c)) => !cubes.some((o) => o !== c && 
 // 直しの黒箱。消えた細い線の、盤の反対側の端から入り、その線の上を一直線に走って、消えた所を引き直しながら盤の外へ出る
 function sendFixer() {
   const v = viewRect(), d = back(board.big.dIn);
-  const c = { s: 1, ...entryBox(board.repair.line, d), tall: 1, faces: runnerFaces(), steps: [], field: board.repair, fixer: true };
+  const c = { s: 1, ...entryBox(board.repair.line, d), tall: 1, faces: runnerFaces(), steps: [], field: board.repair, fixer: true, restUntil: 0 };
   let box = c;
   do {
     box = rollBox(box, d);
@@ -1149,14 +1202,6 @@ function sendFixer() {
   addCube(c);
 }
 
-// 消えた線の最後のマスの手前に着き、すぐに押せる直しの黒箱
-function rbyFinal() {
-  const c = cubes.find((o) => o.fixer);
-  if (!c || c.move || board.repair.left !== 1) return null;
-  const to = rollBox(c, c.steps[0]);
-  return overlaps(to, board.repair) && isFree(c, to) ? [{ c, d: c.steps[0] }] : null;
-}
-
 // ---- 一巡 ----
 // 引き終えた線の割合
 function progress() {
@@ -1165,10 +1210,9 @@ function progress() {
 
 const setPhase = (name) => { phase = name; phaseTime = 0; };
 const isComplete = () => linesLeft() === 0 && areFieldsDone() && (era.kind !== 'grid' || gridLeft() === 0);
-// 完成の 1 歩を押す箱と向きの一覧。まだそろっていなければ null
+// 完成の 1 歩を押す箱と向きの一覧。まだそろっていなければ null（赤青黄では、直しの黒箱が待たずに押すので、いつも null）
 function finalMovers() {
   if (era.kind === 'grid') return gridFinal();
-  if (era.kind === 'rby') return rbyFinal();
   return isAllReady() ? cubes.filter(isAtLast).map((c) => ({ c, d: c.d })) : null;
 }
 
@@ -1214,7 +1258,7 @@ function pullTile(old) {
   const line = pick(board.lines.filter((l) => l.w === 1 && !l.stops && !board.finale.includes(l)));
   const atStart = Math.random() < 0.5;
   const k = atStart ? 0 : line.b - 1;
-  return { s: 1, color: era.kind === 'rby' ? BLACK : YELLOW, line, d: line.h ? (atStart ? 0 : 2) : (atStart ? 1 : 3),
+  return { s: 1, color: era.kind === 'rby' ? BLACK : YELLOW, line, d: directionOn(line, atStart),
     x: line.h ? k : line.pos, z: line.h ? line.pos : k };
 }
 
@@ -1247,10 +1291,10 @@ function onPulse() {
     if (isStamper(c)) {
       if (c.faces[DOWN] !== BLANK && c.field.left && overlaps(c, c.field)) c.field.left--;
       c.steps.shift();
-      // 仕上げた直しの黒箱は、盤の縁から 1u あけた所で、ひと息おいて一度高く跳ねてから去る
+      // 仕上げた直しの黒箱は、盤の縁から 1u あけた所で止まり、間をおいて一度高く跳ねてから去る
       if (c.fixer && phase !== 'draw' && gapBetween(c, { x: 0, z: 0, w: board.W, h: board.H }) === 1) {
         c.hop = { at: pulse + FIXER_PAUSE, ...FINALE_HOP };
-        restUntil = c.hop.at + FINALE_REST;
+        c.restUntil = c.hop.at + FINALE_REST;
       }
     } else if (!isOnBoard(c) && (c.x - board.W / 2) * DX[c.d] + (c.z - board.H / 2) * DZ[c.d] > 0) {   // 進む向きの端から、盤の外へ出た
       c.exiting = true;
@@ -1281,10 +1325,9 @@ function onPulse() {
       else if (pulse === restUntil - 2) for (const { c, d } of movers) startMove(c, d, 2);
     }
   }
-  // 赤青黄は長めに止まる。仕上がったあとは止まらない（直しの黒箱が、続けて盤の外へ出る）
-  if (pulse % (8 * KIME_BARS) === 0 && (era.kind !== 'rby' || phase === 'draw')) restUntil = Math.max(restUntil, pulse + KIME_REST * (era.kind === 'rby' ? 2 : 1));
+  if (era.kimeRest && pulse % PHRASE === 0) restUntil = Math.max(restUntil, pulse + era.kimeRest);
   for (const c of cubes.slice().sort((p, q) => q.s - p.s)) {
-    if (c.move || pulse < restUntil || pulse < c.born + 6) continue;   // 縮んだ絵から立ち上がった箱は、ひと息おく
+    if (c.move || pulse < (c.restUntil ?? restUntil) || pulse < c.born + 6) continue;   // 縮んだ絵から立ち上がった箱は、ひと息おく
     if (isStamper(c)) thinkStamper(c);
     else if (c.grid) thinkGridRunner(c);
     else thinkRunner(c);
@@ -1470,17 +1513,18 @@ function swapBoards() {
 const FACE_ORDER = [0, 2, UP, DOWN, 1, 3];   // BoxGeometry の面の順（右・左・上・下・手前・奥）
 // 塗った面（不透明）と、無塗装の面（透ける）を、別の材質で 2 回に分けて描く。無塗装の面は、裏側を描かない（奥の枠まで透けると、空のガラスケースに見える）。
 // face は面の幅・高さ（短い辺を 1 とする）と、無塗装か（1 か 0）
-const blankUniforms = { blankColor: { value: toLinear(BLANK_COLOR) }, blankEdge: { value: toLinear(BLANK_EDGE) } };
-function makeCubeMaterial(isBlank) {
+const blankUniforms = { blankColor: { value: toLinear(BLANK_COLOR) }, blankEdge: { value: toLinear(BLANK_EDGE) }, floorColor: { value: toLinear(FLOOR_COLOR) } };
+// presence は箱の濃さ { value: 0〜1 }。塗った面は、半透明にすると箱の裏側が透けるので、床の色へ寄せる
+function makeCubeMaterial(isBlank, presence) {
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: isBlank ? THREE.FrontSide : THREE.DoubleSide, transparent: isBlank, depthWrite: !isBlank });
   material.customProgramCacheKey = () => `cube${isBlank}`;
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, blankUniforms);
+    Object.assign(shader.uniforms, blankUniforms, { presence });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 face, innerAt, innerHalf, innerColor;\nattribute vec4 edge;\nvarying vec3 vFace, vInner, vInnerHalf, vInnerColor;\nvarying vec4 vEdge;\nvarying vec2 vFaceUv;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFace = face;\nvFaceUv = uv;\nvInner = position - innerAt;\nvInnerHalf = innerHalf;\nvInnerColor = innerColor;\nvEdge = edge;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 blankColor, blankEdge;\nvarying vec3 vFace, vInner, vInnerHalf, vInnerColor;\nvarying vec4 vEdge;\nvarying vec2 vFaceUv;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 blankColor, blankEdge, floorColor;\nuniform float presence;\nvarying vec3 vFace, vInner, vInnerHalf, vInnerColor;\nvarying vec4 vEdge;\nvarying vec2 vFaceUv;')
       .replace('#include <color_fragment>', isBlank ? `
         if (vFace.z < 0.5) discard;
         vec2 inset = min(vFaceUv, 1.0 - vFaceUv) * vFace.xy;   // 面のふちからの距離
@@ -1493,12 +1537,12 @@ function makeCubeMaterial(isBlank) {
         diffuseColor.rgb = mix(diffuseColor.rgb, vInnerColor, clamp(depth / max(fwidth(depth), 1e-5) + 0.5, 0.0, 1.0));
         vec2 rimAt = min(vFaceUv, 1.0 - vFaceUv) * vFace.xy;   // 面のふち（碁盤目と、黒い箱）。幅は短い辺に対する比
         float rim = vEdge.w - min(rimAt.x, rimAt.y);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vEdge.rgb, clamp(rim / max(fwidth(rim), 1e-5) + 0.5, 0.0, 1.0) * step(1e-4, vEdge.w));`);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vEdge.rgb, clamp(rim / max(fwidth(rim), 1e-5) + 0.5, 0.0, 1.0) * step(1e-4, vEdge.w));`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        ${isBlank ? 'gl_FragColor.a *= presence;' : 'gl_FragColor.rgb = mix(floorColor, gl_FragColor.rgb, presence);'}`);
   };
   return material;
 }
-const cubeMaterial = makeCubeMaterial(false);
-const blankMaterial = makeCubeMaterial(true);
 const shadowGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 // 箱の見た目（本体と影）。作り直さずに使い回す
 const views = [];
@@ -1507,20 +1551,21 @@ function cubeView(i) {
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   for (const name of ['color', 'face', 'innerAt', 'innerHalf', 'innerColor']) geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(24 * 3), 3));
   geometry.setAttribute('edge', new THREE.BufferAttribute(new Float32Array(24 * 4), 4));
-  const body = new THREE.Mesh(geometry, cubeMaterial);
+  const presence = { value: 1 };
+  const body = new THREE.Mesh(geometry, makeCubeMaterial(false, presence));
   body.matrixAutoUpdate = false;
   const shadow = new THREE.Mesh(shadowGeometry, new THREE.ShaderMaterial({ vertexShader: SHADOW_VERT, fragmentShader: SHADOW_FRAG,
     transparent: true, depthWrite: false,
     uniforms: { halfSize: { value: new THREE.Vector2() }, soft: { value: 1 }, alpha: { value: 1 } } }));
   body.frustumCulled = shadow.frustumCulled = false;
   // 無塗装の面。影の上に重ねる
-  const blank = new THREE.Mesh(geometry, blankMaterial);
+  const blank = new THREE.Mesh(geometry, makeCubeMaterial(true, presence));
   blank.matrixAutoUpdate = false;
   blank.frustumCulled = false;
   blank.renderOrder = 1;
   body.add(blank);
   world.add(body, shadow);
-  return (views[i] = { body, shadow, faces: null });
+  return (views[i] = { body, shadow, presence, faces: null });
 }
 
 // 動き m の進み（0〜1）
@@ -1532,7 +1577,8 @@ function rollEase(c, u) {
 }
 
 const matrixA = new THREE.Matrix4(), matrixB = new THREE.Matrix4();
-function drawCube(c, view) {
+// range は箱が出入りする範囲（viewRect）
+function drawCube(c, view, range) {
   const { body, shadow } = view;
   body.visible = shadow.visible = true;
   if (view.faces !== c.faces) {
@@ -1595,6 +1641,9 @@ function drawCube(c, view) {
       }
     }
   }
+  // 出入りする範囲の内側へ入った距離（外へ出きった所で 0）から、濃さを決める
+  const depth = Math.min(x + spanX - range.x0, range.x1 - x + spanX, z + spanZ - range.z0, range.z1 - z + spanZ);
+  const presence = view.presence.value = smooth(depth / ENTRY_FADE);
   body.matrix.makeTranslation(x, y, z);
   if (angle) body.matrix.multiply(DX[m.d] ? matrixA.makeRotationZ(-DX[m.d] * angle) : matrixA.makeRotationX(DZ[m.d] * angle));
   body.matrix.multiply(matrixB.makeScale(w, tall * Math.max(grow, 0.001), h));
@@ -1602,14 +1651,15 @@ function drawCube(c, view) {
   const uniforms = shadow.material.uniforms;
   uniforms.halfSize.value.set(spanX, spanZ);
   uniforms.soft.value = s * SHADOW_SOFT * (1 + 0.6 * lift);
-  uniforms.alpha.value = SHADOW_ALPHA * (isStamper(c) ? BLANK_SHADOW : 1) * grow * (1 - 0.45 * clamp(lift, 0, 1));
+  uniforms.alpha.value = SHADOW_ALPHA * (isStamper(c) ? BLANK_SHADOW : 1) * grow * presence * (1 - 0.45 * clamp(lift, 0, 1));
 }
 
 function drawWorld() {
   if (board.changed) boardView.update(board);
   oldWorld.visible = !!pull;
+  const range = viewRect();
   let n = 0;
-  for (const c of cubes) drawCube(c, cubeView(n++));
+  for (const c of cubes) drawCube(c, cubeView(n++), range);
   for (; n < views.length; n++) views[n].body.visible = views[n].shadow.visible = false;
 }
 
@@ -1667,7 +1717,7 @@ function isClimax() {
   if (phase !== 'draw') return false;
   if (era.kind === 'grid') return gridLeft() <= GRID_CLIMAX * board.W * board.H / GRID_CELL ** 2;
   if (era.kind === 'rby') return !!board.bigGo;
-  return linesLeft() <= FINALE_LEFT;
+  return linesLeft() <= FINALE_LEFT && cubes.some((c) => c.isFinale);   // 最後の線が短いと、引く者が入る前に残りが少なくなる
 }
 
 // 俯瞰。全景と、箱を追う中景を行き来する
