@@ -160,27 +160,18 @@ const ENTRY_MARGIN = 12;                   // 箱が出入りする所の、盤�
 const DRIFT = 0.35;                        // 俯瞰（全景と中景）の平行移動の振れ幅
 const WIDE_SECONDS = 9;                    // 1 回の全景でいる時間（秒）
 const FOLLOW_SECONDS = 16;                 // 1 回の中景で箱を追う時間（秒）
-// 中景の構図。順に使う。scale は画面に入る長さ（全景に対する比）、tilt は真上からの傾き、az は方位（度。0 で正面、正で右から見る）
-const FOLLOW_VIEWS = [
-  { scale: 0.42, tilt: 40, az: 22 },
-  { scale: 0.58, tilt: 28, az: -14 },
-  { scale: 0.52, tilt: 34, az: 18 },
-  { scale: 0.46, tilt: 44, az: -26 },
-];
-const FOLLOW_SWEEP = 12;                   // 1 回の中景のあいだに、ゆっくり回り込む角度（度）
-const FOLLOW_REACH = 0.75;                 // 構図の中心を、盤の中央から箱のほうへずらす割合（1 で箱が画面の中央）。赤青黄は SCENES の reach
 const FOLLOW_SWITCH = 2;                   // 中景の始めのこの秒数を過ぎて、追う箱が去ったら、別の箱へ移らずに全景へ引く（Broadway だけ）
 const FOLLOW_EASE = 1.4;                   // 中景・全景へ移るときと、箱を追うときの遅れ（秒）
 const CLOSE_TILT = 50 * Math.PI / 180;     // 寄りの傾き
-const CLOSE_HEIGHT = 13;                   // 寄りで画面の短い辺に入る長さ
-const CLOSE_WAIT = [22, 40];               // 寄りの間隔（秒）
+const CLOSE_HEIGHT = { corner: 13, heavy: 28 };   // 寄りで画面の短い辺に入る長さ。キーは SCENES の close（重鎮は長い辺が 20u を超えることがあるので、広くする）
+const CLOSE_WAIT = { corner: [40, 65], heavy: [22, 40] };   // 寄りの間隔（秒）。キーは SCENES の close
 const CLOSE_PROGRESS = 0.2;                // 線がこの割合まで引けてから寄る（始めは、寄っても白い床しか写らない）
-const CLOSE_MOVE = 1.6;                    // 寄る・戻る動きの時間（秒）
+const CLOSE_MOVE = { corner: 3.2, heavy: 1.6 };   // 寄る・戻る動きの時間（秒）。キーは SCENES の close
 const CLOSE_FOLLOW = 0.6;                  // 寄りで、角から箱のほうへ構図の中心をずらす割合（0 で角に止める）
 const CLOSE_EASE = 0.5;                    // 寄りで箱を追う遅れ（秒）
 const CLOSE_HEAVY_AZ = 12 * Math.PI / 180; // 重鎮への寄りの方位。直前の中景と同じ側から見る
 const CLOSE_SWEEP = 30 * Math.PI / 180;    // 寄りのあいだに回り込む角度（CLOSE_MAX 秒ぶん）
-const CLOSE_AHEAD = [4, 9];                // 寄る相手が角まで残している歩数
+const CLOSE_AHEAD = [8, 14];               // 寄る相手が角まで残している歩数（寄り終わる前に曲がらないよう、CLOSE_MOVE.corner より長くかかる歩数にする）
 const CLOSE_MAX = 9;                       // 角を曲がらないまま寄り続ける上限（秒）
 
 // 油彩
@@ -191,15 +182,19 @@ const SHADOW_SOFT = 0.45;                  // 影のぼけの幅（箱の短い�
 const SHADOW_ALPHA = 0.55;
 const BLANK_SHADOW = 0.5;                  // 透ける箱（重鎮と差し色の箱）の影の濃さ（走り手の影を 1 とする）
 
-// シーン。時代順に並べる。follow は中景の構図（FOLLOW_VIEWS と同じ書き方）、sweep は 1 回の中景で回り込む角度（度）、
-// reach は構図の中心をずらす割合（省くと FOLLOW_REACH）、far は箱が出入りする所の遠さ（全景で画面に入る範囲に対する比。省くと 1）、close は寄る相手（'corner': 角を曲がる走り手、'heavy': 塗った面を下ろす重鎮、null: 寄らない）、opening は起動時とシーン切替で、見せずに描いておくマスの数
+// シーン。時代順に並べる。
+// follow は中景の構図。順に使う。scale は画面に入る長さ（全景に対する比）、tilt は真上からの傾き、az は方位（度。0 で正面、正で右から見る）
+// sweep は 1 回の中景のあいだに、ゆっくり回り込む角度（度）、reach は中景の中心を、盤の中央から箱のほうへずらす割合（1 で箱が画面の中央）
+// far は箱が出入りする所の遠さ（全景で画面に入る範囲に対する比。省くと 1）
+// close は寄る相手（'corner': 角を曲がる走り手、'heavy': 塗った面を下ろす重鎮、null: 寄らない）
+// opening は起動時とシーン切替で、見せずに描いておくマスの数
 const SCENES = [
-  { name: 'Checkerboard', kind: 'grid', levels: GRID_LEVELS, sweep: FOLLOW_SWEEP, close: null, opening: 16,
-    follow: [{ scale: 0.72, tilt: 34, az: 18 }, { scale: 0.8, tilt: 26, az: -14 }, { scale: 0.68, tilt: 40, az: 22 }, { scale: 0.76, tilt: 30, az: -20 }] },
+  { name: 'Checkerboard', kind: 'grid', levels: GRID_LEVELS, sweep: 18, reach: 0.9, close: null, opening: 16,
+    follow: [{ scale: 0.68, tilt: 38, az: 22 }, { scale: 0.77, tilt: 30, az: -18 }, { scale: 0.65, tilt: 43, az: 26 }, { scale: 0.73, tilt: 34, az: -24 }] },
   { name: 'Red Blue Yellow', kind: 'rby', levels: RBY_LEVELS, sweep: 4, reach: 0.4, far: 1.05, close: 'heavy', opening: OPENING_CELLS, paints: RBY_PAINTS,
     follow: [{ scale: 0.74, tilt: 32, az: 12 }, { scale: 0.82, tilt: 28, az: -10 }, { scale: 0.76, tilt: 32, az: 10 }, { scale: 0.8, tilt: 30, az: -12 }] },
-  { name: 'Broadway', kind: 'boogie', levels: BOOGIE_LEVELS, sweep: FOLLOW_SWEEP, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
-    follow: FOLLOW_VIEWS },
+  { name: 'Broadway', kind: 'boogie', levels: BOOGIE_LEVELS, sweep: 10, reach: 0.6, close: 'corner', opening: OPENING_CELLS, paints: BOOGIE_PAINTS,
+    follow: [{ scale: 0.48, tilt: 40, az: 20 }, { scale: 0.62, tilt: 28, az: -13 }, { scale: 0.56, tilt: 34, az: 16 }, { scale: 0.52, tilt: 43, az: -23 }] },
 ];
 
 // 描画
@@ -1253,7 +1248,7 @@ function endPull() {
 
 function startDraw() {
   setPhase('draw');
-  closeWait = randIn(CLOSE_WAIT);
+  closeWait = randIn(CLOSE_WAIT[era.close ?? 'corner']);
   shot = { n: 0, t: 0, cube: null };   // 描き始めは、最初の走り手を追う
 }
 
@@ -1335,6 +1330,7 @@ function startClose() {
   const found = [];
   for (const c of cubes) {
     if (isStamper(c) || !c.line || !isOnBoard(c)) continue;
+    if (cubes.some((o) => o.line === c.line && o.waited)) continue;   // 足止めされた者がいる線では、みなが折り返して、曲がらないことがある
     const l = c.line;
     for (const m of board.lines) {
       const [x, z] = l.h ? [m.pos, l.pos] : [l.pos, m.pos], k = m.h ? x : z;   // 交わる所
@@ -1384,12 +1380,11 @@ function updateClose(dt) {
   close.t += dt;
   if (!close.out) easeTo(close.look, closeGoal(), CLOSE_EASE, dt);
   if (close.heavy ? !close.cube.paused && !close.cube.move : !close.cube.turn) close.hold += dt;   // 角を曲がった（重鎮なら、面を下ろした）
-  const over = close.hold > 4 * beatSeconds || close.t > CLOSE_MAX || phase !== 'draw' || board.bigGo;
-  close.out ||= over;
-  close.e = clamp(close.e + (close.out ? -dt : dt) / CLOSE_MOVE, 0, 1);
+  close.out ||= close.hold > 4 * beatSeconds || close.t > CLOSE_MAX || phase !== 'draw' || board.bigGo;
+  close.e = clamp(close.e + (close.out ? -dt : dt) / CLOSE_MOVE[era.close], 0, 1);
   if (close.out && close.e === 0) {
     close = null;
-    closeWait = randIn(CLOSE_WAIT);
+    closeWait = randIn(CLOSE_WAIT[era.close]);
   }
 }
 
@@ -1696,7 +1691,7 @@ function updateLook(dt, view) {
   if (!climax && shot.t > (isFollowing() ? FOLLOW_SECONDS : WIDE_SECONDS)) nextShot();
   let goal = wideLook();
   if (phase === 'draw' && (climax || isFollowing())) {
-    const c = shot.cube;
+    const c = shot.cube, reach = era.reach;
     if (era.kind !== 'grid' && (!cubes.includes(c) || !canFollow(c) || !isInside(c))) {
       // 近い構図のまま別の箱へ横滑りすると、次の箱が画面の端で切れる
       if (c && era.kind === 'boogie' && !climax && shot.t > FOLLOW_SWITCH) nextShot();
@@ -1715,13 +1710,12 @@ function updateLook(dt, view) {
       // 碁盤目では、1 個の箱は追わず、並んで進む走り手の列の中ほどを中心にする
       const on = cubes.filter((c) => c.grid && isInside(c)).map(cubeCenter);
       if (on.length) {
-        goal.x = FOLLOW_REACH * (on.reduce((a, p) => a + p.x, 0) / on.length - view.x);
-        goal.z = FOLLOW_REACH * (on.reduce((a, p) => a + p.z, 0) / on.length - view.z);
+        goal.x = reach * (on.reduce((a, p) => a + p.x, 0) / on.length - view.x);
+        goal.z = reach * (on.reduce((a, p) => a + p.z, 0) / on.length - view.z);
       }
     } else if (shot.cube) {
       // 盤の外の白い床ばかりが写らないよう、箱より少し盤の中央へ寄せる
       const p = cubeCenter(shot.cube);
-      const reach = era.reach ?? FOLLOW_REACH;
       goal.x = reach * (clamp(p.x, 0, board.W) - view.x);
       goal.z = reach * (clamp(p.z, 0, board.H) - view.z);
     }
@@ -1761,7 +1755,7 @@ function updateCamera(dt) {
   updateLook(dt, view);
   const h = view.h * Math.exp(look.zoom);
   const e = close ? smooth(close.e) : 0;
-  const closeH = CLOSE_HEIGHT * Math.max(1, innerHeight / innerWidth);
+  const closeH = CLOSE_HEIGHT[era.close ?? 'corner'] * Math.max(1, innerHeight / innerWidth);
   placeCamera(
     mix(view.x + look.x + dx, close?.look.x ?? 0, e), mix(view.z + look.z + dz, close?.look.z ?? 0, e),
     h * (closeH / h) ** e, mix(look.tilt, CLOSE_TILT, e),
