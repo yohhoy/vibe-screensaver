@@ -1,0 +1,1650 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Minecart</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の図面 / F・ダブルクリック: 全画面 / ↑↓: 速度</span>
+  <span class="touch-only">左右スワイプ: 次の図面 / 上下スワイプ: 速度</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, rand, randIn, randInt, randSign, pick, randIntIn, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は m。s はコースに沿った距離、u・v・w は坑道の中の右・上・前
+
+// シーン。色は sRGB
+// - paper・edge・line: 紙、紙の縁、線の色。ink: 注記の色（省くと line と同じ）
+// - grain・fold・bleach: 紙のむらの強さ、折り目の筋と、日に焼けて薄くなった端の明るさ。grid: 方眼の点の明るさ
+// - overshoot: 角で線が行き過ぎる長さ (m)
+// - pen: 線の太さ。[種類ごとの差の強さ（0 なら揃える）, 遠くでの太さ, 近くでの太さ]（太さ 1 の線の CSS ピクセル）
+// - wash: 面を塗る強さ。solid: 塗り方（0 は紙に重ねる淡彩、1 は向きで陰を付けた不透明な色。線も伸ばさず、全体を濃くしながら出す）
+// - tints: 面の色（paint の名前）。rock は断面の下から上への並び、Model の stone は結晶の群れの色、lake は水に映る rock の色
+// - frame: 図面の枠と、右下に置く物（zones は区画の目盛りと表題欄、bands は濃淡交互の帯と物差し、ruler は上と左のルーラーと座標軸）
+// - pick: ときどき選択する部品の線の色（省くと選択しない）
+// - timber: 坑木の枠を立てる間隔。walls: 壁の装飾（DECOR の名前）。notes: 注記（NOTES の名前）
+// - vista: 余白の先に、坑道と交互に現れる広い場所（VISTAS の名前）
+// - pipe: 壁の装飾の pipe の [左右の位置, 高さ, 半径]
+const SCENES = [
+  {
+    name: 'Sketch',
+    paper: 0xf0e6cf, edge: 0xd9c49a, line: 0x3b2d25, ink: 0x9c3f27,
+    grain: 1, fold: -0.03, bleach: -0.04, grid: 0, overshoot: 0.05, pen: [0.5, 0.75, 2], wash: 0.75, solid: 0,
+    tints: {
+      rock: [0xc9a57c, 0xe3c487, 0xb9bfa0, 0xe0a987, 0xcfc8b8], floor: 0xd8c4a0, wood: 0xc79a66, iron: 0x9fb0b8, rust: 0xa8644a, vein: 0x3f8a80,
+      lake: [0x769a9c, 0x80a4a0, 0x71a2a8, 0x7f9ba0, 0x79a6b1], stone: 0xd5dcd6, flame: 0xf2c14e, band: 0x2a1e18,
+    },
+    frame: 'bands', timber: 3, walls: ['fossils', 'vein'], notes: ['width', 'height', 'station'], vista: 'lake',
+  },
+  {
+    name: 'Blueprint',
+    paper: 0x1c4a86, edge: 0x12315f, line: 0xeef4fb,
+    grain: 1, fold: 0.04, bleach: 0.09, grid: 0, overshoot: 0.05, pen: [1, 0.75, 2.7], wash: 0, solid: 0,
+    frame: 'zones', timber: 1, walls: ['planks', 'braces', 'pipe'], pipe: [-0.88, 1.72, 0.06], notes: ['width', 'height', 'spacing', 'angle', 'balloon', 'station'], vista: 'shaft',
+  },
+  {
+    name: 'Model',
+    paper: 0x2a323a, edge: 0x14191e, line: 0xd3dbe2, pick: 0x2bff4a,
+    grain: 0, fold: 0, bleach: 0, grid: 0.07, overshoot: 0, pen: [0, 1.1, 1.1], wash: 1, solid: 1,
+    tints: {
+      rock: [0x6a7680, 0x65717b, 0x606c76, 0x5b6771, 0x56626c], floor: 0x4d575f, wood: 0xc8924c, iron: 0x6f9fc4, rust: 0x9a5540, pipe: 0xd9c25a, stone: [0x8468de, 0xe0687a, 0x4dbfae], flame: 0xffc04a,
+    },
+    frame: 'ruler', timber: 2, vista: 'hall', walls: ['crystals', 'pipe'], pipe: [0.75, 2.06, 0.14], notes: [],
+  },
+];
+
+// 坑道の形
+const BAY = 2.4;                  // 坑木の枠の間隔
+const POST_U = [1.2, 1.02];       // 柱の中心の左右の位置（足元、頭）
+const POST_SIZE = 0.2;            // 柱と梁の太さ
+const CAP_U = 1.24;               // 梁の端の左右の位置
+const CAP_V = [2.25, 2.47];       // 梁の下と上の高さ
+const ROCK = [[1.5, 0], [1.62, 0.7], [1.58, 1.4], [1.42, 2.1], [0.85, 2.68], [0, 2.82]];   // 岩肌の断面の右半分（u, v）
+const ROCK_ROUGH = 0.13;          // 岩肌の凹凸の幅
+const GAUGE = 0.36;               // レールの中心からの位置
+const RAIL = [[0.07, 0.08], [0.07, 0.1], [0.015, 0.1], [0.015, 0.155], [0.035, 0.155], [0.035, 0.2]];   // レールの断面の片側。足・くびれ・頭の順（中心からの幅, 高さ）
+const RAIL_BAYS = 2;              // レール 1 本の長さ（枠の間隔で数える）。継ぎ目ごとにトロッコが揺れる
+const RAIL_GAP = 0.1;             // レールの継ぎ目の隙間
+const TIES = 4;                   // 枠 1 つの間の枕木の数
+const DECOR = { none: [3, 7], planks: [2, 5], braces: [2, 5], pipe: [6, 14], fossils: [2, 3], vein: [5, 9], crystals: [2, 4] };   // 壁の装飾ごとの、続く枠の数。装飾の後は、必ず岩肌だけ（none）を挟む
+const NOTE_BAYS = [4, 6];         // 注記を置く間隔（枠の数）
+const CRATE_CHANCE = 0.15;        // 枠ごとに、木箱を置く割合
+const FOSSIL = { walls: [1, 8], size: [0.24, 0.3] };   // 化石を出す面（rockRing の辺の番号。左右の壁）と、半径 (m)
+const VEIN = { range: [0.6, 3.4], drift: 0.9, half: [0.1, 0.22] };   // 鉱脈の高さの範囲、枠 1 つの間に上下する幅、帯の太さの半分（どれも岩肌の断面の点の間隔で数える。約 0.7 m）
+const HATCH_CHANCE = 0.2;         // 岩の面ごとに、岩を表す斜線を引く割合
+
+// Y 字の分かれ道。数は坑木の枠の間隔で数える
+const FORK = {
+  first: 10, every: [28, 40],     // 最初の分かれ道まで、次の分かれ道まで
+  room: 18,                       // 余白まで、これより近ければ先へ延ばす
+  radius: 14,                     // 曲がりの半径 (m)
+  split: 1.6,                     // 左右の線路が中心からこれだけ離れたら、坑道を 2 つに分ける (m)
+  branch: 5,                      // 分かれた後、進まない側の坑道を描く長さ
+};
+
+// 余白の区間。坑道が途切れて線路だけになり、抜けた先で坑道が一気に引かれる。数は坑木の枠の間隔で数える
+const BLANK = { first: 26, every: [45, 70], length: 11 };   // 最初の余白まで、次の余白まで、余白の長さ
+const RUSH = { hold: 1, gather: 0.75, bays: 6, relax: 0.4, reach: 16 };   // 余白の先の引かれ方。引き始めを遅らせる分、奥の枠ほど早める分、まとめて引く枠の数、その後で元へ戻す分、引き始める距離の上限 (m)
+
+// 余白の先の見せ場に共通の値。LAKE・HALL・SHAFT に同じ名前があれば、そちらを使う
+const VISTA = {
+  bays: 15,                       // 次の坑道までの長さ（坑木の枠の間隔で数える）。基準の速さで約 10 秒
+  center: 7.5,                    // 動く部分の原点（枠の間隔で数える）
+  draw: [-3, 16],                 // 引き始めを早める距離と、引き始める距離の上限（Sheet に渡す）
+  look: [0, 0],                   // 近づくときに見る所を上げる高さと、入口からここまで進んだら戻し始める距離
+};
+// 地底湖。広い空洞の水面を、木の橋で渡る
+const LAKE = {
+  spread: [0.75, 1.05, 1.25, 0.95, 1.1, 0.65],   // 手前から奥への、空洞の幅の広がり方。岸に出入りを付ける
+  level: -3.4,                    // 水面の高さ
+  shape: [[12, 0], [13.5, 3.8], [12, 6.6], [8.5, 8.8], [4, 10.4], [0, 11]],   // 空洞の断面の右半分（u, 水面からの高さ）
+  rough: 0.7,                     // 岩肌の凹凸の幅
+  rocks: 7,                       // 水面から出る岩の数
+  ripples: 5, period: 5,          // 波紋の数と、1 つが広がって消えるまでの時間（秒）
+};
+// 立体交差。壁も床も見えない大きな空間に、ほかの路線の橋が架かる
+const HALL = {
+  level: -20,                     // 橋脚の下端の高さ。画面の下へ外れるまで伸ばし、底を見せない
+  look: [0.9, -1.8],
+  // ほかの路線の橋。中央の [高さ, 奥行き]、長さ、向き（rad。0 で手前へ、正で右へ渡る）。
+  // 入口から meet まで進んだときに、別のトロッコが橋の中央を通る。pace はその速さ（自分のトロッコに対する倍率）
+  bridges: [
+    { at: [2.45, 12], length: 48.4, yaw: 1.695, meet: 7, pace: 0.9 },   // 頭のすぐ上を横切る。桁の下端は目の高さの 0.55 m 上
+    { at: [13, 32], length: 120.5, yaw: 1.654, meet: -1, pace: 1.2 },
+    { at: [-6, 33], length: 120.5, yaw: -1.67, meet: 5, pace: 1 },
+  ],
+  piers: 12,                      // 橋脚の間隔。中央を空けて並べ、下を通る線路を避ける
+};
+// 縦穴（見せ場）。滑車に掛けた綱で、左右のかごが互い違いに昇り降りする。トロッコは木の橋で渡る
+const SHAFT = {
+  center: 7,                      // 滑車とかごの位置（枠の間隔で数える。下の frame も同じ）
+  frame: 10, fade: [0.5, 0.3, 0.12],   // 骨組みを描く奥行きと、その先の 1 枠ごとの濃さ。薄れて消えた先は、線路だけの空白にする
+  half: 4.5, tall: 15,            // 中心から左右の壁まで、線路から上下に描く高さ
+  level: 3.6,                     // 壁を囲む梁の、上下の間隔
+  draw: [-8, 16],                 // 描く物が多いので、遠くから引き始める
+  look: [1.3, 7.8],               // 滑車を見上げる
+  wheelV: 6.5, wheelR: 2.2,       // 滑車の中心の高さと半径
+  cageMid: -2.6, cageTravel: 5,   // かごの床の高さの中央と、上下の振れ幅
+  hook: 2.55,                     // かごの床から、綱を付ける所までの高さ
+  period: 16,                     // かごが 1 往復する時間（秒）
+  startAt: 22, phase: TAU - 1.7,  // かごを動かし始める距離と、そのときの位相。滑車に近づくころに左右のかごがすれ違う値
+};
+
+// コース
+const STEP = 0.3;                 // コースを区切る長さ
+const TURN_RADIUS = [11, 24];     // 曲がりの半径
+const SLOPE = -0.05;              // ふだんの下りの傾き (rad)
+const DROP_SLOPE = [-0.3, -0.2];  // 急な下りの傾き (rad)
+const DROP_CHANCE = 0.22;         // 曲がりの代わりに急な下りになる割合
+const EASE = 0.1;                 // 曲がり・傾きが、STEP ごとに目標へ近づく割合
+
+// 線の引かれ方。[トロッコからこの距離で引き始める, 引き終わるまでに進む距離, 線の太さ, 濃さ]
+const PEN = {
+  rail: [27, 4.8, 1.15, 1],       // レール 1 本の長さと同じ距離で引き終え、次のレールへ続ける
+  tie: [17, 5, 0.65, 0.5],
+  timber: [14.5, 8, 1.25, 1],
+  rock: [11.5, 6.5, 0.75, 0.5],
+  detail: [7, 3.5, 0.55, 0.45],
+  note: [10, 5, 0.75, 1],
+  fixed: [0, 1, 1.2, 1],          // 引かれず、初めからある（トロッコ、図面の枠。Sheet の build を base なしで呼ぶ）
+};
+const PEN_TIP = { length: 16, width: 2.4 };   // 引いている線の先端の、太くする長さと、いちばん先で足す太さ（CSS ピクセル）
+const HIDE_AT = 10;               // この距離まで来た面は、奥の線を隠す
+const LINE_PX_AT_1M = 11;         // 太さ 1 の線の、1 m 先での太さ（CSS ピクセル。シーンの pen の範囲に収める）
+const FADE = [6, 36];             // 線が紙に溶け始める・溶けきる距離
+const PICK = { every: [8, 14], near: 3.5, far: 12, weight: 2 };   // 選択した部品を置く間隔（枠の数）、選択した色で見せる距離の範囲 (m)、線の太さ（倍率）
+const BACK_AT = 6;                // 坑木の裏側の線を引き始める距離。遠くでは手前の面の輪郭だけにする
+const VIEW_DIST = 60;             // 坑道を作っておく距離
+
+// 図面の枠と、右下に置く物（表題欄・物差し・座標軸）。画面に留める。長さは画面の高さの半分を 1 とする
+const BORDER = { outer: 0.035, inner: 0.095, band: 0.028, alpha: 0.5, dist: 0.5 };   // 外と内の枠線の画面の端からの距離、濃淡の帯の幅、枠の濃さ、目からの距離 (m。トロッコより手前)
+const ZONES = { wide: [8, 4], tall: [4, 6] };                // 枠の区画の数（横、縦）。縦は英字を振るので 6（F）まで
+const TITLE_SCALE = { wide: 0.8, tall: 1 };                  // 右下に置く物の大きさ（倍率）
+const AXES = { radius: 0.13, line: 3, colors: [0xf0565c, 0x6cc24a, 0x4f94f5], tilt: 0.5, turn: 0.2 };   // 座標軸の輪の半径、太さ 1 の線の CSS ピクセル、X・Y・Z の色、見下ろす角度と、奥と上の軸が重ならないように横へずらす角度 (rad)
+
+// カメラ
+const EYE_V = 1.5;                // 目の高さ
+const LOOK_AHEAD = 5.5;           // 見る所までの距離。この先のレールの上を見る
+const LOOK_V = 1.22;              // 見る所の高さ
+const LEAN = 0.7;                 // 曲がりで傾く強さ（曲率あたりの rad）
+const FOV = { wide: 62, tall: 80 };   // 横長・縦長の画面の縦の画角
+const SWING = 0.4;                // ランタンが曲がりで振れる角度の上限の目安 (rad)。勢いで、これより少し大きく振れる
+const JOLT = 0.012;               // レールの継ぎ目での揺れ
+const JOLT_AHEAD = 2.6;           // 継ぎ目がこの距離まで来たら揺れる。目から見て、継ぎ目がトロッコの縁の下へ隠れる所
+
+// 速度 (m/s)
+const BASE_SPEED = 3.6;
+const SPEED_STEP = 1.4;           // ↑↓ 1回あたりの倍率
+const MIN_SPEED = BASE_SPEED / SPEED_STEP ** 2;
+const MAX_SPEED = BASE_SPEED * SPEED_STEP ** 3;
+const INTRO_SEC = 7;              // 何もない紙から、線が前方へ届くまでの時間
+
+const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };
+
+// 製図の文字。横 4・縦 6 のマスの点（xy）をつないだ線。| で筆を離す。緩い角は roundCorners で丸める
+const GLYPHS = {
+  0: '20 30 41 45 36 16 05 01 10 20', 1: '14 26 20', 2: '05 16 36 45 44 00 40',
+  3: '05 16 36 45 44 33 23|33 42 41 30 10 01', 4: '30 36 02 42', 5: '46 06 03 33 42 41 30 10 01',
+  6: '45 36 16 05 01 10 30 41 42 33 13 02', 7: '06 46 10',
+  8: '23 13 04 05 16 36 45 44 33 13 02 01 10 30 41 42 33 23', 9: '01 10 30 41 45 36 16 05 04 13 33 44',
+  T: '06 46|26 20', L: '06 00 40', '=': '12 32|14 34',
+  '°': '14 15 26 36 45 44 33 23 14', ':': '11 12|14 15', U: '06 01 10 30 41 46', N: '00 06 40 46', E: '46 06 00 40|03 33',
+  A: '00 26 40|12 32', B: '03 33 44 45 36 06 00 30 41 42 33', C: '45 36 16 05 01 10 30 41', D: '00 06 26 44 42 20 00', F: '00 06 46|03 33',
+};
+
+// ---- ユーティリティ ----
+const mix = (a, b, t) => a + (b - a) * t;
+const mix3 = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+const vec = (a) => new THREE.Vector3(...a);
+// 半径 r の円を n 本の線分にする。at は円の中心からの差を座標に直す関数
+const circle = (r, at, n = 8) => Array.from({ length: n + 1 }, (_, i) => at(r * Math.cos(i * TAU / n), r * Math.sin(i * TAU / n)));
+const basis = new THREE.Matrix4();
+// 物の右・上・手前を、コースの向き（poseAt の戻り値）に合わせる
+const orient = (object, { right, up, fwd }) => object.quaternion.setFromRotationMatrix(basis.makeBasis(vec(right), vec(up), vec(fwd).negate()));
+const { smoothstep } = THREE.MathUtils;   // (x, 始まり, 終わり)
+// 折れ線の緩い角（曲がりが 60° 未満）を切り落として丸める。直角や鋭い角は残す
+const roundCorners = (points) => points.flatMap((p, i) => {
+  const a = points[i - 1], b = points[i + 1];
+  if (!a || !b) return [p];
+  const u = [p[0] - a[0], p[1] - a[1]], v = [b[0] - p[0], b[1] - p[1]];
+  if (u[0] * v[0] + u[1] * v[1] < 0.5 * Math.hypot(...u) * Math.hypot(...v)) return [p];
+  return [a, b].map((q) => [mix(p[0], q[0], 0.25), mix(p[1], q[1], 0.25)]);
+});
+const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+// ---- シェーダー ----
+// 紙。シーンか画面の大きさが変わったときに 1 回だけ描いておき、背景・面・線で使う
+const PaperShader = {
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    uniform vec3 uColor, uEdge;
+    uniform float uAspect, uDpr, uGrain, uFold, uBleach, uGrid;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    }
+    float fbm(vec2 p) {
+      float v = 0.0, a = 0.5;
+      for (int i = 0; i < 5; i++) { v += a * noise(p); p = p * 2.03 + 17.0; a *= 0.5; }
+      return v;
+    }
+    // 折り目。擦れて薄くなった筋の両側に、わずかな陰
+    float fold(float d, float wear) {
+      return uFold * (exp(-d * d * 2.5e5) * wear + 0.22 * exp(-abs(d) * 40.0) * sign(d));
+    }
+    void main() {
+      vec2 p = vec2(vUv.x * uAspect, vUv.y);
+      vec2 e = abs(vUv - 0.5) * 2.0;
+      float edge = smoothstep(0.35, 1.25, length(e) + 0.25 * (fbm(p * 3.0) - 0.5));
+      vec3 c = mix(uColor, uEdge, edge);
+      c *= 1.0 + uGrain * (0.2 * fbm(p * 2.2 + 5.0) - 0.1);                       // 焼きむら
+      c += uGrain * 0.035 * (fbm(vec2(p.x * 3.0, p.y * 40.0)) - 0.5);     // 液を引いた刷毛の筋
+      vec2 rim = min(p, vec2(uAspect, 1.0) - p);                 // 端までの距離
+      c += uBleach * (1.0 - smoothstep(0.0, 0.09, min(rim.x, rim.y) + 0.14 * (fbm(p * 5.0 + 9.0) - 0.4)));
+      float wear = 0.4 + noise(p * 30.0);
+      c += fold(vUv.x - 0.335, wear) + fold(vUv.x - 0.668, wear) + fold(vUv.y - 0.52, wear);
+      vec2 cell = mod(gl_FragCoord.xy / uDpr, 24.0);
+      c += uGrid * step(max(cell.x, cell.y), 1.0);               // 方眼の点
+      c += uGrain * 0.035 * (hash(floor(gl_FragCoord.xy / uDpr)) - 0.5);  // 紙の目
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `,
+};
+
+// 紙を画面にそのまま写す背景
+const BackdropShader = {
+  vertexShader: 'void main() { gl_Position = vec4(position.xy, 1.0, 1.0); }',
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPaper;
+    uniform vec2 uRes;
+    void main() { gl_FragColor = texture2D(uPaper, gl_FragCoord.xy / uRes); }
+  `,
+};
+
+// 面。紙と同じ色で塗り、奥の線を隠す。HIDE_AT の手前で、粗い粒からだんだん詰まる。
+// 色のある面は、線より少し遅れて色が付く
+const FaceShader = {
+  vertexShader: /* glsl */`
+    attribute float aRef;
+    attribute vec4 aTint;   // 色と、塗る度合い（0 なら紙のまま）
+    uniform float uBase, uIntro;
+    varying float vShow;
+    varying vec3 vPos, vView;
+    varying vec4 vTint;
+    void main() {
+      vShow = (${HIDE_AT.toFixed(1)} * uIntro - (uBase + aRef)) / 1.2;
+      vTint = aTint;
+      vPos = position;
+      vec4 view = modelViewMatrix * vec4(position, 1.0);
+      vView = view.xyz;
+      gl_Position = projectionMatrix * view;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPaper;
+    uniform vec2 uRes;
+    uniform float uWash, uSolid;
+    varying float vShow;
+    varying vec3 vPos, vView;
+    varying vec4 vTint;
+    void main() {
+      if (vShow < fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453)) discard;
+      vec3 c = texture2D(uPaper, gl_FragCoord.xy / uRes).rgb;
+      float even = smoothstep(5.0, 12.0, length(vView));   // 遠い面では濃淡が細かい縞に見えるので、均す
+      float blot = 0.8 + 0.2 * (1.0 - even) * sin(vPos.x * 3.1 + 2.0 * sin(vPos.y * 2.7)) * sin(vPos.z * 2.3 + vPos.y * 3.7);   // 絵の具の濃淡
+      vec3 normal = normalize(cross(dFdx(vView), dFdy(vView)));
+      float light = 0.4 + 0.65 * abs(dot(normal, vec3(0.36, 0.72, 0.6)));
+      float cover = uWash * vTint.a * mix(blot, 1.0, uSolid) * smoothstep(1.0, 4.5, vShow)
+        * (1.0 - 0.75 * uSolid * smoothstep(14.0, 42.0, length(vView)));   // Model では、遠い面ほど背景に溶かす
+      gl_FragColor = vec4(mix(c, vTint.rgb * mix(c, vec3(light), uSolid), cover), 1.0);
+    }
+  `,
+};
+
+// 線。1 本の線分を、画面上で太さを持つ帯にする
+const LineShader = {
+  vertexShader: /* glsl */`
+    attribute vec3 aA, aB;
+    attribute vec4 aDraw;    // 線の中での始まりと終わり（0..1）、線の基準の位置（区間の初めからの距離）、引き始める距離
+    attribute vec4 aStyle;   // 引き終わるまでに進む距離、太さ、濃さ、色（0: uLine、1: uInk、2: 選択した部品。近くにある間だけ uPick、3: その寸法。uPick の間だけ見せる）
+    uniform vec3 uLine, uInk, uPick;
+    uniform vec3 uPen;       // 線の種類ごとの太さの差の強さ、太さの範囲
+    uniform float uBase, uIntro, uDpr, uSolid;
+    uniform vec2 uRes;
+    varying float vAlpha, vSide, vHalf, vBehind, vTip;
+    varying vec3 vColor;
+    void main() {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // 描かない線は画面の外へ
+      vAlpha = vSide = vHalf = vBehind = vTip = 0.0;
+      bool isPicked = aStyle.w > 1.5 && uBase > ${PICK.near.toFixed(1)} && uBase < ${PICK.far.toFixed(1)};
+      if (aStyle.w > 2.5 && !isPicked) return;
+      vColor = isPicked ? uPick : aStyle.w == 1.0 ? uInk : uLine;
+      float p = clamp((aDraw.w * uIntro - (uBase + aDraw.z)) / aStyle.x, 0.0, 1.0);
+      float press = 1.0 - smoothstep(0.8, 1.0, p);   // 引き終わりでペン先を紙から離す
+      p = p * (2.0 - p);   // 勢いよく引き始め、終わりで緩める
+      float q = clamp((p - aDraw.x) / max(aDraw.y - aDraw.x, 1e-4), 0.0, 1.0);
+      if (p > 0.0) q = max(q, uSolid);   // Model は線を伸ばさず、全体を濃くしながら出す
+      if (q <= 0.0) return;
+
+      vec3 a = (modelViewMatrix * vec4(aA, 1.0)).xyz;
+      vec3 b = (modelViewMatrix * vec4(mix(aA, aB, q), 1.0)).xyz;
+      // カメラの後ろへ回る端を、すぐ前で切る
+      const float NEAR = -0.06;
+      if (a.z > NEAR && b.z > NEAR) return;
+      if (a.z > NEAR) a = mix(b, a, (NEAR - b.z) / (a.z - b.z));
+      if (b.z > NEAR) b = mix(a, b, (NEAR - a.z) / (b.z - a.z));
+
+      vec4 ca = projectionMatrix * vec4(a, 1.0), cb = projectionMatrix * vec4(b, 1.0);
+      vec2 dir = (cb.xy / cb.w - ca.xy / ca.w) * uRes;
+      float len = length(dir) * 0.5;
+      dir = len > 1e-3 ? normalize(dir) : vec2(1.0, 0.0);
+      vec4 c = position.x < 0.5 ? ca : cb;
+
+      float weight = mix(1.0, aStyle.y, uPen.x) * (isPicked ? ${PICK.weight.toFixed(1)} : 1.0);
+      float width = weight * clamp(${LINE_PX_AT_1M.toFixed(1)} / c.w, uPen.y, uPen.z) * uDpr;
+      vHalf = max(width, 1.0) * 0.5;
+      // ペン先からの遅れ。細かい文字が潰れないよう、線全体の 8% より後ろは太くしない
+      float perLength = max(len / max(q * (aDraw.y - aDraw.x), 1e-4) / (${PEN_TIP.length.toFixed(1)} * uDpr), 1.0 / 0.08);
+      vBehind = (p - (position.x < 0.5 ? aDraw.x : mix(aDraw.x, aDraw.y, q))) * perLength;
+      vTip = ${(PEN_TIP.width / 2).toFixed(2)} * uDpr * weight * press * (1.0 - uSolid);
+      float reach = vHalf + vTip + 1.0;   // ペン先の太さと、ふちをぼかす分
+      vSide = position.y * reach;
+      vec2 offset = vec2(-dir.y, dir.x) * vSide + dir * (position.x * 2.0 - 1.0) * vHalf;
+      c.xy += offset * 2.0 / uRes * c.w;
+      c.z -= 2e-4 * c.w;
+      gl_Position = c;
+      vAlpha = aStyle.z * mix(1.0, p, uSolid) * min(width, 1.0) * (1.0 - smoothstep(${FADE[0].toFixed(1)}, ${FADE[1].toFixed(1)}, c.w));
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPaper;
+    uniform vec2 uRes;
+    varying float vAlpha, vSide, vHalf, vBehind, vTip;
+    varying vec3 vColor;
+    void main() {
+      float tip = max(1.0 - vBehind, 0.0);
+      float a = vAlpha * clamp(vHalf + vTip * tip * tip + 0.5 - abs(vSide), 0.0, 1.0);
+      vec3 paper = texture2D(uPaper, gl_FragCoord.xy / uRes).rgb;
+      gl_FragColor = vec4(vColor + (paper - 0.3) * 0.1, a);
+    }
+  `,
+};
+
+// ---- three.js 初期化 ----
+// 色は sRGB のまま扱い、変換しない（図面の色を画面にそのまま出すため。面の陰も、見た目で決めた倍率を掛けるだけにする）
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+document.body.appendChild(renderer.domElement);
+
+// 座標の原点は常に目の位置。坑道のほうを動かし、進み続けても座標が大きくならないようにする
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(FOV.wide, 1, 0.05, 90);
+
+const paperTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+const shared = {
+  uPaper: { value: paperTarget.texture },
+  uRes: { value: new THREE.Vector2() },
+  uDpr: { value: renderer.getPixelRatio() },
+  uIntro: { value: 0 },    // 線の届く割合（0..1）
+  uLine: { value: new THREE.Color() },
+  uInk: { value: new THREE.Color() },
+  uPick: { value: new THREE.Color() },
+  uWash: { value: 0 },
+  uSolid: { value: 0 },
+  uPen: { value: new THREE.Vector3() },
+  // ここから下は紙だけが使う
+  uColor: { value: new THREE.Color() },
+  uEdge: { value: new THREE.Color() },
+  uGrain: { value: 0 },
+  uFold: { value: 0 },
+  uBleach: { value: 0 },
+  uGrid: { value: 0 },
+  uAspect: { value: 1 },
+};
+
+const screenQuad = new THREE.PlaneGeometry(2, 2);
+const paperScene = new THREE.Scene();
+paperScene.add(new THREE.Mesh(screenQuad, new THREE.ShaderMaterial({ ...PaperShader, uniforms: shared, depthTest: false })));
+paperScene.children[0].frustumCulled = false;
+
+const backdrop = new THREE.Mesh(screenQuad, new THREE.ShaderMaterial({ ...BackdropShader, uniforms: shared, depthTest: false, depthWrite: false }));
+backdrop.frustumCulled = false;
+backdrop.renderOrder = -1;
+scene.add(backdrop);
+
+// uBase（区間の初めまでの距離）だけは区間ごとに持つ
+const faceMaterial = (uBase) => new THREE.ShaderMaterial({
+  ...FaceShader, uniforms: { ...shared, uBase }, side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 4,   // 面の上の線がちらつかないよう、面を少し奥へ
+});
+const lineMaterial = (uBase) => new THREE.ShaderMaterial({
+  ...LineShader, uniforms: { ...shared, uBase }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+});
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1 ? FOV.tall : FOV.wide;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.getDrawingBufferSize(shared.uRes.value);
+  const { x, y } = shared.uRes.value;
+  paperTarget.setSize(x, y);
+  shared.uAspect.value = x / y;
+  renderer.setRenderTarget(paperTarget);
+  renderer.render(paperScene, camera);
+  renderer.setRenderTarget(null);
+  if (border) disposeGroup(border);
+  border = createBorder();
+}
+
+// ---- 状態 ----
+let speed = BASE_SPEED;
+let cartS = 0;            // トロッコの位置（コースに沿った距離）
+let intro = 0;            // 走り出してからの割合（0..1）
+let bays = [];            // 作ってある区間（手前から順）
+let path;                 // コースの点と、これからの曲がり（newPath）
+let plan;                 // 坑道の並びの決めかけ（newPlan）
+let sceneIndex = 0;       // いまのシーン（SCENES の番号）
+let cart = null;          // トロッコ（createCart）
+let border = null;        // 図面の枠と、右下に置く物（createBorder）
+let lamp;                 // ランタンの揺れ { angle, vel }
+
+// ---- 線と面の組み立て ----
+// 線と面を溜めて、1 つの区間のメッシュにする。座標は区間の原点からの差
+class Sheet {
+  // shift は引き始めを遅らせる距離（負なら早める）、reach は引き始める距離の上限。線路には効かせず、余白から途切れずに続ける
+  constructor(shift = 0, reach = Infinity) { Object.assign(this, { seg: [], tri: [], ref: [], tints: [], tint: [1, 1, 1, 0], picked: false, shift, reach }); }
+
+  // これから足す面の色。シーンに色が無ければ、紙のまま
+  paint(name, i = 0) {
+    const hex = [SCENES[sceneIndex].tints?.[name]].flat()[i];
+    this.tint = hex === undefined ? [1, 1, 1, 0] : [hex >> 16, hex >> 8 & 255, hex & 255, 255].map((v) => v / 255);
+  }
+
+  // 点をつないだ 1 本の線。ref は線の基準の位置（区間の初めからの距離）。
+  // from〜to は、引いている間のどこで引くか（0..1）
+  stroke(points, pen, { ref = 0, from = 0, to = 1, weight = 1, density = 1, reach = this.reach } = {}) {
+    const [at, span, w, alpha] = PEN[pen];
+    const free = pen === 'rail' || pen === 'tie';
+    const start = free ? at : Math.min(at, reach);
+    if (!free) ref += this.shift;
+    const total = points.reduce((sum, p, i) => sum + (i ? dist3(p, points[i - 1]) : 0), 0) || 1;
+    let run = 0;
+    for (let i = 1; i < points.length; i++) {
+      const len = dist3(points[i - 1], points[i]);
+      this.seg.push(...points[i - 1], ...points[i],
+        mix(from, to, run / total), mix(from, to, (run + len) / total), ref, start,
+        span, w * weight, alpha * density, (this.picked ? 2 : 0) + (pen === 'note' ? 1 : 0));
+      run += len;
+    }
+  }
+
+  // 角で少し行き過ぎる、まっすぐな線（トロッコは行き過ぎない）。引き始めは線ごとに少しずつずらす
+  edge(a, b, pen, opt = {}) {
+    const k = (pen === 'fixed' ? 0 : SCENES[sceneIndex].overshoot) / Math.max(dist3(a, b), 0.2);
+    const from = rand(0, 0.45);
+    this.stroke([mix3(a, b, -k * rand(0.3, 1)), mix3(a, b, 1 + k * rand(0.3, 1))], pen, { from, to: from + 0.55, ...opt });
+  }
+
+  quad(a, b, c, d, ref = 0) {
+    this.tri.push(...a, ...b, ...c, ...a, ...c, ...d);
+    for (let i = 0; i < 6; i++) {
+      this.ref.push(ref + this.shift);
+      this.tints.push(...this.tint);
+    }
+  }
+
+  // 1 つ目の点から扇形に広がる面
+  fan([top, ...rest], ref) {
+    for (let i = 1; i < rest.length; i++) this.quad(top, rest[i - 1], rest[i], top, ref);
+  }
+
+  // 点の数が同じ 2 本の折れ線の間に張る面
+  band(a, b, ref) {
+    for (let i = 1; i < a.length; i++) this.quad(a[i - 1], a[i], b[i], b[i - 1], ref);
+  }
+
+  // 角材。c は 8 つの角（手前の面の 4 つを一周、奥の面の 4 つを同じ順）。
+  // back なら裏側の線を近づいてから引く。thin なら長い辺のうち、向かい合う 2 本だけを引く
+  beam(c, pen, { back, thin, ...opt } = {}) {
+    const behind = back ? { ...opt, reach: BACK_AT } : opt;
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      if (!thin) {
+        this.edge(c[i], c[j], pen, opt);
+        this.edge(c[i + 4], c[j + 4], pen, behind);
+      }
+      if (!thin || i % 2 === 0) this.edge(c[i], c[i + 4], pen, behind);
+      this.quad(c[i], c[j], c[j + 4], c[i + 4], opt.ref);
+    }
+    this.quad(c[0], c[1], c[2], c[3], opt.ref);
+    this.quad(c[4], c[5], c[6], c[7], opt.ref);
+  }
+
+  // 軸に沿った角材。x・y・z は範囲で、z は手前の端から書く。at はその座標を区間の座標に直す関数
+  box(at, [x0, x1], [y0, y1], [z0, z1], pen, opt) {
+    this.beam([z0, z1].flatMap((z) => [at(x0, y0, z), at(x1, y0, z), at(x1, y1, z), at(x0, y1, z)]), pen, opt);
+  }
+
+  // 製図の文字。at(x, y) は文字の面の上の点（中央が原点）
+  text(str, size, at, opt) {
+    const k = size / 6, width = (str.length * 5.6 - 1.6) * k;
+    const strokes = [...str].flatMap((ch, i) => GLYPHS[ch].split('|').map((line) =>
+      roundCorners(roundCorners(line.split(' ').map((xy) => [+xy[0], +xy[1]])))
+        .map(([x, y]) => at((x + i * 5.6 + y * 0.2) * k - width / 2, y * k))));
+    strokes.forEach((points, i) => this.stroke(points, 'note', { ...opt, from: 0.5 + 0.5 * i / strokes.length, to: 0.5 + 0.5 * (i + 1) / strokes.length }));
+  }
+
+  // メッシュにする。base は uBase の入れ物。省くと、とうに届いた所として扱い、走り出しから見せる
+  build(base = { value: -1e4 }) {
+    const group = new THREE.Group();
+    const faces = new THREE.BufferGeometry();
+    faces.setAttribute('position', new THREE.Float32BufferAttribute(this.tri, 3));
+    faces.setAttribute('aRef', new THREE.Float32BufferAttribute(this.ref, 1));
+    faces.setAttribute('aTint', new THREE.Float32BufferAttribute(this.tints, 4));
+    const lines = new THREE.InstancedBufferGeometry();
+    lines.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3));
+    lines.setIndex([0, 1, 2, 0, 2, 3]);
+    const buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(this.seg), 14);
+    [['aA', 3, 0], ['aB', 3, 3], ['aDraw', 4, 6], ['aStyle', 4, 10]].forEach(([name, size, offset]) =>
+      lines.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, size, offset)));
+    lines.instanceCount = this.seg.length / 14;
+    group.add(new THREE.Mesh(faces, faceMaterial(base)), new THREE.Mesh(lines, lineMaterial(base)));
+    for (const mesh of group.children) mesh.frustumCulled = false;
+    return group;
+  }
+}
+
+function disposeGroup(group) {
+  scene.remove(group);
+  group.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+}
+
+// ---- コース ----
+// 向き（yaw・pitch）を少しずつ変えながら点を足していく。通り過ぎた点は捨てる
+const newPath = () => ({
+  points: [{ x: 0, y: 0, z: 0, yaw: 0, pitch: SLOPE, turn: 0 }],
+  first: 0,          // points[0] の番号（s = 番号 × STEP）
+  turn: 0,           // 目標の曲率
+  pitch: SLOPE,      // 目標の傾き
+  left: Math.round(6 * BAY / STEP),   // 次に目標を変えるまでの点の数
+  straight: true,
+});
+
+function choosePath(yaw) {
+  path.straight = !path.straight;
+  path.turn = 0;
+  path.pitch = SLOPE;
+  let length;
+  if (path.straight) length = rand(5, 16);
+  else if (Math.random() < DROP_CHANCE) { path.pitch = randIn(DROP_SLOPE); length = rand(6, 11); }
+  else {
+    // 向きが偏ってきたら戻る側へ曲がり、坑道どうしが交わらないようにする
+    path.turn = (Math.abs(yaw) > 0.7 ? -Math.sign(yaw) : randSign()) / randIn(TURN_RADIUS);
+    length = rand(9, 20);
+  }
+  path.left = Math.round(length / STEP);
+}
+
+function extendPath(s) {
+  while ((path.first + path.points.length - 1) * STEP < s) {
+    const p = path.points.at(-1);
+    if (path.left-- <= 0) choosePath(p.yaw);
+    const turn = mix(p.turn, path.turn, EASE);
+    const pitch = mix(p.pitch, path.pitch, EASE);
+    const yaw = p.yaw + turn * STEP;
+    path.points.push({
+      x: p.x + Math.sin(yaw) * Math.cos(pitch) * STEP,
+      y: p.y + Math.sin(pitch) * STEP,
+      z: p.z - Math.cos(yaw) * Math.cos(pitch) * STEP,
+      yaw, pitch, turn,
+    });
+  }
+}
+
+// コースの s の位置と、そこでの右・上・前の向き
+function poseAt(s) {
+  const f = clamp(s / STEP - path.first, 0, path.points.length - 1.001);
+  const i = Math.floor(f), a = path.points[i], b = path.points[i + 1];
+  const at = (key) => mix(a[key], b[key], f - i);
+  const yaw = at('yaw'), pitch = at('pitch');
+  const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+  return { pos: [at('x'), at('y'), at('z')], right: [cy, 0, sy], up: [-sy * sp, cp, cy * sp], fwd: [sy * cp, sp, -cy * cp], turn: at('turn') };
+}
+
+// ---- 坑道 ----
+const newPlan = () => ({
+  index: 0,
+  decor: 'none', decorLeft: 3,    // 壁の装飾と、続ける区間の数
+  decorTint: 0,                   // 続いている間の結晶の色の番号
+  vein: null,                     // 続いている鉱脈の { 左右, 高さ }
+  pipeEnd: -1,                    // 配管が続いている所の、次の区間の番号
+  note: 2,                        // 次の注記までの区間の数
+  pick: 2,                        // 次に部品を選択するまでの枠の数
+  fork: FORK.first,               // 次の分かれ道までの区間の数（0 以下なら分かれ道の中）
+  forkFrom: null,                 // 分かれ始める所の位置と向き（poseAt）
+  forkSide: 1,                    // 進む側（-1 は左、1 は右）
+  branch: 0,                      // 進まない側の坑道の、残りの区間の数（0 なら、まだ分かれていない）
+  blank: BLANK.first,             // 次の余白までの区間の数（0 以下なら余白の中）
+  vista: 0,                       // 広い場所（VISTAS）の残りの区間の数
+  vistaNext: true,                // 次の余白の先が広い場所か（坑道と交互にする）
+  rush: Infinity,                 // 余白を抜けてからの区間の数
+  middle: null,                   // 手前の区間の中ほどの岩肌の断面（余白の後は無い）
+  ring: rockRing(),               // 次の区間の初めの岩肌の断面
+});
+
+// 岩肌の断面。左の足元から天井を回って右の足元まで
+function rockRing(shape = ROCK, amount = ROCK_ROUGH) {
+  const half = shape.length - 1;
+  return Array.from({ length: half * 2 + 1 }, (_, i) => {
+    const [u, v] = shape[i <= half ? i : half * 2 - i];
+    const rough = () => rand(-amount, amount);
+    return [(i < half ? -u : u) + rough(), v ? v + rough() : 0];
+  });
+}
+
+// 坑木の枠。m(u, v, w) は枠の場所の座標
+function timberSet(sheet, m) {
+  sheet.paint('wood');
+  const h = POST_SIZE / 2;
+  for (const side of [-1, 1]) {
+    sheet.box((du, v, w) => m(side * mix(...POST_U, v / CAP_V[0]) + du, v, w), [-h, h], [0, CAP_V[0]], [-h, h], 'timber', { back: true });
+    // 柱と梁を留める鋲
+    sheet.stroke(circle(0.025, (x, y) => m(side * POST_U[1] + x, CAP_V[0] + 0.11 + y, -h)), 'detail');
+  }
+  sheet.box(m, [-CAP_U, CAP_U], CAP_V, [-h, h], 'timber', { back: true });
+}
+
+// 坑道の切り口の輪郭
+function mouth(sheet, m, ring) {
+  sheet.stroke(ring.map(([u, v]) => m(u, v, 0)), 'timber', { weight: 0.8 });
+}
+
+// 梁の端が岩に埋まる所の、木と岩の境目。梁の手前の面と下の面に、岩肌の断面に沿って薄く引く
+function beamSeam(sheet, m, ring) {
+  const h = POST_SIZE / 2, low = [-CAP_U, CAP_V[0]], high = [CAP_U, CAP_V[1]];
+  // 手前の面での岩肌の断面は、枠の所の断面から、手前の区間の断面へ少し寄った形
+  const front = ring.map((p, i) => p.map((c, k) => mix(c, (plan.middle ?? ring)[i][k], h / (BAY / 2))));
+  for (let i = 1; i < front.length; i++) {
+    const a = front[i - 1], b = front[i];
+    let t0 = 0, t1 = 1;   // 線分のうち、梁の面の中に入る範囲
+    for (const k of [0, 1]) {
+      const d = b[k] - a[k] || 1e-6, s = (low[k] - a[k]) / d, t = (high[k] - a[k]) / d;
+      t0 = Math.max(t0, Math.min(s, t));
+      t1 = Math.min(t1, Math.max(s, t));
+    }
+    if (t0 >= t1) continue;
+    const at = (t, w) => m(mix(a[0], b[0], t), mix(a[1], b[1], t), w);
+    sheet.stroke([at(t0, -h - 0.004), at(t1, -h - 0.004)], 'rock');
+    for (const t of [t0, t1]) if (Math.abs(mix(a[1], b[1], t) - CAP_V[0]) < 1e-3) sheet.stroke([at(t, -h), at(t, h)], 'rock');
+  }
+}
+
+// 線路。tieAt は枕木を置く場所の座標（null なら枕木は置かない）。長い線はいくつかの区間をまとめて 1 本に引き、先端が前へ走るように見せる
+function track(sheet, m, tieAt = m) {
+  sheet.paint('rust');
+  const k = plan.index % RAIL_BAYS;
+  const start = k === 0 ? RAIL_GAP / 2 : 0, end = k === RAIL_BAYS - 1 ? BAY - RAIL_GAP / 2 : BAY;
+  const long = (u, v, opt) => sheet.stroke([0, 0.25, 0.5, 0.75, 1].map((t) => m(u, v, mix(start, end, t))), 'rail',
+    { ref: -k * BAY, from: k / RAIL_BAYS, to: (k + 1) / RAIL_BAYS, ...opt });
+  const [foot, head] = [RAIL[1], RAIL[5]];
+  for (const side of [-1, 1]) {
+    // 頭の両角と、目から見える内側の足の角
+    const u = side * GAUGE;
+    for (const dir of [-1, 1]) long(u + dir * head[0], head[1]);
+    long(u - side * foot[0], foot[1], { weight: 0.7 });
+    const section = (w) => [...RAIL.map(([du, v]) => m(u - du, v, w)), ...RAIL.map(([du, v]) => m(u + du, v, w)).reverse()];
+    // 継ぎ目の切り口。上端はレールと同時に引き切り、手前を向いた断面は、遠くでは潰れるので近づいてから引く
+    for (const w of [start, end]) if (w % BAY) sheet.stroke([m(u - head[0], head[1], w), m(u + head[0], head[1], w)], 'rail', { ref: w, to: 0.01 });
+    if (k === 0) {
+      sheet.stroke(section(start), 'detail', { ref: start });
+      // 切り口をふさぐ面。足・くびれ・頭の長方形
+      for (const n of [0, 2, 4]) {
+        const [du, low] = RAIL[n], high = RAIL[n + 1][1];
+        sheet.quad(m(u - du, low, start), m(u + du, low, start), m(u + du, high, start), m(u - du, high, start), start);
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = mix(start, end, i / 4), b = mix(start, end, (i + 1) / 4);
+      sheet.band(section(a), section(b), a);
+    }
+  }
+  sheet.paint('wood');
+  for (let i = 0; tieAt && i < TIES; i++) {
+    const w = (i + 0.5) * BAY / TIES + rand(-0.03, 0.03), half = 0.62 + rand(-0.05, 0.05), skew = rand(-0.03, 0.03);
+    const at = (u, v, dw) => tieAt(u, v, w + dw + skew * Math.sign(u));
+    const top = [at(-half, 0.08, -0.08), at(half, 0.08, -0.08), at(half, 0.08, 0.08), at(-half, 0.08, 0.08)];
+    top.forEach((p, n) => sheet.edge(p, top[(n + 1) % 4], 'tie', { ref: w }));
+    sheet.quad(...top, w);
+    sheet.quad(top[0], top[1], at(half, 0, -0.08), at(-half, 0, -0.08), w);   // 手前の側面
+  }
+}
+
+// 岩肌
+function rockWall(sheet, m, near, far) {
+  const middle = plan.middle = rockRing();
+  const rings = [[near, 0], [middle, BAY / 2], [far, BAY]];
+  const last = near.length - 1;
+  for (let r = 0; r < 2; r++) {
+    const [a, wa] = rings[r], [b, wb] = rings[r + 1];
+    for (let i = 0; i < last; i++) {
+      sheet.paint('rock', Math.min(i, last - 1 - i));
+      sheet.quad(m(...a[i], wa), m(...a[i + 1], wa), m(...b[i + 1], wb), m(...b[i], wb), wa);
+    }
+    sheet.paint('floor');
+    sheet.quad(m(...a[0], wa), m(...a[last], wa), m(...b[last], wb), m(...b[0], wb), wa);
+    // 壁と床の境目
+    for (const i of [0, last]) sheet.edge(m(...a[i], wa), m(...b[i], wb), 'rock', { ref: wa });
+  }
+  // 断面の線と、岩の角をつなぐ折れ線
+  for (let i = 0; i < last; i++) {
+    const ref = BAY / 2, from = i / last * 0.7;
+    if (Math.random() < 0.75) sheet.stroke([m(...middle[i], ref), m(...middle[i + 1], ref)], 'rock', { ref, from, to: from + 0.3 });
+    if (i && Math.random() < 0.7) sheet.stroke([m(...near[i], 0), m(...middle[i], ref), m(...far[i], BAY)], 'rock', { from, to: from + 0.3, weight: 0.8 });
+    // 岩を表す、3 本ずつの短い斜線
+    if (Math.random() < HATCH_CHANCE) {
+      const [r1, w1, r2, w2] = Math.random() < 0.5 ? [near, 0, middle, ref] : [middle, ref, far, BAY];
+      const x = rand(0.15, 0.5), y = rand(0.2, 0.5), size = rand(0.18, 0.3);
+      const on = (tx, ty) => mix3(mix3(m(...r1[i], w1), m(...r2[i], w2), tx), mix3(m(...r1[i + 1], w1), m(...r2[i + 1], w2), tx), ty);
+      for (let k = 0; k < 3; k++) sheet.stroke([on(x + k * 0.09, y), on(x + k * 0.09 + size * 0.6, y + size)], 'detail', { ref: w1, from: k * 0.3, to: k * 0.3 + 0.3 });
+    }
+  }
+}
+
+// 柱の裏に渡した土留めの板。右・左・天井
+function planks(sheet, m) {
+  sheet.paint('wood');
+  const board = (at, a, b) => {
+    const [p, q, r, s] = [at(a, 0.02), at(a, BAY - 0.02), at(b, BAY - 0.02), at(b, 0.02)];
+    sheet.edge(p, q, 'rock');   // 隣の板との境目は 1 本で済ませる
+    sheet.quad(p, q, r, s);
+  };
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      const v = 0.12 + i * 0.54;
+      board((y, w) => m(side * (mix(...POST_U, y / CAP_V[0]) + POST_SIZE / 2 + 0.02), y, w), v, v + 0.52);
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const u = -1.08 + i * 0.73;
+    board((x, w) => m(x, CAP_V[1] + 0.02, w), u, u + 0.71);
+  }
+}
+
+// 柱と梁の角の筋交い
+function braces(sheet, m) {
+  sheet.paint('wood');
+  for (const side of [-1, 1]) {
+    sheet.box((t, d, w) => m(side * (mix(1.04, 0.42, t) - d), mix(1.6, CAP_V[0], t) - d, w), [0, 1], [-0.05, 0.05], [-0.06, 0.06], 'timber', { back: true });
+  }
+}
+
+// 配管の端の、縁の輪と管の穴。始まりにも終わりにも同じ形を使う
+function pipeEnd(sheet, m) {
+  const [u, v, r] = SCENES[sceneIndex].pipe;
+  const disc = (k, w, tint, pen) => {
+    const c = circle(k, (x, y) => m(u + x, v + y, w));
+    sheet.paint(tint);
+    sheet.fan(c);
+    sheet.stroke(c, pen, { weight: 0.7 });
+  };
+  disc(r + 0.035, 0, 'pipe', 'timber');
+  disc(r * 0.7, -0.01, 'floor', 'rock');   // 穴。縁より少し手前に重ねる
+}
+
+// 壁沿いの配管と、枠ごとの継ぎ手
+function pipe(sheet, m) {
+  const [u, v, r] = SCENES[sceneIndex].pipe;
+  if (plan.pipeEnd !== plan.index) pipeEnd(sheet, m);
+  plan.pipeEnd = plan.index + 1;
+  sheet.paint('pipe');
+  const ring = (w, k) => circle(k, (x, y) => m(u + x, v + y, w));
+  const rings = [0, 0.25, 0.5, 0.75, 1].map((t) => ring(t * BAY, r));
+  for (let n = 0; n < 4; n++) sheet.band(rings[n], rings[n + 1]);
+  for (const i of [1, 3, 5, 7]) sheet.stroke(rings.map((c) => c[i]), 'rock');
+  for (const w of [0.28, 0.34]) sheet.stroke(ring(w, r + 0.035), 'timber', { weight: 0.7 });
+}
+
+// 壁際に置かれた木箱
+function crate(sheet, m, side) {
+  sheet.paint('wood');
+  const w0 = rand(0.7, 1.2), size = rand(0.34, 0.44), u0 = 0.72;
+  const at = (x, y, z) => m(side * (u0 + x * size), y * size, w0 + z * size);
+  sheet.box(at, [0, 1], [0, 1], [0, 1], 'timber', { ref: w0, weight: 0.8 });
+  sheet.edge(at(0, 0, 0), at(1, 1, 0), 'detail', { ref: w0 });
+  sheet.edge(at(1, 0, 0), at(0, 1, 0), 'detail', { ref: w0 });
+}
+
+// 結晶の 1 本。根元 base から先 tip へ伸びる六角柱で、先の 1/4 を尖らせる
+function spike(sheet, m, base, tip, r) {
+  const n = 6, axis = vec(tip).sub(vec(base)), a = vec([0.3, 0.2, 1]).cross(axis).normalize(), b = a.clone().cross(axis).normalize();
+  const ring = (t, rad) => circle(rad, (x, y) => m(...vec(base).addScaledVector(axis, t).addScaledVector(a, x).addScaledVector(b, y).toArray()), n);
+  const [root, waist] = [ring(0, r), ring(0.75, r)], top = m(...tip), ref = base[2];
+  sheet.stroke(waist, 'rock', { ref });
+  sheet.band(root, waist, ref);
+  sheet.fan([top, ...waist], ref);
+  for (let i = 0; i < n; i++) sheet.stroke([root[i], waist[i], top], 'rock', { ref, weight: 1.2 });
+}
+
+// 岩肌の平らな所に出た化石。アンモナイト、三葉虫、二枚貝のどれか
+function fossils(sheet, m, near) {
+  const i = pick(FOSSIL.walls), corner = vec(m(...near[i + 1], 0));
+  const x = vec(m(...plan.middle[i + 1], BAY / 2)).sub(corner), y = vec(m(...near[i], 0)).sub(corner);
+  const center = corner.addScaledVector(x, 0.34).addScaledVector(y, 0.36);   // 三角の面の、ほぼ中央
+  const out = y.clone().cross(x).normalize();   // 坑道の側への向き
+  center.addScaledVector(out, 0.02);            // 面から少し浮かせる
+  // 向きをランダムに回し、on(a, b) で化石の上の点を座標に直す（半径を 1 とする）
+  x.normalize().applyAxisAngle(out, -rand(0, TAU));
+  y.crossVectors(x, out);
+  const size = randIn(FOSSIL.size), ref = BAY / 4, kind = randInt(3);
+  const on = (a, b) => center.clone().addScaledVector(x, size * a).addScaledVector(y, size * b).toArray();
+  const draw = (points, from, to, weight = 1.3) => sheet.stroke(points, 'rock', { ref, from, to, weight, density: 2 });
+  sheet.paint('stone');
+  if (kind === 0) {
+    // 殻の渦と、いちばん外の一巻きの肋
+    const n = 14;
+    const whorl = (t) => { const r = Math.exp(-0.75 * t); return on(r * Math.cos(t * TAU), r * Math.sin(t * TAU)); };
+    const spiral = Array.from({ length: n * 2.5 + 1 }, (_, k) => whorl(k / n));
+    sheet.fan([on(0, 0), ...spiral.slice(0, n + 1)], ref);
+    for (let k = 0; k < n; k++) draw([spiral[k], spiral[k + n]], 0.5 + k / n / 2, 0.5 + (k + 1) / n / 2, 0.8);
+    draw(spiral, 0, 0.6);
+  } else if (kind === 1) {
+    // 三葉虫。楕円の殻、頭と胴の境から尾までの節、中央の盛り上がりの両脇の線、目
+    const half = (d) => 0.7 * Math.sqrt(1 - d * d);
+    const shell = circle(1, (x, y) => on(x, y * 0.7), 16);
+    sheet.fan(shell, ref);
+    draw(shell, 0, 0.4);
+    for (let k = 0; k < 6; k++) {
+      const d = 0.35 - k * 0.2, back = d - 0.12;
+      draw([on(back, -half(back)), on(d, -0.2), on(d, 0.2), on(back, half(back))], 0.4 + k * 0.1, 0.5 + k * 0.1, k ? 0.8 : 1.3);
+    }
+    for (const side of [-1, 1]) {
+      draw([on(0.35, side * 0.2), on(-0.85, side * 0.1)], 0.4, 0.9, 0.8);
+      draw(circle(0.09, (x, y) => on(0.58 + x, side * 0.3 + y)), 0.6, 0.8, 0.8);
+    }
+  } else {
+    // 二枚貝。根元から扇形に開く殻と肋、根元の耳
+    const n = 8;
+    const rim = (k, scale = 1) => {
+      const a = (k / n - 0.5) * 2.2, r = 1.5 * scale * Math.cos(a * 0.5);
+      return on(r * Math.cos(a) - 0.75, r * Math.sin(a));
+    };
+    const root = on(-0.75, 0), edge = Array.from({ length: n + 1 }, (_, k) => rim(k));
+    sheet.fan([root, ...edge], ref);
+    draw([root, ...edge, root], 0, 0.5);
+    const ear = [rim(0, 0.35), on(-0.8, -0.4), on(-0.8, 0.4), rim(n, 0.35)];
+    sheet.quad(...ear, ref);
+    draw(ear, 0.4, 0.6);
+    for (let k = 1; k < n; k++) draw([rim(k, 0.35), edge[k]], 0.4 + k * 0.06, 0.5 + k * 0.06, 0.8);
+  }
+}
+
+// 岩肌に沿って走る鉱脈の帯。高さは次の枠へつなげ、始まりと終わりは細く絞る
+function vein(sheet, m, near) {
+  const isFirst = !plan.vein, isLast = plan.decorLeft === 1 || plan.fork === 1;   // 分かれ道の手前でも終える
+  const { side, h } = plan.vein ?? { side: randSign(), h: randIn(VEIN.range) };
+  const next = clamp(h + rand(-VEIN.drift, VEIN.drift), ...VEIN.range);
+  plan.vein = isLast ? null : { side, h: next };
+  // 岩肌の三角の面の上の点。k は足元から数えた断面の点の番号（小数）、t は枠の間の位置（0..1）
+  const on = (k, t) => {
+    const n = side < 0 ? k : near.length - 1 - k, i = Math.floor(n), y = n - i;
+    const isBack = t >= 0.5, x = t * 2 - isBack;
+    const a = isBack ? plan.middle : near, b = isBack ? plan.ring : plan.middle;
+    const p = [0, 1].map((c) => y >= x
+      ? a[i][c] + y * (a[i + 1][c] - a[i][c]) + x * (b[i + 1][c] - a[i + 1][c])
+      : a[i][c] + x * (b[i][c] - a[i][c]) + y * (b[i + 1][c] - b[i][c]));
+    return m(p[0] * 0.98, mix(p[1], 1.3, 0.02), t * BAY);   // 面から少し浮かせる
+  };
+  const count = 8, low = [], high = [];
+  for (let j = 0; j <= count; j++) {
+    const isEdge = j % count === 0, t = j / count;
+    const half = isEdge ? (isFirst && !j || isLast && j ? 0 : 0.16) : randIn(VEIN.half);
+    const k = mix(h, next, t) + (isEdge ? 0 : rand(-0.06, 0.06));
+    low.push(on(k - half, t));
+    high.push(on(k + half, t));
+  }
+  sheet.paint('vein');
+  for (let j = 0; j < count; j++) sheet.quad(low[j], low[j + 1], high[j + 1], high[j], j / count * BAY);
+  for (const line of [low, high]) sheet.stroke(line, 'rock', { weight: 1.2 });
+}
+
+// 壁から突き出す結晶の群れ
+function crystals(sheet, m) {
+  sheet.paint('stone', plan.decorTint);
+  const side = randSign(), v = rand(0.6, 1.4), w = rand(0.85, BAY - 0.85);   // 片側の壁に、ひとまとまりで
+  for (let i = 0; i < 10; i++) {
+    const dv = rand(-1, 1), dw = rand(-1, 1), size = 1.25 - 0.5 * Math.hypot(dv, dw);   // 中央ほど大きい
+    const base = [side * 1.5, v + dv * 0.42, w + dw * 0.65], len = rand(0.25, 0.42) * size;
+    spike(sheet, m, base, [base[0] - side * len, base[1] + rand(-0.1, 0.5) * len, base[2] + rand(-0.6, 0.3) * len], rand(0.09, 0.14) * size);
+  }
+}
+
+// 注記。寸法線は両端に矢印と短い線を付け、文字を添える。at は（寸法線に沿った位置, 文字の上への高さ）を座標に直す関数、k は矢印と文字の大きさ（倍率）
+function dimension(sheet, at, a, b, label, opt, k = 1, hasEnds = true) {
+  sheet.stroke([at(a, 0), at(b, 0)], 'note', { ...opt, to: 0.4, weight: 0.8 });
+  for (const [x, dir] of [[a, 1], [b, -1]]) {
+    sheet.stroke([at(x + dir * 0.1 * k, 0.03 * k), at(x, 0), at(x + dir * 0.1 * k, -0.03 * k)], 'note', { ...opt, from: 0.35, to: 0.5 });
+    if (hasEnds) sheet.stroke([at(x, -0.09 * k), at(x, 0.09 * k)], 'note', { ...opt, from: 0.3, to: 0.4, weight: 0.7 });
+  }
+  sheet.text(label, 0.15 * k, (x, y) => at((a + b) / 2 + x, y + 0.045 * k), opt);
+}
+
+const NOTES = {
+  width: (sheet, m, opt) => dimension(sheet, (x, y) => m(x, 1.95 + y, -0.12), -0.93, 0.93, '1860', opt),
+  height: (sheet, m, opt) => dimension(sheet, (x, y) => m(0.84 - y, x, -0.12), 0.05, CAP_V[0] - 0.05, '2250', opt),
+  spacing: (sheet, m) => dimension(sheet, (x, y) => m(-0.93, 1.25 + y, x), 0.12, BAY - 0.12, '2400', { ref: 0.6 }),
+  // 線路の右脇の床に置く、奥行き。床に寝かせた数字は潰れて読めないので、こちら向きに立てる
+  depth(sheet, m, opt) {
+    dimension(sheet, (x, y) => m(0.72 - y, 0.1, x), 0.05, BAY - 0.05, '', opt, 1.6);
+    sheet.text('2400', 0.15, (x, y) => m(0.88 + x, 0.2 + y, BAY / 2), opt);
+  },
+  // 柱の傾き。足元から引いた水平の線と柱の間の弧。左はランタンと重なるので、右の柱に付ける
+  angle(sheet, m) {
+    const at = (r, a) => m(POST_U[0] - 0.12 - r * Math.cos(a), 0.04 + r * Math.sin(a), -0.12);
+    sheet.stroke([at(0, 0), at(0.75, 0)], 'note', { to: 0.3, weight: 0.8 });
+    sheet.stroke(Array.from({ length: 9 }, (_, i) => at(0.6, i / 8 * 1.48)), 'note', { from: 0.3, to: 0.5 });
+    sheet.text('85°', 0.13, (x, y) => m(0.5 + x, 0.62 + y, -0.12));
+  },
+  // 部品番号。梁から引き出した線の先の丸
+  balloon(sheet, m) {
+    const side = randSign(), u = side * 0.45, v = 1.72, r = 0.13;
+    sheet.stroke([m(side * 0.75, CAP_V[0] + 0.1, -0.11), m(u + side * r * 0.7, v + r * 0.7, -0.12)], 'note', { to: 0.3 });
+    sheet.stroke(circle(r, (x, y) => m(u + x, v + y, -0.12), 16), 'note', { from: 0.3, to: 0.5 });
+    sheet.text(String(randIntIn([1, 99])), 0.12, (x, y) => m(u + x, v - 0.06 + y, -0.12));
+  },
+  // 坑口からの距離
+  station: (sheet, m) => sheet.text(`L=${Math.round(plan.index * BAY)}`, 0.13, (x, y) => m(x, CAP_V[0] + 0.045 + y, -POST_SIZE / 2 - 0.01)),
+};
+
+// 縦穴の、動かない部分。w は縦穴の手前の端から
+function shaftWalls(sheet, m) {
+  const { half, tall, level, frame: n, fade, wheelV } = SHAFT, depth = n * BAY, middle = SHAFT.center * BAY, h = 0.11;
+  // 左右・上下・奥行きのどれかに沿って a から b へ渡す角材
+  const bar = (a, b, opt) => {
+    const [i, j] = [0, 1, 2].filter((k) => a[k] === b[k]);   // 太さの方向
+    const end = (p) => [[-h, -h], [h, -h], [h, h], [-h, h]].map(([x, y]) => m(...p.map((c, k) => c + (k === i ? x : k === j ? y : 0))));
+    sheet.beam([...end(a), ...end(b)], 'timber', opt);
+  };
+  const thin = { thin: true, weight: 0.75 };   // 主役の滑車とかごを引き立てるため、骨組みは手前の柱と梁だけを角材に描く
+  // 柱。線路の高さから上と下へ伸びる
+  for (const w of [0, depth / 3, depth * 2 / 3, depth]) for (const u of [-half, half]) for (const dir of [-1, 1]) {
+    bar([u, 0, w], [u, dir * (tall - rand(0, 1.5)), w], w ? thin : {});
+  }
+  // 壁を囲む梁。左右は奥で薄れて消える。手前の線路のすぐ上だけは、滑車を隠さないよう空ける
+  const sides = [[0, depth, 1], ...fade.map((density, k) => [depth + k * BAY, depth + (k + 1) * BAY, density])];
+  for (let i = -4; i <= 4; i++) {
+    const v = i * level - 0.45, ref = Math.abs(i) * 0.7;
+    for (const [w0, w1, density] of sides) for (const u of [-half, half]) bar([u, v, w0], [u, v, w1], { ref, ...thin, density });
+    bar([-half, v, depth], [half, v, depth], { ref, ...thin });
+    if (i !== 1) bar([-half, v, 0], [half, v, 0], { ref });
+  }
+  // 滑車の軸を受ける梁と、かごの両脇の案内
+  for (const dw of [-0.4, 0.4]) bar([-half, wheelV, middle + dw], [half, wheelV, middle + dw], thin);
+  for (const side of [-1, 1]) for (const du of [-0.8, 0.8]) for (const dw of [-0.05, 0.05]) {
+    const u = side * SHAFT.wheelR + du, w = middle + dw;
+    sheet.stroke([m(u, -tall, w), m(u, wheelV, w)], 'rock');
+  }
+  // 橋を支える、壁から壁への梁
+  for (let k = 1; k < n; k++) bar([-half, -0.45, k * BAY], [half, -0.45, k * BAY], { ref: k * BAY * 0.5, ...thin });
+  // かごへの渡し板
+  for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {
+    const w = middle - 0.72 + i * 0.48, at = (u, dw) => m(side * u, 0.02, w + dw);
+    const c = [at(0.7, 0.01), at(1.4, 0.01), at(1.4, 0.47), at(0.7, 0.47)];
+    sheet.quad(...c, w);
+    c.forEach((p, k) => sheet.edge(p, c[(k + 1) % 4], 'tie', { ref: w }));
+  }
+  // 左右の壁の、岩を表す斜線
+  for (const side of [-1, 1]) for (let i = 0; i < 7; i++) {
+    const at = (x, v) => m(side * (half + h), v, x * depth);
+    const x = Math.random() < 0.5 ? rand(0.03, 0.22) : rand(0.68, 0.88), v = rand(-9, 10), size = rand(0.4, 0.9);
+    for (let k = 0; k < 3; k++) sheet.stroke([at(x + k * 0.025, v), at(x + k * 0.025 + size * 0.06, v + size)], 'rock', { from: k * 0.3, to: k * 0.3 + 0.3, weight: 0.7 });
+  }
+  dimension(sheet, (x, y) => m(x, 6.1 + y, 0), -half + 0.15, half - 0.15, '9000', { ref: -5 }, 2);   // 梁と滑車の間
+  dimension(sheet, (x, y) => m(half - 0.5 - y, x, 0), -0.3, 6.6, '7200', { ref: -5 }, 2);   // 手前の上下の梁の間
+}
+
+// 昇り降りするかご、綱、滑車。座標は縦穴の中央の線路の高さから
+function createHoist(base) {
+  const { wheelR: R, wheelV, hook } = SHAFT;
+  const make = (draw) => { const sheet = new Sheet(...SHAFT.draw); draw(sheet); return sheet.build(base); };
+  const at = (...p) => p;
+  const cage = (hasNote) => make((sheet) => {
+    const a = 0.7, t = 0.04, top = 2.1;
+    for (const x of [-a, a]) for (const z of [-a, a]) sheet.edge([x, 0, z], [x, top, z], 'timber');
+    for (const y of [0, top]) sheet.box(at, [-a - t, a + t], [y - 0.05, y + 0.05], [a + t, -a - t], 'timber');
+    for (const x of [-a, a]) for (const [p, q] of [[-a, a], [a, -a]]) sheet.edge([x, 0.1, p], [x, top - 0.1, q], 'rock');
+    for (const z of [-a, a]) sheet.edge([-a, 1, z], [a, 1, z], 'timber', { weight: 0.7 });
+    for (const x of [-a, a]) sheet.edge([x, top, 0], [0, hook, 0], 'timber');   // 吊り金具
+    sheet.box(at, [-0.42, 0.42], [0.05, 0.58], [0.5, -0.5], 'timber', { weight: 0.8 });   // 積んだ鉱石箱
+    if (hasNote) dimension(sheet, (x, y) => [a + 0.8 - y, x, a], 0, top, '2100', { ref: 14 }, 1.6);   // かごと一緒に動く
+  });
+  const wheel = make((sheet) => {
+    const ring = (r, z) => circle(r, (x, y) => [x, y, z], 32);
+    for (const z of [0.12, -0.12]) {
+      const [outer, inner] = [ring(R, z), ring(R - 0.2, z)];
+      for (const c of [outer, inner, ring(0.32, z)]) sheet.stroke(c, 'timber');
+      sheet.band(outer, inner);
+    }
+    for (let i = 0; i < 8; i++) {
+      const c = Math.cos(i * TAU / 8), k = Math.sin(i * TAU / 8);
+      const at = (r, d) => [r * c - d * k, r * k + d * c, 0.05];
+      for (const d of [-0.06, 0.06]) sheet.stroke([at(0.32, d), at(R - 0.2, d)], 'timber', { weight: 0.8 });
+      sheet.quad(at(0.32, -0.06), at(R - 0.2, -0.06), at(R - 0.2, 0.06), at(0.32, 0.06));
+    }
+  });
+  const rope = () => make((sheet) => sheet.stroke([[0, 0, 0], [0, 1, 0]], 'timber', { weight: 0.8 }));
+  const group = new THREE.Group(), cages = [cage(), cage(true)], ropes = [rope(), rope()];
+  // 滑車の直径。回らないように、滑車とは別に置く。入口の寸法が見終わるころに引く。両端は綱に接するので、端の短い線を省く
+  const diameter = make((sheet) => dimension(sheet, (x, y) => [x, wheelV - R - 0.6 + y, 0], -R, R, '4400', { ref: 14 }, 1.6, false));
+  group.add(...cages, ...ropes, wheel, diameter);
+  wheel.position.y = wheelV;
+  let phase = SHAFT.phase;   // 昇り降りの位相（0〜2π）
+  // 近づいてから動かし、左右のかごがすれ違う所を見せる
+  const update = (dt, gap) => {
+    if (gap < SHAFT.startAt) phase = (phase + dt * TAU / SHAFT.period) % TAU;
+    const swing = -Math.cos(phase) * SHAFT.cageTravel;
+    [-1, 1].forEach((side, i) => {
+      const y = SHAFT.cageMid - side * swing;
+      cages[i].position.set(side * R, y, 0);
+      ropes[i].position.set(side * R, y + hook, 0);
+      ropes[i].scale.y = wheelV - y - hook;
+    });
+    wheel.rotation.z = -swing / R;
+  };
+  return { group, update };
+}
+
+// 橋を支える門型の枠。脚は、線路の陰に隠れないよう外へ大きく開く。筋交いは 1 本だけ渡す
+function trestles(sheet, m, level, foot) {
+  sheet.paint('wood');
+  for (let k = 1; k < VISTA.bays; k += 2) {
+    const side = k % 4 === 1 ? 1 : -1;   // 筋交いの向きは交互
+    const at = (x, y, z) => m(x, y, k * BAY + z);
+    const bar = (low, head, h) => sheet.box((x, y, z) => at(mix(low, head, y) + x, mix(level, -0.4, y), z), [-h, h], [0, 1], [-h, h], 'timber', { back: true });
+    bar(-foot, -1.1, 0.12);
+    bar(foot, 1.1, 0.12);
+    bar(-0.9 * foot * side, 1.1 * side, 0.07);
+    sheet.box(at, [-1.35, 1.35], [-0.5, -0.32], [-0.12, 0.12], 'timber', { back: true });
+  }
+}
+
+// 地底湖の空洞。手前の壁は描かない。水面は面にせず、上下を逆さにした空洞を水の下に置いて、映り込みに見せる
+function lakeWalls(sheet, m) {
+  const { level, shape, rough, spread } = LAKE, depth = VISTA.bays * BAY, last = shape.length * 2 - 2, end = spread.length - 1;
+  const rings = spread.map((k, i) => [rockRing(shape, rough).map(([u, v]) => [u * k, v]), i / end * depth]);
+  for (const flip of [1, -1]) {
+    const at = (u, v, w) => m(u, level + v * flip, w);
+    const paint = (i) => sheet.paint(flip > 0 ? 'rock' : 'lake', Math.min(i, last - 1 - i));
+    // 映り込みの線は、手前の水の断面が覆うまで引かない
+    const opt = flip > 0 ? {} : { ref: 7, density: 0.6 };
+    rings.forEach(([ring, w], r) => {
+      if (r || flip > 0) sheet.stroke(ring.map((p) => at(...p, w)), r ? 'rock' : 'timber', opt);
+      if (r === end) return;
+      const [next, wn] = rings[r + 1];
+      ring.forEach((p, i) => {
+        sheet.stroke([at(...p, w), at(...next[i], wn)], i % last ? 'rock' : 'timber', { ...opt, weight: 0.7 });
+        if (i === last) return;
+        paint(i);
+        sheet.quad(at(...p, w), at(...ring[i + 1], w), at(...next[i + 1], wn), at(...next[i], wn));
+      });
+    });
+    // 奥の壁。地層を水平に重ね、次の坑道の口（左右は gap、上は top まで）だけを空ける
+    const wall = rings[end][0].map((p) => at(...p, depth)), gap = 1.75, top = shape[2][1];
+    const rect = (v0, v1) => sheet.quad(at(-gap, v0, depth), at(gap, v0, depth), at(gap, v1, depth), at(-gap, v1, depth));
+    for (let i = 0; i < last / 2; i++) {
+      const v0 = shape[i][1], v1 = shape[i + 1][1], left = at(-gap, v0, depth), right = at(gap, v0, depth);
+      paint(i);
+      sheet.quad(wall[i], wall[i + 1], at(-gap, v1, depth), left);
+      sheet.quad(wall[last - i], wall[last - i - 1], at(gap, v1, depth), right);
+      if (i !== 1) rect(v0, i ? v1 : -level);
+      if (i === 1) for (const line of [[wall[1], left], [wall[last - 1], right]]) sheet.stroke(line, 'rock', opt);
+      if (i > 1) sheet.stroke([wall[i], left, right, wall[last - i]], 'rock', opt);
+    }
+    // 口の周り。岩肌の断面と、空けた四角の間を埋める。映り込みでは口も塞ぐ
+    paint(1);
+    if (flip < 0) rect(-level, top);
+    else sheet.band(plan.ring.map(([u, v]) => m(u, v, depth)), plan.ring.map(([u, v], i) => at(i > 3 && i < 7 ? u : Math.sign(u) * gap, i < 3 || i > 7 ? v - level : top, depth)));
+  }
+  // 手前の水の断面と、逆さの空洞を隠す紙
+  const front = (a, b, v, w) => [[a, 0], [b, 0], [b, v], [a, v], [a, 0]].map(([u, y]) => m(u, level + y, w));
+  sheet.paint();
+  sheet.fan(front(-18, 18, -13, 0.02));
+  sheet.paint('lake', 2);
+  const water = front(rings[0][0][0][0], rings[0][0][last][0], -1.2, 0);
+  sheet.fan(water);
+  sheet.stroke(water, 'timber');
+  // 水面から出る岩
+  sheet.paint('rock');
+  for (let i = 0; i < LAKE.rocks; i++) {
+    const u = randSign() * rand(4.5, 9), w = rand(0.1, 0.9) * depth, r = rand(0.6, 1.5);
+    const foot = circle(1, (x, y) => { const k = r * rand(0.75, 1.25); return m(u + x * k, level, w + y * k); }, 6);
+    foot[6] = foot[0];
+    const top = m(u + r * rand(-0.4, 0.4), level + r * rand(0.5, 0.9), w);
+    sheet.fan([top, ...foot]);
+    for (let n = 0; n < 6; n++) sheet.stroke([foot[n], top], 'rock');
+    sheet.stroke(foot, 'rock', { weight: 1.2 });
+  }
+  trestles(sheet, m, level, 3);
+}
+
+// 水面に広がっては消える波紋。1 つずつ引き始める距離を動かして、引いたり戻したりする
+function createRipples() {
+  const group = new THREE.Group(), [at, span] = PEN.detail;
+  const ripples = Array.from({ length: LAKE.ripples }, (_, i) => {
+    const sheet = new Sheet(), base = { value: 1e3 };
+    sheet.stroke(circle(1, (x, y) => [x, 0, y], 20), 'detail');
+    const ring = sheet.build(base);
+    ring.position.set(randSign() * rand(3.8, 8), LAKE.level, rand(-0.45, 0.45) * VISTA.bays * BAY);
+    group.add(ring);
+    return { ring, base, phase: i / LAKE.ripples };
+  });
+  const update = (dt, gap) => {
+    for (const ripple of ripples) {
+      const t = ripple.phase = (ripple.phase + dt / LAKE.period) % 1;
+      ripple.base.value = at - (gap < 10 ? span * Math.min(t * 3, (1 - t) * 3, 1) : 0);
+      ripple.ring.scale.setScalar(0.3 + 1.1 * t);
+    }
+  };
+  return { group, update };
+}
+
+// ほかの路線の橋と、その上を走るトロッコ。橋ごとに、橋の中央を原点、渡る向きを z とした座標で描く
+function createTrams(base) {
+  const { level, bridges, piers } = HALL, group = new THREE.Group();
+  const thin = { thin: true, weight: 0.8 };
+  const trams = bridges.map(({ at: [height, depth], length, yaw, meet, pace }) => {
+    const at = (...p) => p, half = length / 2, span = new Sheet(...VISTA.draw);
+    span.paint('wood');
+    for (const x of [-0.5, 0.5]) span.box(at, [x - 0.1, x + 0.1], [-0.4, -0.05], [-half, half], 'timber', thin);
+    for (let z = -half; z < half; z += 0.7) span.box(at, [-0.75, 0.75], [-0.05, 0.05], [z, z + 0.2], 'tie', thin);
+    // 橋脚と、隣の橋脚との間の X の筋交い。筋交いは下をくぐる中央を空け、1 つおきに入れる
+    for (const end of [-1, 1]) {
+      for (let z = piers / 2; z < half; z += piers) for (const side of [-1, 1]) {
+        span.box((x, y, w) => [side * mix(1.3, 0.55, y) + x, mix(level - height, -0.4, y), end * z + w], [-0.12, 0.12], [0, 1], [-0.12, 0.12], 'timber', thin);
+      }
+      for (let z = piers / 2; z + piers < half; z += piers * 2) for (const [from, to] of [[-0.5, -8], [-8, -0.5]]) {
+        span.box((x, y, t) => [x, mix(from, to, t) + y, end * (z + piers * t)], [-0.07, 0.07], [-0.07, 0.07], [0, 1], 'timber', thin);
+      }
+    }
+    span.paint('rust');
+    for (const x of [-GAUGE, GAUGE]) span.box(at, [x - 0.04, x + 0.04], [0.05, 0.2], [-half, half], 'timber', thin);
+
+    // トロッコは、鉱石を積んだ箱と車輪だけの簡単な形にする
+    const sheet = new Sheet(...VISTA.draw);
+    const tub = (y, x, z) => [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z]];
+    const rim = tub(1.15, 0.6, 0.9), top = [0.1, 1.6, 0];
+    sheet.paint('iron');
+    sheet.beam([...tub(0.45, 0.42, 0.65), ...rim], 'timber');
+    sheet.paint('rust');
+    for (const x of [-GAUGE - 0.08, GAUGE + 0.08]) for (const z of [-0.45, 0.45]) {
+      const wheel = circle(0.2, (p, q) => [x, 0.38 + p, z + q]);
+      sheet.fan(wheel);
+      sheet.stroke(wheel, 'timber');
+    }
+    sheet.paint('stone', randInt(3));
+    sheet.fan([top, ...rim, rim[0]]);
+    for (const p of rim) sheet.stroke([p, top], 'rock');
+
+    const bridge = new THREE.Group(), tram = sheet.build(base);
+    bridge.position.set(0, height, VISTA.center * BAY - depth);
+    bridge.rotation.y = yaw;
+    bridge.add(span.build(base), tram);
+    group.add(bridge);
+    return { tram, half, meet, pace };
+  });
+  const update = (dt, gap) => {
+    for (const { tram, half, meet, pace } of trams) {
+      tram.position.z = -(gap + meet) * pace;
+      tram.visible = Math.abs(tram.position.z) < half;
+    }
+  };
+  return { group, update };
+}
+
+// 余白の先の広い場所。walls は動かない部分を描き、create は動く部分の { group, update } を返す
+const VISTAS = {
+  lake: { ...VISTA, ...LAKE, walls: lakeWalls, create: createRipples },
+  shaft: { ...VISTA, ...SHAFT, walls: shaftWalls, create: createHoist },
+  hall: { ...VISTA, ...HALL, walls: (sheet, m) => trestles(sheet, m, HALL.level / 2, 5.3), create: createTrams },
+};
+
+// 余白を抜けて n 番目の区間の、引き始めのずれと距離の上限（Sheet に渡す）。奥の枠も手前の枠と同じころに引く
+function rushStyle(n) {
+  const early = Math.min(n * RUSH.gather, RUSH.bays * RUSH.gather - (n - RUSH.bays) * RUSH.relax);
+  return early >= 0 ? [(RUSH.hold - early) * BAY, RUSH.reach] : [];
+}
+
+// 次の分かれ道を数え、手前でコースを整える。まっすぐ近づき、分かれる所から片側へ曲がる。余白の直前と直後は避けて先へ延ばす
+function stepFork() {
+  const n = --plan.fork;
+  if (n === 6 && (plan.blank < FORK.room || plan.rush < 12)) plan.fork++;
+  else if (n === 6) Object.assign(path, { turn: 0, pitch: SLOPE, straight: true, left: Infinity });
+  else if (n === 2) {
+    const { yaw } = path.points.at(-1);
+    plan.forkSide = Math.abs(yaw) > 0.3 ? -Math.sign(yaw) : randSign();
+    Object.assign(path, { turn: plan.forkSide / FORK.radius, straight: false, left: Math.round(5 * BAY / STEP) });
+  } else if (n === 0) plan.forkFrom = poseAt(plan.index * BAY);
+}
+
+// 転轍機。線路の右脇の台座に立つレバーと、丸い標識。レバーは進む側へ倒れている
+function switchStand(sheet, m, side) {
+  sheet.paint('rust');
+  // 小さくて見落としやすいので、坑木より 5 m 早く引き、遠いうちに形を見せる
+  const u = 0.88, w = 0.9, opt = { ref: w - 5 }, top = [u + side * 0.2, 0.95];
+  sheet.box((x, y, z) => m(u + x, y, w + z), [-0.12, 0.12], [0, 0.2], [-0.12, 0.12], 'timber', { ...opt, back: true });
+  for (const d of [-0.02, 0.02]) sheet.stroke([m(u + d, 0.2, w), m(top[0] + d, top[1], w)], 'timber', opt);
+  const disc = circle(0.12, (x, y) => m(top[0] + x, top[1] + 0.12 + y, w), 20);
+  sheet.stroke(disc, 'timber', opt);
+  sheet.fan(disc, w);
+  sheet.stroke([m(u - 0.12, 0.1, w), m(-GAUGE, 0.1, w)], 'timber', { ...opt, weight: 0.7 });   // 線路を動かす棒
+}
+
+// 分かれ道の区間。進まない側は、進む側を左右に鏡写しにした形
+function forkBay(m) {
+  const sheet = new Sheet(), side = plan.forkSide, { pos, right } = plan.forkFrom;
+  const here = poseAt(plan.index * BAY).pos;
+  const across = (p) => p.reduce((sum, c, i) => sum + (here[i] + c - pos[i]) * right[i], 0);   // 分かれる前の線路の中心からの、右への距離
+  const other = (u, v, w) => { const p = m(u, v, w), d = across(p) * 2; return p.map((c, i) => c - right[i] * d); };
+  const near = plan.ring, far = plan.ring = rockRing();
+  const isSplit = Math.abs(across([0, 0, 0])) > FORK.split;
+
+  if (!isSplit) {
+    // 左右の壁が、それぞれの線路に沿って離れていく、幅の広い坑道
+    const wide = (u, v, w) => mix3(other(-u, v, w), m(u, v, w), clamp(0.5 + side * u / 0.8, 0, 1));
+    // 枕木は、線路が重なる間だけ両方をまたぐ長い物にし、離れたら線路ごとに分ける
+    const isApart = Math.abs(across(m(0, 0, BAY / 2))) > 0.6;
+    track(sheet, m, isApart ? m : wide);
+    if (plan.fork < 0) track(sheet, other, isApart ? other : null);
+    else switchStand(sheet, m, side);
+    timberSet(sheet, wide);
+    beamSeam(sheet, wide, near);
+    rockWall(sheet, wide, near, far);
+    return sheet;
+  }
+  if (!plan.branch) {
+    plan.branch = FORK.branch;
+    // 2 つの坑口の輪郭と、その間の岩
+    mouth(sheet, m, near);
+    mouth(sheet, other, near);
+    sheet.paint('rock');
+    const half = (near.length - 1) / 2, from = side > 0 ? 0 : half;
+    for (let i = from; i < from + half; i++) sheet.quad(m(...near[i], 0), m(...near[i + 1], 0), other(...near[i + 1], 0), other(...near[i], 0));
+  }
+  for (const at of [other, m]) {   // 進む側を後にし、次の区間へ続く岩肌（plan.middle）を残す
+    track(sheet, at);
+    timberSet(sheet, at);
+    rockWall(sheet, at, near, far);
+  }
+  if (--plan.branch === 0) plan.fork = randIntIn(FORK.every);
+  return sheet;
+}
+
+// 坑道の区間
+function tunnelBay(m) {
+  const { timber, walls, notes, pick: pickColor } = SCENES[sceneIndex];
+  const isExit = plan.rush === 0;   // 余白を抜けた所。切り口に必ず枠を立てる
+  const hasTimber = isExit || plan.index % timber === 0;
+  if (--plan.decorLeft <= 0) {
+    plan.decor = plan.decor === 'none' ? pick(walls) : 'none';
+    plan.decorLeft = randIntIn(DECOR[plan.decor]);
+    plan.decorTint = randInt(3);
+  }
+
+  const sheet = new Sheet(...rushStyle(plan.rush++));
+  const near = plan.ring, far = plan.ring = rockRing();
+  let part = null;   // 選択する部品
+  if (pickColor && hasTimber && --plan.pick <= 0) {
+    part = pick(['timber', 'track']);
+    plan.pick = randIntIn(PICK.every);
+  }
+  sheet.picked = part === 'track';
+  track(sheet, m);
+  // 選択した部品の寸法。緑になるころに出し始める
+  sheet.picked = !!part;
+  if (part) NOTES[part === 'track' ? 'depth' : pick(['width', 'height'])](sheet, m, { ref: -3 });
+  if (hasTimber) {
+    sheet.picked = part === 'timber';
+    timberSet(sheet, m);
+    sheet.picked = false;
+    beamSeam(sheet, m, near);
+  }
+  if (isExit) mouth(sheet, m, near);
+  rockWall(sheet, m, near, far);
+  ({ planks, braces, pipe, fossils, vein, crystals })[plan.decor]?.(sheet, m, near);
+  if (Math.random() < CRATE_CHANCE) crate(sheet, m, randSign());
+  if (--plan.note <= 0 && hasTimber && notes.length) {
+    // 筋交いのある枠では、梁の下に置く注記を避ける
+    NOTES[pick(notes.filter((k) => plan.decor !== 'braces' || (k !== 'width' && k !== 'balloon')))](sheet, m);
+    plan.note = randIntIn(NOTE_BAYS);
+  }
+  return sheet;
+}
+
+// 次の区間（枠 1 つと、その先の枠までの間）を作る
+function addBay() {
+  const s0 = plan.index * BAY;
+  extendPath(s0 + BAY * 2);
+  const origin = poseAt(s0).pos;
+  const poses = new Map();   // 区間の中の曲がりに沿わせる。同じ w は使い回す
+  const m = (u, v, w) => {
+    if (!poses.has(w)) poses.set(w, poseAt(s0 + w));
+    const { pos, right, up } = poses.get(w);
+    return [0, 1, 2].map((i) => pos[i] - origin[i] + right[i] * u + up[i] * v);
+  };
+
+  let sheet;
+  const place = VISTAS[SCENES[sceneIndex].vista], vista = plan.vista === place.bays && place;   // vista は広い場所の初めの区間だけ。全体はここで作る
+  if (plan.vista > 0) {
+    sheet = new Sheet(...place.draw);
+    track(sheet, m);
+    sheet.paint('wood');
+    for (const side of [-1, 1]) sheet.box((du, v, w) => m(side * 0.5 + du, v, w), [-0.09, 0.09], [-0.32, -0.02], [0, BAY], 'timber');   // 橋の桁
+    if (vista) {
+      extendPath(s0 + BAY * (vista.bays + 1));
+      vista.walls(sheet, m);
+    }
+    plan.vista--;
+  } else if (--plan.blank > 0) {
+    stepFork();
+    sheet = plan.fork > 0 ? tunnelBay(m) : forkBay(m);
+  } else {
+    sheet = new Sheet();
+    track(sheet, m);
+    if (plan.blank === 0) { timberSet(sheet, m); beamSeam(sheet, m, plan.ring); mouth(sheet, m, plan.ring); }   // 坑道の切り口に、枠を立てる
+    plan.middle = null;
+    // 余白に入ったら、その先の広い場所を抜けるまで、まっすぐ水平に進む
+    if (plan.blank === -1) Object.assign(path, { turn: 0, pitch: 0, straight: true, left: Math.round((BLANK.length + place.bays) * BAY / STEP) });
+    if (plan.blank === 1 - BLANK.length) {
+      plan.blank = randIntIn(BLANK.every);
+      plan.rush = 0;
+      if (plan.vistaNext) plan.vista = place.bays;
+      plan.vistaNext = !plan.vistaNext;
+    }
+  }
+
+  if (plan.pipeEnd === plan.index) pipeEnd(sheet, m);   // 前の区間で配管が終わった
+
+  const base = { value: 0 };
+  const group = sheet.build(base);
+  const bay = { s0, origin, group, base, end: s0 + BAY * (vista ? vista.bays + 1 : 2) };
+  if (vista) {
+    const middle = poseAt(s0 + vista.center * BAY);
+    bay.vista = vista.create(base);
+    bay.vista.group.position.set(...middle.pos.map((p, i) => p - origin[i]));
+    orient(bay.vista.group, middle);
+    group.add(bay.vista.group);
+  }
+  scene.add(group);
+  bays.push(bay);
+  plan.index++;
+}
+
+// 前方に区間を足し、通り過ぎた区間を片付ける
+function updateBays() {
+  while (plan.index * BAY < cartS + VIEW_DIST) addBay();
+  while (bays[0].end < cartS) disposeGroup(bays.shift().group);
+  const keep = Math.floor(cartS / STEP) - 20 - path.first;
+  if (keep > 100) { path.points.splice(0, keep); path.first += keep; }
+}
+
+// ---- トロッコ ----
+// 前の縁と、そこに吊ったランタン。目の前にあるので、初めから引いてある
+function createCart() {
+  const group = new THREE.Group();
+  const m = (u, v, w) => [u, v, -w];
+  const body = new Sheet();
+  body.paint('iron');
+  const bar = (u, v, w, opt) => body.box(m, u, v, w, 'fixed', opt);
+  bar([-0.52, 0.52], [0.93, 0.98], [1.02, 1.08]);
+  for (const side of [-1, 1]) {
+    bar([side * 0.52, side * 0.46], [0.93, 0.98], [-0.4, 1.02]);
+    body.quad(m(side * 0.48, 0.3, -0.4), m(side * 0.48, 0.93, -0.4), m(side * 0.48, 0.93, 1.05), m(side * 0.48, 0.3, 1.05));
+  }
+  body.quad(m(-0.5, 0.3, 1.04), m(0.5, 0.3, 1.04), m(0.5, 0.93, 1.04), m(-0.5, 0.93, 1.04));
+  for (let i = 0; i < 7; i++) {   // 縁の鋲
+    const u = -0.42 + i * 0.14;
+    body.stroke(circle(0.011, (x, y) => m(u + x, 0.955 + y, 1.015)), 'fixed', { weight: 0.5 });
+  }
+  // ランタンを吊る腕
+  bar([-0.42, -0.395], [0.98, 1.34], [1.04, 1.065], { weight: 0.7 });
+  bar([-0.42, -0.27], [1.34, 1.36], [1.04, 1.065], { weight: 0.7 });
+  group.add(body.build());
+
+  const lantern = new Sheet();
+  // 半径と高さの並び（上から、吊り輪の下・笠・ガラス・油入れ）
+  const profile = [[0.012, -0.05], [0.022, -0.075], [0.055, -0.1], [0.034, -0.108], [0.04, -0.15], [0.034, -0.2], [0.05, -0.208], [0.05, -0.245]];
+  const rings = profile.map(([r, v]) => circle(r, (x, z) => [x, v, z]));
+  rings.forEach((c, i) => {
+    lantern.stroke(c, 'fixed', { weight: i === 4 ? 0.3 : 0.6 });
+    lantern.paint(i === 4 || i === 5 ? 'flame' : 'iron');   // ガラスと、それ以外
+    if (i) for (let k = 0; k < 8; k++) {
+      lantern.quad(rings[i - 1][k], rings[i - 1][k + 1], c[k + 1], c[k]);
+      if (k % 2 === 0) lantern.stroke([rings[i - 1][k], c[k]], 'fixed', { weight: 0.45 });
+    }
+  });
+  lantern.stroke([[0, 0, 0], [0.02, -0.02, 0], [0.012, -0.05, 0], [-0.012, -0.05, 0], [-0.02, -0.02, 0], [0, 0, 0]], 'fixed', { weight: 0.6 });
+  const hanging = lantern.build();
+  hanging.position.set(-0.28, 1.34, -1.052);
+  group.add(hanging);
+  scene.add(group);
+  return { group, hanging };
+}
+
+// ---- 図面の枠 ----
+// 枠と、右下に置く物。シーンか画面の大きさが変わるたびに作り直す
+function createBorder() {
+  const sheet = new Sheet();
+  const shape = camera.aspect < 1 ? 'tall' : 'wide', X = camera.aspect;
+  const line = (points, weight, density) => sheet.stroke(points.map(([x, y]) => [x, y, 0]), 'fixed', { weight, density });
+  const text = (str, size, x, y, density) => sheet.text(str, size, (tx, ty) => [x + tx, y + ty, 0], { weight: 0.6, density });
+  const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+
+  const { frame } = SCENES[sceneIndex], { outer, inner, band, alpha } = BORDER, k = TITLE_SCALE[shape];
+  // 枠の外は紙で覆い、坑道の線を枠の中に収める
+  const cover = (x0, y0, x1, y1, z = 0) => sheet.quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
+  for (const side of [-1, 1]) {
+    cover(-X - 0.02, side * (1 - inner), X + 0.02, side * 1.02);
+    cover(side * (X - inner), -1, side * (X + 0.02), 1);
+  }
+  line(rect(inner - X, inner - 1, X - inner, 1 - inner), 0.45, alpha);
+  // 枠の 4 辺（上・左・下・右）。[区画の数, 区画の番号と、内側の枠線から外への距離を座標に直す関数, 区画の名前]
+  const [cols, rows] = ZONES[shape];
+  const sides = [1, -1].flatMap((side) => [
+    [cols, (t, d) => [mix(inner - X, X - inner, t / cols), side * (1 - inner + d)], '12345678'],
+    [rows, (t, d) => [side * (inner - X - d), mix(1 - inner, inner - 1, t / rows)], 'ABCDEF'],
+  ]);
+  if (frame === 'zones') {
+    const width = inner - outer, size = 0.034;
+    line(rect(outer - X, outer - 1, X - outer, 1 - outer), 0.3, alpha);
+    for (const [count, at, names] of sides) for (let i = 0; i < count; i++) {
+      if (i) line([at(i, 0), at(i, width)], 0.3, alpha);
+      const [cx, cy] = at(i + 0.5, width / 2);
+      text(names[i], size, cx, cy - size / 2, alpha);
+    }
+    // 表題欄。幅、高さ、段の境の高さ、下の段の仕切り
+    const [w, h, mid, split] = [0.5, 0.2, 0.085, 0.27].map((v) => v * k);
+    const x0 = X - inner - w, y0 = inner - 1;
+    cover(x0, y0, x0 + w, y0 + h);
+    line(rect(x0, y0, x0 + w, y0 + h), 0.6);
+    line([[x0, y0 + mid], [x0 + w, y0 + mid]], 0.4);
+    line([[x0 + split, y0], [x0 + split, y0 + mid]], 0.4);
+    text('TUNNEL', 0.055 * k, x0 + w / 2, y0 + mid + 0.03 * k);
+    text('1:50', 0.036 * k, x0 + split / 2, y0 + 0.025 * k);
+    // 第三角法の記号。円すい台を、左に正面、右に横から見た形
+    const cx = x0 + (split + w) / 2, cy = y0 + mid / 2, [R, r, gap] = [0.026, 0.013, 0.045].map((v) => v * k);
+    for (const radius of [R, r]) line(circle(radius, (x, y) => [cx - gap + x, cy + y], 24), 0.4);
+    line([[cx + gap - R, cy - r], [cx + gap + R, cy - R], [cx + gap + R, cy + R], [cx + gap - R, cy + r], [cx + gap - R, cy - r]], 0.4);
+  } else if (frame === 'bands') {
+    // 物差し。幅、高さ、目盛りの帯の位置と太さ
+    const [w, h, pad, bar] = [0.56, 0.13, 0.05, 0.022].map((v) => v * k), x0 = X - inner - w, y0 = inner - 1, step = (w - pad * 2) / 4;
+    cover(x0, y0, x0 + w, y0 + h, 0.001);
+    line(rect(x0, y0, x0 + w, y0 + h), 0.45, alpha);
+    line(rect(x0 + pad, y0 + pad * 0.7, x0 + w - pad, y0 + pad * 0.7 + bar), 0.4);
+    ['0', '5', '10'].forEach((str, n) => text(str, 0.034 * k, x0 + pad + n * step * 2, y0 + pad * 0.7 + bar + 0.016 * k));
+    const out = inner - band;   // 縁の帯の外側の端
+    line(rect(out - X, out - 1, X - out, 1 - out), 0.45, alpha);
+    sheet.paint('band');
+    for (const n of [0, 2]) cover(x0 + pad + n * step, y0 + pad * 0.7, x0 + pad + (n + 1) * step, y0 + pad * 0.7 + bar, 0.002);
+    for (const [count, at] of sides) for (let i = 0; i < count; i++) cover(...at(i, 0), ...at(i + 0.5, band), 0.002);
+  } else {
+    // 上と左のルーラー。区画ごとに数字、その間を 10 等分した目盛り
+    for (const [count, at] of sides.slice(0, 2)) {
+      for (let i = 0; i < count * 10; i++) line([at(i / 10, 0), at(i / 10, i % 10 ? (i % 5 ? 0.014 : 0.026) : 0.05)], 0.3, alpha);
+      for (let i = 0; i < count; i++) text(String(i * 10), 0.026, ...at(i + 0.17, 0.034), alpha);
+    }
+  }
+
+  const group = sheet.build();
+  group.scale.setScalar(BORDER.dist * Math.tan(camera.fov * Math.PI / 360));   // 画面いっぱいに広げる
+  if (frame === 'ruler') {
+    const holder = new THREE.Group();
+    holder.position.set(X - inner - 0.19 * k, inner - 1 + 0.19 * k, 0);
+    holder.scale.set(k, k, 0.05);   // 画面の隅で遠近にひしゃげないよう、奥行きを潰す
+    holder.add(group.userData.axes = createAxes());
+    group.add(holder);
+  }
+  scene.add(group);
+  return group;
+}
+
+// 3D ソフトの画面の隅にある座標軸。3 色の輪で球を表し、中心から同じ色の軸を伸ばす。X は右、Y は奥、Z は上
+const axesTilt = new THREE.Quaternion().setFromAxisAngle(vec([1, 0, 0]), AXES.tilt);
+const axesTurn = new THREE.Quaternion().setFromAxisAngle(vec([0, 1, 0]), AXES.turn);
+function createAxes() {
+  const axes = new THREE.Group(), R = AXES.radius;
+  [(a, x, y) => [a, x, y], (a, x, y) => [x, y, -a], (a, x, y) => [x, a, y]].forEach((at, i) => {   // 軸に沿った長さと、それに直交する 2 方向
+    const sheet = new Sheet();
+    sheet.stroke(circle(R, (x, y) => at(0, x, y), 40), 'fixed', { weight: 0.55 });
+    sheet.stroke([at(0, 0, 0), at(R, 0, 0)], 'fixed', { weight: 0.9 });
+    const part = sheet.build();
+    Object.assign(part.children[1].material.uniforms, {
+      uLine: { value: new THREE.Color().setHex(AXES.colors[i], THREE.LinearSRGBColorSpace) },
+      uPen: { value: vec([1, AXES.line, AXES.line]) },   // 図面の線の太さによらず、見やすい太さにする
+    });
+    axes.add(part);
+  });
+  return axes;
+}
+
+// ---- カメラ ----
+// カメラの向きを決め、目の位置を原点にして、坑道・トロッコ・図面の枠を置く
+function updateCamera(dt) {
+  const here = poseAt(cartS);
+  const ahead = poseAt(cartS + LOOK_AHEAD);
+  // レールの継ぎ目を越えるたびの、すぐ収まる揺れ
+  const since = (cartS + JOLT_AHEAD) % (BAY * RAIL_BAYS);
+  const jolt = JOLT * Math.exp(-since * 1.8) * Math.sin(since * 9) * Math.sqrt(speed / BASE_SPEED);
+
+  const eye = here.pos.map((p, i) => p + here.up[i] * (EYE_V + jolt));
+  // 広い場所に近づくときは、滑車や頭上の橋を見上げる
+  const into = cartS - (bays.find((b) => b.vista)?.s0 ?? Infinity);
+  const [rise, until] = VISTAS[SCENES[sceneIndex].vista].look;
+  const lift = rise * smoothstep(into, -15, -6) * (1 - smoothstep(into, until, until + 8));
+  const look = ahead.pos.map((p, i) => p + ahead.up[i] * (LOOK_V + lift) - eye[i]);
+  camera.up.copy(vec(here.up)).addScaledVector(vec(here.right), here.turn * LEAN);
+  camera.lookAt(vec(look));
+
+  for (const { s0, origin, group, base, vista } of bays) {
+    group.position.set(origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]);
+    base.value = s0 - cartS;
+    vista?.update(dt, base.value);
+  }
+
+  cart.group.position.set(...here.pos.map((p, i) => p - eye[i] + here.up[i] * jolt * 2.2));
+  orient(cart.group, here);
+  // ランタンは、曲がりの外側へ遅れて振れる振り子
+  const force = SWING * Math.tanh(-here.turn * speed * speed * 0.12 / SWING) + jolt * 9;
+  lamp.vel += (-(lamp.angle - force) * 38 - lamp.vel * 1.6) * dt;
+  lamp.angle += lamp.vel * dt;
+  cart.hanging.rotation.z = lamp.angle;
+
+  // 図面の枠は画面に留める
+  border.quaternion.copy(camera.quaternion);
+  border.position.set(0, 0, -BORDER.dist).applyQuaternion(camera.quaternion);
+  border.userData.axes?.quaternion.copy(camera.quaternion).invert().premultiply(axesTilt).multiply(axesTurn);   // 向きは、走り出しの坑道の向きに固定する
+}
+
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+
+// 紙と線を替え、何もない紙から引き始める
+function setScene(index) {
+  sceneIndex = (index + SCENES.length) % SCENES.length;
+  const params = SCENES[sceneIndex];
+  const colors = { uColor: params.paper, uEdge: params.edge, uLine: params.line, uInk: params.ink ?? params.line, uPick: params.pick ?? params.line };
+  for (const key in colors) shared[key].value.setHex(colors[key], THREE.LinearSRGBColorSpace);
+  const values = { uGrain: params.grain, uFold: params.fold, uBleach: params.bleach, uGrid: params.grid, uWash: params.wash, uSolid: params.solid };
+  for (const key in values) shared[key].value = values[key];
+  shared.uPen.value.fromArray(params.pen);
+  resize();   // 紙と図面の枠を描き直す
+  if (cart) disposeGroup(cart.group);
+  cart = createCart();
+
+  for (const { group } of bays) disposeGroup(group);
+  bays = [];
+  path = newPath();
+  plan = newPlan();
+  lamp = { angle: 0, vel: 0 };
+  cartS = 0;
+  intro = 0;
+  sceneNameEl.textContent = params.name;
+}
+
+// ---- 強度 ----
+function setSpeed(value) {
+  speed = clamp(value, MIN_SPEED, MAX_SPEED);
+}
+
+// ---- メインループ ----
+let last = performance.now();
+function tick(now) {
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  // 走り出し。線が前方へ伸びていき、トロッコは少し遅れて動き出す
+  intro = Math.min(1, intro + dt / INTRO_SEC);
+  shared.uIntro.value = smoothstep(intro, 0, 1);
+  cartS += dt * speed * shared.uIntro.value;
+  updateBays();
+  updateCamera(dt);
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  changeScene: () => fadeAndRun(() => setScene(sceneIndex + 1)),
+  intensity: {
+    up: () => setSpeed(speed * SPEED_STEP),
+    down: () => setSpeed(speed / SPEED_STEP),
+    level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
+  },
+  onResize: resize,
+});
+
+// ---- 開始 ----
+setScene(randInt(SCENES.length));
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
