@@ -20,7 +20,7 @@ const FPS = 30;
 const JPEG_QUALITY = 0.95;       // コマの画質（0..1）。PNG は 1 枚数 MB あり、約 500 枚で Chrome の Blob のメモリ上限に達する
 const X264_CRF = 18;             // 動画の画質（小さいほど高画質。0..51）
 const STALL_MS = 180000;         // この時間コマが届かなければ、止まったとみなす
-const LOAD_TRIES = 3;            // 読み込みの失敗（net::ERR_）で撮影が止まったときに、試す回数
+const TRIES = 3;                 // 読み込みの失敗（net::ERR_）か、画面の大きさの変化で撮影が止まったときに、試す回数
 const BLANK_LEVEL = 4;           // 場面の中ほどのコマの最も明るい値（0..255）がこれ未満なら、描けていないと警告する
 const THUMBS_COLS = 4;            // 確認用の画像の列数
 const THUMBS_ROWS = 3;            // 確認用の画像の行数
@@ -48,11 +48,15 @@ const USAGE = `使い方: node tools/video-export.mjs <作品名> [オプショ�
   --out PATH      出力先（既定 <作品名>.mp4）。.png なら、各場面の最後のコマを PNG にする（2 枚以上なら <名前>-1.png のように番号を付け、
                   並べた確認用の画像を <名前>.sheet.jpg に作る）。動画では確認用の画像を <出力先>.thumbs.jpg に作る`;
 
+// 撮影の途中で画面の大きさが変わったときの、エラーの文面の始まり。ページで投げ、撮り直すかの判断に使う
+const SIZE_CHANGED = '撮影の途中で画面の大きさが変わった';
+
 // ---- ページに差し込む処理 ----
 // <body> の直後に置く。common.js のあと、作品のモジュールの前に実行される
 const PRELUDE = `<script>
 (() => {
 ${SEEDED_RANDOM}
+  const openedAt = Date.now();     // 実時間。大きさが変わった時刻を伝えるのに使う
   let now = 0;
   performance.now = () => now;
 
@@ -78,6 +82,12 @@ ${SEEDED_RANDOM}
     if (source.width !== plan.width || source.height !== plan.height) {
       throw new Error('描画先の大きさが違う: ' + source.width + 'x' + source.height);
     }
+    // 大きさは固定してあるが、途中で変わることがある。変わったまま撮り続けないよう、毎コマ確かめる
+    const checkSize = (where) => {
+      if (innerWidth === plan.width && innerHeight === plan.height && source.width === plan.width && source.height === plan.height) return;
+      throw new Error('${SIZE_CHANGED}（' + where + '、' + new Date().toTimeString().slice(0, 8) + '、ページを開いてから ' + ((Date.now() - openedAt) / 1000).toFixed(1) + ' 秒）: 表示領域 '
+        + innerWidth + 'x' + innerHeight + '、canvas ' + source.width + 'x' + source.height + '（指定 ' + plan.width + 'x' + plan.height + '）');
+    };
     const gl = renderer.getContext();
     const px = new Uint8Array(4);
     const advance = () => { now += 1000 / plan.fps; tick(now); };
@@ -118,6 +128,7 @@ ${SEEDED_RANDOM}
       }
       for (let i = 0; i < plan.warmupFrames; i++) {
         advance();
+        checkSize('場面 ' + (sceneIndex + 1) + ' の準備の ' + i + ' コマ目');
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 命令を溜めすぎないよう、GPU の完了を待つ
         if (i % 300 === 299) await post('/__alive');                 // 長い準備の間も、止まっていないと伝える
       }
@@ -127,6 +138,7 @@ ${SEEDED_RANDOM}
         for (const at of plan.at) if (at.frame === frame) evaluate(at.code);
         for (const f of plan.summonFrames) if (f === frame) summon();
         advance();
+        checkSize('場面 ' + (sceneIndex + 1) + ' の ' + i + ' コマ目、通算 ' + frame + ' コマ目');
         if (i === plan.sceneFrames >> 1) level = brightness().max;
         const shot = plan.still ? plan.shotFrames.indexOf(i) : -1;
         if (plan.still && shot < 0) continue;   // 静止画は --shots の時刻（既定は最後）のコマだけ撮る
@@ -457,14 +469,17 @@ async function main() {
   }
 }
 
-// 読み込みの失敗（net::ERR_）は一時的なことが多いので、Chrome から撮り直す
+// 読み込みの失敗（net::ERR_）は一時的なことが多く、画面の大きさの変化も毎回は起きないので、Chrome から撮り直す
 async function mainWithRetry() {
   for (let attempt = 1; ; attempt++) {
     try {
       return await main();
     } catch (e) {
-      if (attempt >= LOAD_TRIES || !e.message.includes('net::ERR_')) throw e;
-      console.error('読み込みに失敗したので撮り直す');
+      const resized = e.message.includes(SIZE_CHANGED);
+      if (attempt >= TRIES || !(resized || e.message.includes('net::ERR_'))) throw e;
+      // 大きさの変化は標準出力に出し、video-compare から見えるようにする
+      if (resized) console.log(`最初から撮り直す: ${e.message}`);
+      else console.error('読み込みに失敗したので撮り直す');
     }
   }
 }

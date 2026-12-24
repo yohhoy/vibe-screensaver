@@ -98,7 +98,9 @@ async function capture(exporter, options, code, out) {
   if (presets) args.push('--presets', presets);
   // --at の時刻は動画の中の秒なので、場面ごとにその始まりの時刻で実行する
   if (code) for (let k = 0; k < sceneCount; k++) args.push('--at', `${k * Number(seconds)}:${code}`);
-  await run(process.execPath, args);   // 読み込みの失敗は video-export が撮り直す
+  // 読み込みの失敗と画面の大きさの変化は video-export が撮り直す。大きさの変化は、原因を調べられるよう知らせる
+  const log = await run(process.execPath, args);
+  for (const line of log.split('\n')) if (line.startsWith('最初から撮り直す')) console.error(line);
 }
 
 // ---- 比べる ----
