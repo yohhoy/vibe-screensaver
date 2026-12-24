@@ -38,6 +38,7 @@ node tools/bench.mjs ripple flume --cool 50           # 作品を名前で選ぶ
 node tools/bench.mjs sandpicture --warmup 90          # 作品の時間を 90 秒進めてから測る
 node tools/bench.mjs ripple --base HEAD --cool 50     # HEAD の版と作業ツリーの版を比べる
 node tools/bench.mjs ripple --scene 2 --cool 50       # シーンのある作品は、その番号のシーンだけを測る
+node tools/bench.mjs leakykit --scene 0 --seek 0.7 --cool 50   # 曲のある作品の、再生中（曲の位置 0.7 から）を測る
 ```
 
 - 必要なものは Node.js（22 以降）、Google Chrome、インターネット接続（Three.js を CDN から読むため）。`--cool` を使うなら [macmon](https://github.com/vladkens/macmon)（`brew install macmon`。sudo は要らない）。npm は使わない。
@@ -46,6 +47,7 @@ node tools/bench.mjs ripple --scene 2 --cool 50       # シーンのある作品
 - `--cool` は、作品ごとに GPU の温度がその値（℃）以下に下がるのを待ってから測る（理由は下の「計測の処理」）。50℃ まで冷めるのには、1 作品あたり 0.5〜6 分かかる。macmon があれば、`--cool` を付けなくても、1 回ごとの GPU の温度とクロックを進捗と `--json` に書く。
 - ツールは測っている間、`caffeinate` で Mac をスリープさせず、画面を点けたままにし、操作中であることを 30 秒ごとに知らせる（操作が無いときの遅い状態を避けるため。下の「計測の処理」）。`--idle` を付けると、スリープを止めるだけにする。MacBook の蓋を閉じるとスリープするので、開けたまま測る。
 - `--warmup` は、測る前に作品の時間を進めておく秒数。砂が積もる sandpicture のように、時間とともに重くなる作品の後半を測るのに使う。進める間も乱数と時計は固定なので、同じ秒数なら毎回同じ状態から測る。基準値の表は `--warmup` なしの値なので、`--warmup` を付けた値とは比べない。
+- `--seek` は、曲のある作品（bolero・leakykit）で曲の位置へ飛び、再生中の状態を測る。付けなければ、再生のアイコンを押す前の状態を測る。位置の数え方は audio-export の `--seek` と同じで、bolero は曲の中の割合（0..1）、leakykit は巡（0 で曲の頭、1.5 で 2 巡目の半ば）。作品の `seekPiece`・`seekSong` で飛び、音は出さずに固定の時計で進めるので、毎回同じ所を測れるが、音を組む JS の時間は入らない。`--warmup` は飛んだあとに進める。基準値の表は `--seek` なしの値。
 - `--base` で、変更前の版と作業ツリーの版を比べる。git のコミットか、控えておいた作品の HTML のパスを渡す（HTML のパスなら `common.js` などは `HEAD` のものを使い、作品を 1 つだけ選ぶ）。その版を一時的な場所に取り出して配信するので、作業ツリーのファイルには触らない。シーンごとに変更前と変更後を交互に測り、行ごとに前後の時間と差を並べ、上の「比べ方」の目安（基準負荷の差 5%、時間の差 3% か周の幅。JS はさらに 0.015ms の下限）で判定する。長く測るなら `--cool` も付ける（途中でクロックが下がると、基準負荷の差で比べられない行が増える）。`--shots` の画像は、名前の末尾に `-base`・`-work` が付く。
 - `--json` で全項目を JSON に書き出す。`--shots` で各シーンの最後のコマを画像に書き出すので、描いた絵に中身があることを確かめる。一色の画像になったら、作品の `tick` が時計を止めたときに描いていない（[DEVELOPMENT.md](../DEVELOPMENT.md) の「方針」）。
 - 測っている間は、ほかに GPU を使う処理（ヘッドレス Chrome での撮影など）を動かさない。

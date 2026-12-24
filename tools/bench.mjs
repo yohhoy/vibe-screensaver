@@ -4,6 +4,7 @@
 //   node tools/bench.mjs --all --cool 50                  # 全作品・全シーン。作品ごとに GPU が 50℃ に冷めるのを待つ
 //   node tools/bench.mjs sandpicture --warmup 90          # 作品を名前で選び、作品の時間を 90 秒進めてから測る
 //   node tools/bench.mjs sandpicture flume --base HEAD    # HEAD の版と作業ツリーの版を交互に測り、差を出す
+//   node tools/bench.mjs leakykit --scene 0 --seek 0.7    # 曲のある作品の、再生中（曲の位置 0.7 から）を測る
 //
 // 引数なしでは測らず、オプションの一覧を出す。
 // 作品の HTML は変更しない。手元の HTTP サーバーで配信するときに、計測用の処理を差し込む。
@@ -47,6 +48,9 @@ const CONDITIONS = [
 // CPU_PAGES はドット絵を CPU で描く作品。GPU の負荷がほとんど無く、GPU の時間は比べられないので、
 // GPU の基準負荷を描かず、一覧と比べ方は JS の時間だけにする（docs/performance.md の「CPU で描く作品」）
 const CPU_PAGES = ['pixelcity', 'flume'];
+// 曲のある作品の、曲の位置 f へ飛ぶ式（--seek）。どちらも再生のアイコンを押す前の状態を終え、音を出さずに曲を進める。
+// f の意味は作品の関数と同じで、audio-export.mjs の --seek とも揃う
+const SEEKS = { bolero: 'seekPiece(f)', leakykit: 'seekSong(f)' };
 const PAGES = PAGE_NAMES.map((page) => ({ page, scenes: Boolean(CHOICES[page]?.scenes) }));
 
 // ---- ページに差し込む処理 ----
@@ -103,7 +107,7 @@ ${SEEDED_RANDOM}
   };
 
   // 作品の「開始」節の最後で呼ばれる
-  window.__benchStart = ({ renderer, tick, select, names }) => {
+  window.__benchStart = ({ renderer, tick, select, names, seek }) => {
     // 計測の設定は、ツールが URL の引数で渡す（measure の URLSearchParams）
     const q = new URLSearchParams(location.search);
     const param = (name) => Number(q.get(name));
@@ -115,6 +119,7 @@ ${SEEDED_RANDOM}
     const stepMs = param('step');
     const cpuIterations = param('cpuIter');
     if (select) select(sceneIndex);
+    if (q.has('seek')) seek(param('seek'));   // シーンを選んだあと、曲の位置へ飛ぶ（--seek）
     const gl = renderer.getContext();
     const px = new Uint8Array(4);
     const readback = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 1 画素読み、GPU の完了を待つ
@@ -247,7 +252,7 @@ function instrument(html, def) {
   // シーンだけを選ぶ（配色は作品が起動時に選んだまま）
   return html
     .replace('<head>', () => `<head>\n${PRELUDE}`)
-    .replace(anchor, () => `window.__benchStart({ renderer, tick, ...${choiceExpressions(def.page)}.scenes });`);
+    .replace(anchor, () => `window.__benchStart({ renderer, tick, ...${choiceExpressions(def.page)}.scenes, seek: ${SEEKS[def.page] ? `(f) => { ${SEEKS[def.page]}; }` : 'null'} });`);
 }
 
 // ---- HTTP サーバー ----
@@ -399,6 +404,7 @@ async function measure(browser, origin, def, sceneIndex, condition, version, opt
     });
     const advance = Math.round(opts.warmup * 1000 / STEP_MS);   // --warmup の秒数を、進めておくコマ数にする
     const q = new URLSearchParams({ seed: SEED, scene: sceneIndex, frames: opts.frames, settle: SETTLE_FRAMES, advance, overhead: OVERHEAD_FRAMES, step: STEP_MS, loadIter: CPU_PAGES.includes(def.page) ? 0 : LOAD_ITERATIONS, cpuIter: CPU_LOAD_ITERATIONS, spin: SPIN_WORKERS });
+    if (opts.seek != null) q.set('seek', opts.seek);
     await cdp.send('Page.navigate', { url: `${origin}/${def.page}.html?${q}` });
     const r = await waitForResult(cdp);
     // 分離していないと JS の時間が 0.1ms 刻みになるので、粗い値を黙って出さずに止める
@@ -517,6 +523,8 @@ const USAGE = `使い方: node tools/bench.mjs (--all | 作品名 …) [オプ�
   --rounds N         全シーンを何周するか（既定 3）
   --frames N         1 回に測るコマ数（既定 450。1 コマは作品の中の時間で 1/30 秒）
   --warmup S         測る前に作品の時間を進めておく秒数（既定 0。時間とともに重くなる作品の後半を測る）
+  --seek F           曲の位置 F へ飛び、再生中の状態を測る（${Object.keys(SEEKS).join('・')} のみ。音は出さない）。F は bolero が曲の中の割合（0..1）、
+                     leakykit が巡（0 で曲の頭、1.5 で 2 巡目の半ば）。--warmup は飛んだあとに進める
   --base 版          比べる版（git のコミットか、作品の HTML のパス）。その版と作業ツリーの版を交互に測り、差の一覧を出す
   --cool C           作品ごとに、GPU の温度が C℃ 以下に下がるのを待ってから測る（macmon が要る。基準値は 50）
   --idle             画面を点けたままにせず、操作中であることも知らせない（操作が無いときの遅い状態を確かめる用）
@@ -538,14 +546,14 @@ function parseNames(v, known, label) {
 
 function parseNumber(k, v, min) {
   const n = Number(v);
-  if (!(n >= min)) throw new UsageError(`${k} は ${min} 以上の数にする`);
+  if (!(n >= min)) throw new UsageError(`${k} は${min === -Infinity ? '' : ` ${min} 以上の`}数にする`);
   return n;
 }
 
 function parseArgs(argv) {
   // 引数なしでは測らない（うっかり全作品の計測を始めないため）。全作品は --all で測る
   if (!argv.length) throw new UsageError('');
-  const opts = { all: false, names: [], rounds: 3, frames: 450, warmup: 0, cool: null, idle: false, scene: null, base: null, conditions: null, json: null, shots: null };
+  const opts = { all: false, names: [], rounds: 3, frames: 450, warmup: 0, cool: null, idle: false, scene: null, seek: null, base: null, conditions: null, json: null, shots: null };
   const known = PAGES.map((p) => p.page);
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -563,6 +571,7 @@ function parseArgs(argv) {
     else if (k === '--warmup') opts.warmup = parseNumber(k, v, 0);
     else if (k === '--cool') opts.cool = parseNumber(k, v, 0);
     else if (k === '--scene') opts.scene = Math.floor(parseNumber(k, v, 0));
+    else if (k === '--seek') opts.seek = parseNumber(k, v, -Infinity);
     else if (k === '--base') opts.base = v;
     else if (k === '--conditions') opts.conditions = parseNames(v, CONDITIONS.map((c) => c.name), '条件');
     else if (k === '--json') opts.json = v;
@@ -571,6 +580,8 @@ function parseArgs(argv) {
   }
   if (opts.all && opts.names.length) throw new UsageError('--all と作品名は一緒に使えない');
   if (!opts.all && !opts.names.length) throw new UsageError('--all か作品名で測る作品を選ぶ');
+  const noSeek = opts.seek == null ? [] : opts.all ? ['--all'] : opts.names.filter((name) => !SEEKS[name]);
+  if (noSeek.length) throw new UsageError(`--seek を使えるのは ${Object.keys(SEEKS).join('・')} だけ: ${noSeek.join(', ')}`);
   const baseIsFile = opts.base && existsSync(path.resolve(opts.base)) && statSync(path.resolve(opts.base)).isFile();
   if (baseIsFile && opts.names.length !== 1) throw new UsageError('--base に HTML のパスを渡すときは、作品を 1 つだけ選ぶ');
   return opts;
@@ -679,7 +690,7 @@ async function main() {
       .map((x) => summarize(x.page, x.sceneIndex, x.condition, x.list));
     const rows = rowsOf(versions.at(-1).label);
     const baseRows = opts.base ? rowsOf('base') : undefined;
-    const output = JSON.stringify({ date: new Date().toISOString(), seed: SEED, frames: opts.frames, warmup: opts.warmup, rounds: opts.rounds, cool: opts.cool ?? undefined, base: opts.base ?? undefined, baseRows, rows }, null, 2);
+    const output = JSON.stringify({ date: new Date().toISOString(), seed: SEED, frames: opts.frames, warmup: opts.warmup, seek: opts.seek ?? undefined, rounds: opts.rounds, cool: opts.cool ?? undefined, base: opts.base ?? undefined, baseRows, rows }, null, 2);
     if (opts.json) await writeFile(opts.json, output);
     console.log(opts.base ? toCompareMarkdown(baseRows, rows) : toMarkdown(rows));
   } finally {
