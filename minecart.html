@@ -240,18 +240,22 @@ const PICK = { every: [8, 14], near: 3.5, far: 12, weight: 2 };   // 選択し�
 const BACK_AT = 6;                // 坑木の裏側の線を引き始める距離。遠くでは手前の面の輪郭だけにする
 const VIEW_DIST = 60;             // 坑道を作っておく距離
 
+// 画面の縦横比（幅 ÷ 高さ）が前の値を下回ると細長い画面として扱い始め、後の値で扱いきる。
+// [ふつう, 細長い] と並べた定数は、その間で前の値から後の値へ移す（bySlim）
+const SLIM = [0.75, 0.46];
+
 // 図面の枠と、右下に置く物（表題欄・物差し・座標軸）。画面に留める。長さは画面の高さの半分を 1 とする
-const BORDER = { outer: 0.035, inner: 0.095, band: 0.028, alpha: 0.5, dist: 0.5 };   // 外と内の枠線の画面の端からの距離、濃淡の帯の幅、枠の濃さ、目からの距離 (m。トロッコより手前)
+const BORDER = { outer: [0.035, 0.018], inner: [0.095, 0.06], band: [0.028, 0.018], alpha: 0.5, dist: 0.5 };   // 外と内の枠線の画面の端からの距離、濃淡の帯の幅（どれも [ふつう, 細長い]）、枠の濃さ、目からの距離 (m。トロッコより手前)
 const ZONES = { wide: [8, 4], tall: [4, 6] };                // 枠の区画の数（横、縦）。縦は英字を振るので 6（F）まで
-const TITLE_SCALE = { wide: 0.8, tall: 1 };                  // 右下に置く物の大きさ（倍率）
+const TITLE_SCALE = { wide: 0.8, tall: [1, 0.8] };           // 右下に置く物の大きさ（倍率）。縦長は [ふつう, 細長い]
 const AXES = { radius: 0.13, line: 3, colors: [0xf0565c, 0x6cc24a, 0x4f94f5], tilt: 0.5, turn: 0.2 };   // 座標軸の輪の半径、太さ 1 の線の CSS ピクセル、X・Y・Z の色、見下ろす角度と、奥と上の軸が重ならないように横へずらす角度 (rad)
 
 // カメラ
 const EYE_V = 1.5;                // 目の高さ
 const LOOK_AHEAD = 5.5;           // 見る所までの距離。この先のレールの上を見る
-const LOOK_V = 1.22;              // 見る所の高さ
+const LOOK_V = [1.22, 1.92];      // 見る所の高さ [ふつう, 細長い]。上げるほど、トロッコの前板が画面の下へ下がる
 const LEAN = 0.7;                 // 曲がりで傾く強さ（曲率あたりの rad）
-const FOV = { wide: 62, tall: 80 };   // 横長・縦長の画面の縦の画角
+const FOV = { wide: 62, tall: [80, 90] };   // 横長・縦長の画面の縦の画角。縦長は [ふつう, 細長い]
 const SWING = 0.4;                // ランタンが曲がりで振れる角度の上限の目安 (rad)。勢いで、これより少し大きく振れる
 const JOLT = 0.012;               // レールの継ぎ目での揺れ
 const JOLT_AHEAD = 2.6;           // 継ぎ目がこの距離まで来たら揺れる。目から見て、継ぎ目がトロッコの縁の下へ隠れる所
@@ -586,9 +590,12 @@ const lineMaterial = (uBase) => new THREE.ShaderMaterial({
   ...LineShader, uniforms: { ...shared, uBase }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
 });
 
+// [ふつうの画面の値, 細長い画面の値] から、いまの画面の値を求める
+const bySlim = ([normal, slim]) => mix(normal, slim, 1 - smoothstep(camera.aspect, SLIM[1], SLIM[0]));
+
 function resize() {
   camera.aspect = innerWidth / innerHeight;
-  camera.fov = camera.aspect < 1 ? FOV.tall : FOV.wide;
+  camera.fov = camera.aspect < 1 ? bySlim(FOV.tall) : FOV.wide;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   renderer.getDrawingBufferSize(shared.uRes.value);
@@ -1930,7 +1937,8 @@ function createBorder() {
   const text = (str, size, x, y, density) => sheet.text(str, size, (tx, ty) => [x + tx, y + ty, 0], { weight: 0.6, density });
   const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
 
-  const { frame } = SCENES[sceneIndex], { outer, inner, band, alpha } = BORDER, k = TITLE_SCALE[shape];
+  const { frame } = SCENES[sceneIndex], { alpha } = BORDER, [outer, inner, band] = [BORDER.outer, BORDER.inner, BORDER.band].map(bySlim);
+  const k = shape === 'tall' ? bySlim(TITLE_SCALE.tall) : TITLE_SCALE.wide;
   // 枠の外は紙で覆い、坑道の線を枠の中に収める
   const cover = (x0, y0, x1, y1, z = 0) => sheet.quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
   for (const side of [-1, 1]) {
@@ -1945,7 +1953,7 @@ function createBorder() {
     [rows, (t, d) => [side * (inner - X - d), mix(1 - inner, inner - 1, t / rows)], 'ABCDEF'],
   ]);
   if (frame === 'zones') {
-    const width = inner - outer, size = 0.034;
+    const width = inner - outer, size = bySlim([0.034, 0.025]);
     line(rect(outer - X, outer - 1, X - outer, 1 - outer), 0.3, alpha);
     for (const [count, at, names] of sides) for (let i = 0; i < count; i++) {
       if (i) line([at(i, 0), at(i, width)], 0.3, alpha);
@@ -1985,10 +1993,11 @@ function createBorder() {
     for (const n of [0, 2]) cover(x0 + pad + n * step, y0 + pad * 0.7, x0 + pad + (n + 1) * step, y0 + pad * 0.7 + bar, 0.002);
     for (const [count, at] of sides) for (let i = 0; i < count; i++) cover(...at(i, 0), ...at(i + 0.5, band), 0.002);
   } else {
-    // 上と左のルーラー。区画ごとに数字、その間を 10 等分した目盛り
+    // 上と左のルーラー。区画ごとに数字、その間を 10 等分した目盛り。細い枠では、数字を小さくして画面の端から離す
+    const size = bySlim([0.026, 0.022]), away = bySlim([0.034, 0.03]);
     for (const [count, at] of sides.slice(0, 2)) {
       for (let i = 0; i < count * 10; i++) line([at(i / 10, 0), at(i / 10, i % 10 ? (i % 5 ? 0.014 : 0.026) : 0.05)], 0.3, alpha);
-      for (let i = 0; i < count; i++) text(String(i * 10), 0.026, ...at(i + 0.17, 0.034), alpha);
+      for (let i = 0; i < count; i++) text(String(i * 10), size, ...at(i + 0.17, away), alpha);
     }
   }
 
@@ -2039,7 +2048,8 @@ function updateCamera(dt) {
   const next = bays.find((b) => b.vista), into = cartS - (next?.s0 ?? Infinity);
   const [rise, until] = next?.vista.look ?? VISTA.look;
   const lift = rise * smoothstep(into, -15, -6) * (1 - smoothstep(into, until, until + 8));
-  const look = ahead.pos.map((p, i) => p + ahead.up[i] * (LOOK_V + lift) - eye[i]);
+  const lookV = bySlim(LOOK_V) + lift;
+  const look = ahead.pos.map((p, i) => p + ahead.up[i] * lookV - eye[i]);
   camera.up.copy(vec(here.up)).addScaledVector(vec(here.right), here.turn * LEAN);
   camera.lookAt(vec(look));
 
