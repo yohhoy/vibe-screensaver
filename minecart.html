@@ -22,7 +22,7 @@
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randIn, randInt, randSign, pick, randIntIn, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+const { TAU, clamp, rand, randIn, randInt, randSign, pick, randIntIn, randomInterval, sideRandom, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さの単位は m。s はコースに沿った距離、u・v・w は坑道の中の右・上・前
@@ -264,6 +264,23 @@ const MAX_SPEED = BASE_SPEED * SPEED_STEP ** 3;
 const RUN = { gain: 3.5, up: 2, down: 7, top: MAX_SPEED * 1.25 };   // 急な下りでの加速。ふだんの傾きとの差 1 rad あたりに足す倍率、加速・減速の目安の距離 (m)、加速の上限 (m/s)
 const INTRO_SEC = 7;              // 何もない紙から、線が前方へ届くまでの時間
 
+// 隠し要素（畳まれる図面）。時間は秒、長さは画面の高さの半分を 1 とする
+const CREASES = { x: [0.335, 0.668], y: 0.52 };   // 紙の折り目の位置（画面の左下から測った割合）。紙の模様と、畳むときに折る所の両方に使う
+const SWAP = {
+  interval: [600, 300, 1200],     // 次に現れるまでの秒数 [平均, 最小, 最大]
+  stop: 2.2, hold: 1.2,           // 止まるまで、止まった絵を見せる間
+  lift: 0.9, fold: 1.4, rest: 0.25, leave: 0.7,   // 紙が浮く、1 回折る、折ってから次までの間、画面の外へ抜ける
+  size: 0.86, dist: 6,            // 浮いた紙の大きさ、目から紙までの距離（近いほど、折る途中の紙が大きく見える）
+  off: 0.5, dark: 0.6, on: 0.35,  // Model だけ。画面が点に縮んで消える、暗い画面だけの間、画面が開く
+};
+const MASCOT = {                  // Model の、起動し直す画面に出るマスコット
+  dot: 0.0168,                    // ドット絵の 1 ドットの大きさ
+  fade: 0.3, look: 1.4,           // フェードインの時間、現れてから画面を見ている時間（フェードインを含む）
+  type: 2.2, think: 0.8,          // キーを叩く、手を止めて画面を見る時間
+  raise: 0.35, hit: 0.35,         // 最後のキーへ手を振りかぶる、叩いてから画面が開くまでの時間
+  tap: 0.14,                      // 左右の手を入れ替える間隔
+};
+
 const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };
 
 // 製図の文字。横 4・縦 6 のマスの点（xy）をつないだ線。| で筆を離す。緩い角は roundCorners で丸める
@@ -333,7 +350,7 @@ const PaperShader = {
       vec2 rim = min(p, vec2(uAspect, 1.0) - p);                 // 端までの距離
       c += uBleach * (1.0 - smoothstep(0.0, 0.09, min(rim.x, rim.y) + 0.14 * (fbm(p * 5.0 + 9.0) - 0.4)));
       float wear = 0.4 + noise(p * 30.0);
-      c += fold(vUv.x - 0.335, wear) + fold(vUv.x - 0.668, wear) + fold(vUv.y - 0.52, wear);
+      c += ${CREASES.x.map((x) => `fold(vUv.x - ${x}, wear)`).join(' + ')} + fold(vUv.y - ${CREASES.y}, wear);
       vec2 cell = mod(gl_FragCoord.xy / uDpr, 24.0);
       c += uGrid * step(max(cell.x, cell.y), 1.0);               // 方眼の点
       c += uGrain * 0.035 * (hash(floor(gl_FragCoord.xy / uDpr)) - 0.5);  // 紙の目
@@ -457,6 +474,63 @@ const LineShader = {
       float a = vAlpha * clamp(vHalf + vTip * tip * tip + 0.5 - abs(vSide), 0.0, 1.0);
       vec3 paper = texture2D(uPaper, gl_FragCoord.xy / uRes).rgb;
       gl_FragColor = vec4(vColor + (paper - 0.3) * 0.1, a);
+    }
+  `,
+};
+
+// 隠し要素の、写し取った画面を貼った紙。uRect（左, 下, 右, 上）の部分だけを、折り目 uHinge で uAngle だけ手前へ折って描く
+const SheetShader = {
+  vertexShader: /* glsl */`
+    uniform vec4 uRect;
+    uniform vec2 uHinge, uAxis, uCenter, uScale, uShift;   // uAxis: 折り目に直交する向き
+    uniform float uAngle;
+    varying vec2 vP;
+    void main() {
+      vP = mix(uRect.xy, uRect.zw, uv);
+      vec2 d = (vP - uHinge) * uAxis;
+      vec2 p = vP + d * (cos(uAngle) - 1.0);
+      gl_Position = projectionMatrix * viewMatrix * vec4((p - uCenter) * uScale + uShift, (abs(d.x) + abs(d.y)) * sin(uAngle) * uScale.y, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPicture, uPaper;
+    uniform vec4 uRect;
+    uniform float uWide, uCover, uShade, uGlow;   // uCover: 表のうち、これより下には絵、上には先に折った紙の無地の裏が見えている（9 ならすべて絵、-9 ならすべて無地）
+    varying vec2 vP;
+    void main() {
+      vec2 at = vec2(vP.x / uWide, vP.y) * 0.5 + 0.5;
+      vec3 c = gl_FrontFacing && vP.y < uCover ? texture2D(uPicture, at).rgb : texture2D(uPaper, at).rgb * 0.93;
+      vec2 rim = min(vP - uRect.xy, uRect.zw - vP);
+      c *= uShade * (1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.012, min(rim.x, rim.y))) * (1.0 - uGlow));
+      gl_FragColor = vec4(mix(c, vec3(0.52, 0.6, 0.66), uGlow), 1.0);
+    }
+  `,
+};
+// 紙が下の紙に落とす影
+const ShadowShader = {
+  vertexShader: SheetShader.vertexShader,
+  fragmentShader: /* glsl */`
+    uniform vec4 uBox;
+    uniform float uDark;
+    varying vec2 vP;
+    void main() {
+      vec2 d = max(max(uBox.xy - vP, vP - uBox.zw), 0.0);
+      gl_FragColor = vec4(0.0, 0.0, 0.0, uDark * exp(-length(d) * 16.0));
+    }
+  `,
+};
+// Model の、消えている画面。中央から上下に uOpen まで開く。明暗の差が大きいと見ていて疲れるので、黒くせず、紙（線を引く前の画面）を暗くして使う
+const DarkShader = {
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPaper;
+    uniform float uOpen;
+    varying vec2 vUv;
+    void main() {
+      float y = abs(vUv.y * 2.0 - 1.0);
+      if (y < uOpen) discard;
+      float line = uOpen > 0.0 ? exp((uOpen - y) * 60.0) : 0.0;
+      gl_FragColor = vec4(texture2D(uPaper, vUv).rgb * 0.8 + line * vec3(0.3, 0.35, 0.38), 1.0);
     }
   `,
 };
@@ -1749,6 +1823,7 @@ function addBay() {
 
   let sheet;
   const { vistas } = SCENES[sceneIndex], place = VISTAS[vistas[plan.vistaKind % vistas.length]];
+  const isOpen = plan.vista > 0 || plan.blank <= 1;   // 余白か見せ場の区間か
   const vista = plan.vista === place.bays && place;   // vista は見せ場の初めの区間だけ。全体はここで作る
   if (plan.vista > 0) {
     sheet = new Sheet(...place.draw);
@@ -1782,7 +1857,7 @@ function addBay() {
 
   const base = { value: 0 };
   const group = sheet.build(base);
-  const bay = { s0, origin, group, base, end: s0 + BAY * (vista ? vista.bays + 1 : 2) };
+  const bay = { s0, origin, group, base, isOpen, end: s0 + BAY * (vista ? vista.bays + 1 : 2) };
   if (vista) {
     const middle = poseAt(s0 + vista.center * BAY);
     bay.vista = { ...vista.create(base), look: vista.look };
@@ -1988,11 +2063,216 @@ function updateCamera(dt) {
   border.userData.axes?.quaternion.copy(camera.quaternion).invert().premultiply(axesTilt).multiply(axesTurn);   // 向きは、走り出しの坑道の向きに固定する
 }
 
+// ---- 隠し要素（畳まれる図面） ----
+// トロッコを止め、止まった画面を 1 枚の絵に写し取ってから、同じシーンを何もない紙から始め直す。
+// 紙は走り出す手前で止めておき、その上で、写し取った絵を畳む（Model は、消して起動し直す）
+const swapRandom = sideRandom();
+let swap = null;          // 出ている間の { t: 始まってからの秒数, start: 絵を写し取った時刻 }
+let swapWait = randomInterval(SWAP.interval, swapRandom);   // 次に現れるまでの秒数
+let stage = null;         // 畳む紙・マスコットを描く物（最初に現れたときに作る）
+
+function startSwap() {
+  if (swap || intro < 1 || isFading()) return;
+  swap = { t: 0, start: Infinity };
+  swapWait = randomInterval(SWAP.interval, swapRandom);
+}
+
+function createStage() {
+  const group = new THREE.Scene();
+  const view = new THREE.PerspectiveCamera(2 * Math.atan(1 / SWAP.dist) / Math.PI * 180, 1, 0.1, 50);
+  view.position.z = SWAP.dist;
+  // 紙 1 枚ぶんで共通の値。動かない側（base）と折る側（flap）で、uRect などを分ける
+  const common = {
+    uPicture: { value: null }, uPaper: shared.uPaper, uWide: { value: 1 }, uGlow: { value: 0 }, uHinge: { value: new THREE.Vector2() }, uAxis: { value: new THREE.Vector2() },
+    uCenter: { value: new THREE.Vector2() }, uScale: { value: new THREE.Vector2() }, uShift: { value: new THREE.Vector2() },
+  };
+  const add = (material) => {
+    const mesh = new THREE.Mesh(screenQuad, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = group.children.length;
+    group.add(mesh);
+    return mesh;
+  };
+  const part = (shader, own) => add(new THREE.ShaderMaterial({
+    ...shader, uniforms: { ...common, uRect: { value: new THREE.Vector4() }, uAngle: { value: 0 }, ...own }, transparent: true, depthTest: false, side: THREE.DoubleSide,
+  }));
+  const face = () => ({ uCover: { value: 9 }, uShade: { value: 1 } });
+  const dark = add(new THREE.ShaderMaterial({ ...DarkShader, uniforms: { uPaper: shared.uPaper, uOpen: { value: 0 } }, transparent: true, depthTest: false }));
+  const shadow = part(ShadowShader, { uBox: { value: new THREE.Vector4() }, uDark: { value: 0 } });
+  const base = part(SheetShader, face()), flap = part(SheetShader, face());
+  const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 40 });
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.magFilter = THREE.NearestFilter;
+  const mascot = add(new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false }));
+  return { group, view, common, dark, shadow, base, flap, mascot, map, ctx: canvas.getContext('2d') };
+}
+
+// いま画面に出ている絵を写し取り、同じシーンを始め直す
+function captureSwap() {
+  stage ??= createStage();
+  const { x, y } = shared.uRes.value, now = swap, { common } = stage;
+  common.uPicture.value?.dispose();
+  const picture = common.uPicture.value = new THREE.FramebufferTexture(x, y);
+  picture.minFilter = picture.magFilter = THREE.LinearFilter;
+  renderer.copyFramebufferToTexture(new THREE.Vector2(), picture);
+  common.uWide.value = x / y;
+  setScene(sceneIndex);
+  swap = now;
+  swap.start = swap.t;
+}
+
+const ease = (t, from, sec) => smoothstep(t, from, from + sec);
+
+// いまから止めると、余白か見せ場の中で止まるか。速さは止まるまでなめらかに落ちるので、その間に半分の速さぶん進む
+function isStopOpen() {
+  const stop = cartS + runSpeed() * SWAP.stop / 2;
+  return bays.some((b) => b.isOpen && b.s0 < stop && b.s0 + BAY > cartS);
+}
+
+// 時計を進め、坑道の進む速さの倍率（1 でふだんどおり、0 で止まる）を返す
+function advanceSwap(dt) {
+  if (!swap) {
+    if (intro >= 1 && (swapWait -= dt) <= 0 && !isStopOpen()) startSwap();   // 余白から見せ場を抜けるまでと、暗転している間は、次のコマにまた試す
+    return 1;
+  }
+  swap.t += dt;
+  return swap.start < Infinity ? 0 : 1 - ease(swap.t, 0, SWAP.stop);
+}
+
+// 紙（SheetShader の板）の描く範囲、折る角度、絵と無地の境の高さ、明るさを決める
+function setSheet(mesh, rect, angle, cover, shade) {
+  const u = mesh.material.uniforms;
+  u.uRect.value.set(...rect);
+  u.uAngle.value = angle;
+  u.uCover.value = cover;
+  u.uShade.value = shade;
+}
+
+// 坑道の上に、畳まれる紙か、起動し直す画面を重ねて描く。終わったら swap を片付ける
+function drawSwap() {
+  const { group, view, common, dark, shadow, base, flap, mascot } = stage, t = swap.t - swap.start;
+  view.aspect = camera.aspect;
+  view.updateProjectionMatrix();
+  const isScreen = SCENES[sceneIndex].solid > 0;
+  dark.visible = isScreen;
+  base.visible = !isScreen || t < SWAP.off;   // 消えた画面は、もう描かない
+  shadow.visible = flap.visible = !isScreen;
+  mascot.visible = false;
+  common.uGlow.value = 0;
+  if (isScreen ? drawReboot(t) : drawFolding(t)) {
+    swap = null;
+    return;
+  }
+  renderer.autoClear = false;
+  renderer.render(group, view);
+  renderer.autoClear = true;
+}
+
+// 紙を、折り目の跡に沿って 3 回折る。上半分を下へ、右の 1/3 を内へ、左の 1/3 をその上へ
+function drawFolding(t) {
+  const { common, shadow, base, flap } = stage, X = common.uWide.value;
+  const [x0, x1] = CREASES.x.map((x) => (x * 2 - 1) * X), y = CREASES.y * 2 - 1, back = 2 * y - 1;   // back: 折った上半分の、下の端
+  // [動かない所, 折る所, 折り目, 折り目に直交する向き, uCover（動かない側、折る側）]
+  const folds = [
+    [[-X, -1, X, y], [-X, y, X, 1], [0, y], [0, 1], 9, 9],
+    [[-X, -1, x1, y], [x1, -1, X, y], [x1, 0], [1, 0], back, back],
+    [[x0, -1, x1, y], [-X, -1, x0, y], [x0, 0], [1, 0], -9, back],
+  ];
+  const step = SWAP.fold + SWAP.rest, folding = Math.max(0, t - SWAP.lift);
+  const n = Math.min(Math.floor(folding / step), folds.length - 1), k = ease(folding - n * step, 0, SWAP.fold);
+  const [still, moving, hinge, axis, cover, under] = folds[n], angle = k * Math.PI;
+  const leave = clamp((folding - folds.length * step) / SWAP.leave, 0, 1);
+
+  common.uHinge.value.set(...hinge);
+  common.uAxis.value.set(...axis);
+  setSheet(base, still, 0, cover, 1 - 0.15 * Math.sin(angle));
+  setSheet(flap, moving, angle, under, 1 - 0.3 * Math.sin(angle));
+  // 折る前と折った後の、紙全体の中央。折るにつれて、残った所を画面の中央へ寄せる
+  const whole = [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(still[i], moving[i]));
+  const center = (box) => [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+  const [a, b] = [center(whole), center(still)];
+  common.uCenter.value.set(mix(a[0], b[0], k), mix(a[1], b[1], k));
+  common.uScale.value.setScalar(mix(1, SWAP.size, ease(t, 0, SWAP.lift)));
+  common.uShift.value.set(0, -2.2 * leave * leave);
+  // 影は、折りかけの紙の、いまの幅に合わせる
+  const box = still.map((v, i) => mix(whole[i], v, Math.min(1, 1 - Math.cos(angle))));
+  const s = shadow.material.uniforms;
+  s.uBox.value.set(...box);
+  s.uRect.value.set(box[0] - 0.4, box[1] - 0.4, box[2] + 0.4, box[3] + 0.4);
+  s.uDark.value = 0.45 * ease(t, 0, SWAP.lift);
+  return leave >= 1;
+}
+
+// 画面が横線から点へ潰れて消え、マスコットが最後のキーを叩くと、また開く
+function drawReboot(t) {
+  const { common, dark, base, mascot } = stage, X = common.uWide.value;
+  const squash = ease(t, 0, SWAP.off * 0.5), shrink = ease(t, SWAP.off * 0.5, SWAP.off * 0.5);
+  setSheet(base, [-X, -1, X, 1], 0, 9, 1);
+  common.uCenter.value.set(0, 0);
+  common.uShift.value.set(0, 0);
+  common.uScale.value.set(mix(1, 0.004, shrink), mix(1, 0.006, squash));
+  common.uGlow.value = squash;
+
+  const at = t - SWAP.off - SWAP.dark, { look, type, think, raise, hit } = MASCOT, awake = look + type + think + raise + hit;
+  if (at > 0 && at < awake) {
+    mascot.visible = true;
+    const dot = Math.min(MASCOT.dot, camera.aspect * 1.02 / 64);   // 縦長の画面では、幅の半分ほどに収める
+    mascot.scale.set(32 * dot, 20 * dot, 1);
+    mascot.position.y = 11 * dot;   // 絵は下半分にあるので、画面の中央へ上げる
+    mascot.material.opacity = ease(at, 0, MASCOT.fade);
+    paintMascot(at);
+  }
+  const open = clamp((at - awake) / SWAP.on, 0, 1);
+  dark.material.uniforms.uOpen.value = open * open * 1.1;
+  return open >= 1;
+}
+
+// マスコットのドット絵（64×40。下の端が地面）。左に座ったマスコット、右に地面へ置いたノート PC。at は現れてからの秒数
+function paintMascot(at) {
+  const { ctx, map } = stage, { look, type, think, raise, tap } = MASCOT;
+  const typing = at - look, thinking = typing - type, raising = thinking - think;   // それぞれを始めてからの秒数
+  const isTyping = typing >= 0 && thinking < 0, isHit = raising >= raise, isRaised = raising >= 0 && !isHit, isIdle = typing < 0 || (thinking >= 0 && raising < 0);
+  const rect = (color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); };
+  const beat = Math.floor(typing / tap) % 2;
+  ctx.clearRect(0, 0, 64, 40);
+
+  // ノート PC を横から見た形。画面は左を向き、縁だけが光って見える。最後のキーを叩くと、少し跳ねて画面が明るく点く
+  const jump = isHit && raising < raise + 0.1 ? 1 : 0;
+  rect('#7d8890', 32, 38 - jump, 16, 2);
+  rect('#d3dbe2', 33, 37 - jump, 11, 1);                                 // キー
+  const glow = isHit ? 1 : isTyping ? 0.4 + 0.25 * (Math.floor(typing / tap / 3) % 2) : 0.35;
+  for (let i = 0; i < 5; i++) {                                          // 奥へ傾いた画面
+    const x = 46 + i, y = 35 - i * 3 - jump;
+    if (isHit) for (let k = 1; k < 5; k++) rect(`rgba(160,240,220,${0.36 - k * 0.07})`, x - 1 - k * 3, y, 3, 3);
+    rect(`rgba(77,191,174,${glow})`, x - 1, y, 1, 3);
+    rect('#aeb8bf', x, y, 2, 3);
+  }
+
+  // マスコット。胴体は 8×6 マス（1 マス 2 ドット）、縮めた足 4 本、腕 2 本
+  const x = 12, y = 26, body = '#d97757', far = '#b45f45', eye = '#1e1410';
+  for (const dx of [0, 4, 10, 14]) rect(body, x + dx, y + 12, 2, 2);
+  if (!isIdle) rect(far, x + 16, y + (isTyping ? 5 + beat * 3 : 8), 11, 2);   // 奥の手。手前の手と互い違いに叩き、最後のキーではキーボードに置いておく
+  rect(body, x, y, 16, 12);
+  if (isIdle) {
+    rect(body, x - 2, y + 6, 2, 4); rect(body, x + 16, y + 6, 2, 4);
+  } else if (isRaised) {
+    rect(body, x + 16, y - 5, 3, 8);                                     // 最後のキーは、振りかぶって叩く
+  } else {
+    rect(body, x + 16, y + (isHit ? 8 : 9 - beat * 4), 7, 2);
+  }
+  // 目は PC のほうへ寄せる。画面を見ている間に、1 回ずつまばたきをする
+  const isBlink = isIdle && Math.abs(typing < 0 ? at - look * 0.65 : thinking - think * 0.5) < 0.06;
+  for (const side of [2, 12]) rect(eye, x + side + 1, y + (isBlink ? 4 : isIdle ? 3 : 2), 2, isBlink ? 1 : 3);
+  map.needsUpdate = true;
+}
+
 // ---- シーン切替 ----
 const sceneNameEl = document.getElementById('scene-name');
 
-// 紙と線を替え、何もない紙から引き始める
+// 紙と線を替え、何もない紙から引き始める。出ている隠し要素は片付ける
 function setScene(index) {
+  swap = null;
   sceneIndex = (index + SCENES.length) % SCENES.length;
   const params = SCENES[sceneIndex];
   const colors = { uColor: params.paper, uEdge: params.edge, uLine: params.line, uInk: params.ink ?? params.line, uPick: params.pick ?? params.line };
@@ -2029,17 +2309,25 @@ function tick(now) {
   // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
   const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
   last = now;
+  // 隠し要素で止まる間は、坑道の時間だけを遅くする
+  const flow = dt * advanceSwap(dt);
   // 走り出し。線が前方へ伸びていき、トロッコは少し遅れて動き出す
-  intro = Math.min(1, intro + dt / INTRO_SEC);
+  intro = Math.min(1, intro + flow / INTRO_SEC);
   shared.uIntro.value = smoothstep(intro, 0, 1);
-  const step = dt * runSpeed() * shared.uIntro.value;
+  const step = flow * runSpeed() * shared.uIntro.value;
   cartS += step;
   updateBays();
   // 急な下りで勢いが付き、平らになるとゆっくり戻る。時間でなく距離で変え、どの強度でも下りの間に速くなるようにする
   const aim = 1 + RUN.gain * Math.max(0, SLOPE - poseAt(cartS).fwd[1]);
   boost = mix(aim, boost, Math.exp(-step / (aim > boost ? RUN.up : RUN.down)));
-  updateCamera(dt);
+  updateCamera(flow);
   renderer.render(scene, camera);
+  if (!swap) return;
+  if (swap.start < Infinity) drawSwap();
+  else if (swap.t >= SWAP.stop + SWAP.hold) {
+    captureSwap();
+    tick(now);   // 始め直すと画面が消えるので、このコマのうちに描き直す
+  }
 }
 
 // ---- 入力・UI ----
@@ -2052,6 +2340,7 @@ setupControls({
     level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),   // ゲージの位置（0..1）
   },
   onResize: resize,
+  keys: { KeyC: startSwap },   // 隠し要素の畳まれる図面（操作ガイドには表示しない）
 });
 
 // ---- 開始 ----
