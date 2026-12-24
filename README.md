@@ -355,6 +355,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 シーン切替: 次の時代 / 強度: 拍の速さ
 
+## [図面のトロッコ](https://yohhoy.github.io/vibe-screensaver/minecart.html)
+
+[<img src="docs/images/minecart.jpg" width="480" alt="図面のトロッコ">](https://yohhoy.github.io/vibe-screensaver/minecart.html)
+
+1 枚の図面の中を、鉱山のトロッコに乗って下り続けます。何もない紙の奥に線が引かれ、レールと坑道になっていきます。
+
+シーン切替: 次の図面 / 強度: トロッコの速さ
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどきトロッコが止まり、目の前の景色が 1 枚の図面として片付けられ、新しい坑道が引き直されます。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
