@@ -33,11 +33,11 @@ const { TAU, clamp, rand, randIn, randInt, randSign, pick, randIntIn, IS_TOUCH, 
 // - overshoot: 角で線が行き過ぎる長さ (m)
 // - pen: 線の太さ。[種類ごとの差の強さ（0 なら揃える）, 遠くでの太さ, 近くでの太さ]（太さ 1 の線の CSS ピクセル）
 // - wash: 面を塗る強さ。solid: 塗り方（0 は紙に重ねる淡彩、1 は向きで陰を付けた不透明な色。線も伸ばさず、全体を濃くしながら出す）
-// - tints: 面の色（paint の名前）。rock は断面の下から上への並び、Model の stone は結晶の群れの色、lake は水に映る rock の色
+// - tints: 面の色（paint の名前）。rock は断面の下から上への並び、Model の stone は結晶の群れの色、lake は水に映る rock の色、fall は滝の水・映り込み・泡の色、crack は滝の落ち口の隙間の色
 // - frame: 図面の枠と、右下に置く物（zones は区画の目盛りと表題欄、bands は濃淡交互の帯と物差し、ruler は上と左のルーラーと座標軸）
 // - pick: ときどき選択する部品の線の色（省くと選択しない）
 // - timber: 坑木の枠を立てる間隔。walls: 壁の装飾（DECOR の名前）。notes: 注記（NOTES の名前）
-// - vista: 余白の先に、坑道と交互に現れる広い場所（VISTAS の名前）
+// - vista: 余白の先に、坑道と交互に現れる見せ場（VISTAS の名前）
 // - pipe: 壁の装飾の pipe の [左右の位置, 高さ, 半径]
 const SCENES = [
   {
@@ -45,16 +45,16 @@ const SCENES = [
     paper: 0xf0e6cf, edge: 0xd9c49a, line: 0x3b2d25, ink: 0x9c3f27,
     grain: 1, fold: -0.03, bleach: -0.04, grid: 0, overshoot: 0.05, pen: [0.5, 0.75, 2], wash: 0.75, solid: 0,
     tints: {
-      rock: [0xc9a57c, 0xe3c487, 0xb9bfa0, 0xe0a987, 0xcfc8b8], floor: 0xd8c4a0, wood: 0xc79a66, iron: 0x9fb0b8, rust: 0xa8644a, vein: 0x3f8a80,
+      rock: [0xc9a57c, 0xe3c487, 0xb9bfa0, 0xe0a987, 0xcfc8b8], floor: 0xd8c4a0, wood: 0xc79a66, iron: 0x9fb0b8, rust: 0xa8644a, vein: 0x3f8a80, fall: [0xbfe0e2, 0x93bcc0, 0xeef6f2], crack: 0x6b5444,
       lake: [0x769a9c, 0x80a4a0, 0x71a2a8, 0x7f9ba0, 0x79a6b1], stone: 0xd5dcd6, flame: 0xf2c14e, band: 0x2a1e18,
     },
-    frame: 'bands', timber: 3, walls: ['fossils', 'vein'], notes: ['width', 'height', 'station'], vista: 'lake',
+    frame: 'bands', timber: 3, walls: ['fossils', 'vein', 'braces'], notes: ['width', 'height', 'station'], vista: 'lake',
   },
   {
     name: 'Blueprint',
     paper: 0x1c4a86, edge: 0x12315f, line: 0xeef4fb,
     grain: 1, fold: 0.04, bleach: 0.09, grid: 0, overshoot: 0.05, pen: [1, 0.75, 2.7], wash: 0, solid: 0,
-    frame: 'zones', timber: 1, walls: ['planks', 'braces', 'pipe'], pipe: [-0.88, 1.72, 0.06], notes: ['width', 'height', 'spacing', 'angle', 'balloon', 'station'], vista: 'shaft',
+    frame: 'zones', timber: 1, walls: ['planks', 'pipe'], pipe: [-0.88, 1.72, 0.06], notes: ['width', 'height', 'spacing', 'angle', 'balloon', 'station'], vista: 'shaft',
   },
   {
     name: 'Model',
@@ -63,7 +63,7 @@ const SCENES = [
     tints: {
       rock: [0x6a7680, 0x65717b, 0x606c76, 0x5b6771, 0x56626c], floor: 0x4d575f, wood: 0xc8924c, iron: 0x6f9fc4, rust: 0x9a5540, pipe: 0xd9c25a, stone: [0x8468de, 0xe0687a, 0x4dbfae], flame: 0xffc04a,
     },
-    frame: 'ruler', timber: 2, vista: 'hall', walls: ['crystals', 'pipe'], pipe: [0.75, 2.06, 0.14], notes: [],
+    frame: 'ruler', timber: 2, vista: 'hall', walls: ['crystals', 'pipe', 'braces'], pipe: [0.75, 2.06, 0.14], notes: [],
   },
 ];
 
@@ -80,7 +80,7 @@ const RAIL = [[0.07, 0.08], [0.07, 0.1], [0.015, 0.1], [0.015, 0.155], [0.035, 0
 const RAIL_BAYS = 2;              // レール 1 本の長さ（枠の間隔で数える）。継ぎ目ごとにトロッコが揺れる
 const RAIL_GAP = 0.1;             // レールの継ぎ目の隙間
 const TIES = 4;                   // 枠 1 つの間の枕木の数
-const DECOR = { none: [3, 7], planks: [2, 5], braces: [2, 5], pipe: [6, 14], fossils: [2, 3], vein: [5, 9], crystals: [2, 4] };   // 壁の装飾ごとの、続く枠の数。装飾の後は、必ず岩肌だけ（none）を挟む
+const DECOR = { none: [3, 7], planks: [2, 5], braces: [6, 10], pipe: [6, 14], fossils: [2, 3], vein: [5, 9], crystals: [2, 4] };   // 壁の装飾ごとの、続く枠の数。装飾の後は、必ず岩肌だけ（none）を挟む
 const NOTE_BAYS = [4, 6];         // 注記を置く間隔（枠の数）
 const CRATE_CHANCE = 0.15;        // 枠ごとに、木箱を置く割合
 const FOSSIL = { walls: [1, 8], size: [0.24, 0.3] };   // 化石を出す面（rockRing の辺の番号。左右の壁）と、半径 (m)
@@ -114,19 +114,24 @@ const LAKE = {
   shape: [[12, 0], [13.5, 3.8], [12, 6.6], [8.5, 8.8], [4, 10.4], [0, 11]],   // 空洞の断面の右半分（u, 水面からの高さ）
   rough: 0.7,                     // 岩肌の凹凸の幅
   rocks: 7,                       // 水面から出る岩の数
-  ripples: 5, period: 5,          // 波紋の数と、1 つが広がって消えるまでの時間（秒）
+  // 滝。[左右の位置, 奥行き, 幅, 水面から落ち口までの高さ] (m)。奥行き 36 は奥の壁で、手前を向く。それより手前は横の壁で、線路を向く
+  falls: [[4.2, 36, 1.9, 6.6], [-10.6, 21.6, 1.3, 6.6]],
+  fallTime: 1.7,                  // 水が落ち口から水面まで落ちる時間（秒）
+  streaks: 5,                     // 滝の幅 1 m あたりの、流れ落ちる線の数
 };
 // 立体交差。壁も床も見えない大きな空間に、ほかの路線の橋が架かる
 const HALL = {
   level: -20,                     // 橋脚の下端の高さ。画面の下へ外れるまで伸ばし、底を見せない
   look: [0.9, -1.8],
   // ほかの路線の橋。中央の [高さ, 奥行き]、長さ、向き（rad。0 で手前へ、正で右へ渡る）。
-  // 入口から meet まで進んだときに、別のトロッコが橋の中央を通る。pace はその速さ（自分のトロッコに対する倍率）
+  // trams は別のトロッコの [入口からここまで進んだときに橋の中央を通る, 両数]。pace はその速さ（自分のトロッコに対する倍率）
   bridges: [
-    { at: [2.45, 12], length: 48.4, yaw: 1.695, meet: 7, pace: 0.9 },   // 頭のすぐ上を横切る。桁の下端は目の高さの 0.55 m 上
-    { at: [13, 32], length: 120.5, yaw: 1.654, meet: -1, pace: 1.2 },
-    { at: [-6, 33], length: 120.5, yaw: -1.67, meet: 5, pace: 1 },
+    { at: [2.45, 12], length: 48.4, yaw: 1.695, trams: [[-4, 1], [7, 1]], pace: 0.9 },   // 頭のすぐ上を横切る。桁の下端は目の高さの 0.55 m 上
+    { at: [13, 32], length: 120.5, yaw: 1.654, trams: [[-1, 3], [10, 3]], pace: 1.2 },
+    { at: [-6, 33], length: 120.5, yaw: -1.67, trams: [[5, 3], [15, 3]], pace: 1 },
+    { at: [3.4, 26], length: 72.4, yaw: -1.47, trams: [[11, 1], [19, 2]], pace: 0.9 },   // ほかの橋が画面から外れた後の、後半に見せる
   ],
+  carGap: 2.3,                    // 連なるトロッコの間隔
   piers: 12,                      // 橋脚の間隔。中央を空けて並べ、下を通る線路を避ける
 };
 // 縦穴（見せ場）。滑車に掛けた綱で、左右のかごが互い違いに昇り降りする。トロッコは木の橋で渡る
@@ -149,7 +154,7 @@ const STEP = 0.3;                 // コースを区切る長さ
 const TURN_RADIUS = [11, 24];     // 曲がりの半径
 const SLOPE = -0.05;              // ふだんの下りの傾き (rad)
 const DROP_SLOPE = [-0.3, -0.2];  // 急な下りの傾き (rad)
-const DROP_CHANCE = 0.22;         // 曲がりの代わりに急な下りになる割合
+const DROP_CHANCE = 0.35;         // 曲がりの代わりに急な下りになる割合
 const EASE = 0.1;                 // 曲がり・傾きが、STEP ごとに目標へ近づく割合
 
 // 線の引かれ方。[トロッコからこの距離で引き始める, 引き終わるまでに進む距離, 線の太さ, 濃さ]
@@ -191,6 +196,7 @@ const BASE_SPEED = 3.6;
 const SPEED_STEP = 1.4;           // ↑↓ 1回あたりの倍率
 const MIN_SPEED = BASE_SPEED / SPEED_STEP ** 2;
 const MAX_SPEED = BASE_SPEED * SPEED_STEP ** 3;
+const RUN = { gain: 3.5, up: 2, down: 7, top: MAX_SPEED * 1.25 };   // 急な下りでの加速。ふだんの傾きとの差 1 rad あたりに足す倍率、加速・減速の目安の距離 (m)、加速の上限 (m/s)
 const INTRO_SEC = 7;              // 何もない紙から、線が前方へ届くまでの時間
 
 const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };
@@ -201,8 +207,8 @@ const GLYPHS = {
   3: '05 16 36 45 44 33 23|33 42 41 30 10 01', 4: '30 36 02 42', 5: '46 06 03 33 42 41 30 10 01',
   6: '45 36 16 05 01 10 30 41 42 33 13 02', 7: '06 46 10',
   8: '23 13 04 05 16 36 45 44 33 13 02 01 10 30 41 42 33 23', 9: '01 10 30 41 45 36 16 05 04 13 33 44',
-  T: '06 46|26 20', L: '06 00 40', '=': '12 32|14 34',
-  '°': '14 15 26 36 45 44 33 23 14', ':': '11 12|14 15', U: '06 01 10 30 41 46', N: '00 06 40 46', E: '46 06 00 40|03 33',
+  L: '06 00 40', '=': '12 32|14 34',
+  '°': '14 15 26 36 45 44 33 23 14', ':': '11 12|14 15', E: '46 06 00 40|03 33',
   A: '00 26 40|12 32', B: '03 33 44 45 36 06 00 30 41 42 33', C: '45 36 16 05 01 10 30 41', D: '00 06 26 44 42 20 00', F: '00 06 46|03 33',
 };
 
@@ -371,7 +377,7 @@ const LineShader = {
       vSide = position.y * reach;
       vec2 offset = vec2(-dir.y, dir.x) * vSide + dir * (position.x * 2.0 - 1.0) * vHalf;
       c.xy += offset * 2.0 / uRes * c.w;
-      c.z -= 2e-4 * c.w;
+      c.z -= 5e-4;   // 面の上の線を少し手前へ（距離の 0.5% ほど）。w に比例させると、遠くで裏側の線まで透け、近づくと消える
       gl_Position = c;
       vAlpha = aStyle.z * mix(1.0, p, uSolid) * min(width, 1.0) * (1.0 - smoothstep(${FADE[0].toFixed(1)}, ${FADE[1].toFixed(1)}, c.w));
     }
@@ -458,7 +464,8 @@ function resize() {
 }
 
 // ---- 状態 ----
-let speed = BASE_SPEED;
+let speed = BASE_SPEED;   // 平らな所での速さ（強度）
+let boost = 1;            // 急な下りで付いた勢い（speed への倍率）
 let cartS = 0;            // トロッコの位置（コースに沿った距離）
 let intro = 0;            // 走り出してからの割合（0..1）
 let bays = [];            // 作ってある区間（手前から順）
@@ -640,14 +647,14 @@ const newPlan = () => ({
   vein: null,                     // 続いている鉱脈の { 左右, 高さ }
   pipeEnd: -1,                    // 配管が続いている所の、次の区間の番号
   note: 2,                        // 次の注記までの区間の数
-  pick: 2,                        // 次に部品を選択するまでの枠の数
+  pick: 5,                        // 次に部品を選択するまでの枠の数。初めの値が小さいと、走り出しに目の前でいきなり選択される
   fork: FORK.first,               // 次の分かれ道までの区間の数（0 以下なら分かれ道の中）
   forkFrom: null,                 // 分かれ始める所の位置と向き（poseAt）
   forkSide: 1,                    // 進む側（-1 は左、1 は右）
   branch: 0,                      // 進まない側の坑道の、残りの区間の数（0 なら、まだ分かれていない）
   blank: BLANK.first,             // 次の余白までの区間の数（0 以下なら余白の中）
-  vista: 0,                       // 広い場所（VISTAS）の残りの区間の数
-  vistaNext: true,                // 次の余白の先が広い場所か（坑道と交互にする）
+  vista: 0,                       // 見せ場（VISTAS）の残りの区間の数
+  vistaNext: true,                // 次の余白の先が見せ場か（坑道と交互にする）
   rush: Infinity,                 // 余白を抜けてからの区間の数
   middle: null,                   // 手前の区間の中ほどの岩肌の断面（余白の後は無い）
   ring: rockRing(),               // 次の区間の初めの岩肌の断面
@@ -795,7 +802,12 @@ function planks(sheet, m) {
 function braces(sheet, m) {
   sheet.paint('wood');
   for (const side of [-1, 1]) {
-    sheet.box((t, d, w) => m(side * (mix(1.04, 0.42, t) - d), mix(1.6, CAP_V[0], t) - d, w), [0, 1], [-0.05, 0.05], [-0.06, 0.06], 'timber', { back: true });
+    // 端は柱の内側の面と梁の下面で止める。中へ食い込ませると、隠れるはずの線が見えたり消えたりする
+    const at = (t, d, w) => {
+      const v = 1.55 + d, foot = mix(...POST_U, v / CAP_V[0]) - POST_SIZE / 2;
+      return m(side * mix(foot, 0.42 + d, t), mix(v, CAP_V[0], t), w);
+    };
+    sheet.box(at, [0, 1], [0, 0.14], [-0.06, 0.06], 'timber', { back: true });
   }
 }
 
@@ -965,12 +977,17 @@ const NOTES = {
     sheet.stroke(Array.from({ length: 9 }, (_, i) => at(0.6, i / 8 * 1.48)), 'note', { from: 0.3, to: 0.5 });
     sheet.text('85°', 0.13, (x, y) => m(0.5 + x, 0.62 + y, -0.12));
   },
-  // 部品番号。梁から引き出した線の先の丸
+  // 部品番号。柱に打った点から外側へ引き出した線の先の丸。通り道の側に置くと、ぶつかりそうな吊り看板に見える。
+  // out は丸の中心の、柱からの距離。これより大きくすると、丸が岩肌の凹凸に埋もれることがある
   balloon(sheet, m) {
-    const side = randSign(), u = side * 0.45, v = 1.72, r = 0.13;
-    sheet.stroke([m(side * 0.75, CAP_V[0] + 0.1, -0.11), m(u + side * r * 0.7, v + r * 0.7, -0.12)], 'note', { to: 0.3 });
-    sheet.stroke(circle(r, (x, y) => m(u + x, v + y, -0.12), 16), 'note', { from: 0.3, to: 0.5 });
-    sheet.text(String(randIntIn([1, 99])), 0.12, (x, y) => m(u + x, v - 0.06 + y, -0.12));
+    const side = randSign(), v = 1.4, r = 0.13, out = 0.22, post = mix(...POST_U, v / CAP_V[0]), at = (x, y) => m(side * (post + x), v + y, -0.12);
+    sheet.stroke(circle(0.022, (x, y) => at(x, y - 0.26)), 'note', { to: 0.2 });
+    sheet.stroke([at(0.014, -0.243), at(0.136, -0.1)], 'note', { from: 0.1, to: 0.3 });
+    const ring = circle(r, (x, y) => at(out + x, y), 16);
+    sheet.stroke(ring, 'note', { from: 0.3, to: 0.5 });
+    sheet.paint();
+    sheet.fan(ring, 1.5);   // 奥の線が数字に重ならないよう、紙の色で塗る。丸を引き終わるころに出す
+    sheet.text(String(randIntIn([1, 99])), 0.12, (x, y) => m(side * (post + out) + x, v - 0.06 + y, -0.12));
   },
   // 坑口からの距離
   station: (sheet, m) => sheet.text(`L=${Math.round(plan.index * BAY)}`, 0.13, (x, y) => m(x, CAP_V[0] + 0.045 + y, -POST_SIZE / 2 - 0.01)),
@@ -1074,16 +1091,17 @@ function createHoist(base) {
   return { group, update };
 }
 
-// 橋を支える門型の枠。脚は、線路の陰に隠れないよう外へ大きく開く。筋交いは 1 本だけ渡す
+// 橋を支える門型の枠。脚は、線路の陰に隠れないよう外へ大きく開く。筋交いは 1 本だけ渡す。
+// 脚と筋交いは横木の下面で止める。中へ食い込ませると、隠れるはずの線が見えたり消えたりする
 function trestles(sheet, m, level, foot) {
   sheet.paint('wood');
   for (let k = 1; k < VISTA.bays; k += 2) {
     const side = k % 4 === 1 ? 1 : -1;   // 筋交いの向きは交互
     const at = (x, y, z) => m(x, y, k * BAY + z);
-    const bar = (low, head, h) => sheet.box((x, y, z) => at(mix(low, head, y) + x, mix(level, -0.4, y), z), [-h, h], [0, 1], [-h, h], 'timber', { back: true });
+    const bar = (low, head, h) => sheet.box((x, y, z) => at(mix(low, head, y) + x, mix(level, -0.5, y), z), [-h, h], [0, 1], [-h, h], 'timber', { back: true });
     bar(-foot, -1.1, 0.12);
     bar(foot, 1.1, 0.12);
-    bar(-0.9 * foot * side, 1.1 * side, 0.07);
+    bar(-0.9 * foot * side, 0.9 * side, 0.07);   // 筋交い。端は脚の内側に付ける
     sheet.box(at, [-1.35, 1.35], [-0.5, -0.32], [-0.12, 0.12], 'timber', { back: true });
   }
 }
@@ -1147,32 +1165,67 @@ function lakeWalls(sheet, m) {
   trestles(sheet, m, level, 3);
 }
 
-// 水面に広がっては消える波紋。1 つずつ引き始める距離を動かして、引いたり戻したりする
-function createRipples() {
-  const group = new THREE.Group(), [at, span] = PEN.detail;
-  const ripples = Array.from({ length: LAKE.ripples }, (_, i) => {
-    const sheet = new Sheet(), base = { value: 1e3 };
-    sheet.stroke(circle(1, (x, y) => [x, 0, y], 20), 'detail');
-    const ring = sheet.build(base);
-    ring.position.set(randSign() * rand(3.8, 8), LAKE.level, rand(-0.45, 0.45) * VISTA.bays * BAY);
-    group.add(ring);
-    return { ring, base, phase: i / LAKE.ripples };
-  });
-  const update = (dt, gap) => {
-    for (const ripple of ripples) {
-      const t = ripple.phase = (ripple.phase + dt / LAKE.period) % 1;
-      ripple.base.value = at - (gap < 10 ? span * Math.min(t * 3, (1 - t) * 3, 1) : 0);
-      ripple.ring.scale.setScalar(0.3 + 1.1 * t);
+// 壁から落ちる滝。水面の下には、上下を逆さにした映り込みを薄く入れる
+function createFalls(base) {
+  const still = new Sheet(...VISTA.draw), flow = new Sheet(...VISTA.draw), drops = [];
+  // 水の湧く、地層の境目の隙間 [幅の中の位置, 落ち口からの高さ]。横に細長くし、水より少しだけ広くする
+  const slit = [[-1.25, 0], [-0.8, 0.2], [-0.1, 0.32], [0.6, 0.24], [1.2, 0], [0.5, -0.08], [-0.6, -0.08], [-1.25, 0]];
+  for (const [u, w, width, top] of LAKE.falls) {
+    const z = VISTA.center * BAY - w, isBack = w >= VISTA.bays * BAY;
+    // 水の帯の左右の縁。落ちるほど大きく揺らす。水は 1 枚の帯にする（細い筋に分けると、柱や水晶に見える）
+    const edges = [-1, 1].map((x) => Array.from({ length: 11 }, (_, i) => [x + rand(-0.16, 0.16) * i / 10, i / 10]));
+    // 水の中の、動かない縦の筋 [幅の中の位置, 始まり, 終わり] と、流れ落ちる線
+    const grooves = Array.from({ length: Math.round(width * 2) }, () => [rand(-0.85, 0.85), rand(0, 0.5), rand(0.55, 1)]);
+    const streaks = Array.from({ length: Math.ceil(width * LAKE.streaks) }, () => ({ x: rand(-0.9, 0.9), phase: Math.random(), lag: rand(0.1, 0.22), pace: rand(0.85, 1.15) }));
+    for (const flip of [1, -1]) {
+      // 滝の上の点。x は幅の中の位置（-1..1）、s は落ち口（0）から水面（1）まで、out は壁から離れる距離。落ちるほど壁から離れ、少し広がる
+      const at = (x, s, out = 0.1 + 0.7 * s) => {
+        const side = x * width * (0.42 + 0.13 * s), y = LAKE.level + flip * top * (1 - s);
+        return isBack ? [u + side, y, z + out] : [u - Math.sign(u) * out, y, z + side];
+      };
+      const opt = flip > 0 ? { weight: 1.2 } : { ref: 7, density: 0.5 };
+      const hole = slit.map(([x, v]) => at(x, -v / top, 0.04)), [left, right] = edges.map((line) => line.map((p) => at(...p)));
+      still.paint('crack');
+      still.fan(hole);
+      still.paint('fall', flip > 0 ? 0 : 1);
+      still.band(left, right);
+      for (const line of [hole, left, right]) still.stroke(line, 'rock', opt);
+      for (const [x, s0, s1] of grooves) still.stroke([at(x, s0), at(x, s1)], 'detail', opt);
+      for (const { x, ...drop } of streaks) {
+        flow.stroke([at(x, 0), at(x, 1)], 'detail', flip > 0 ? { density: 2, weight: 1.5 } : { ref: 7, density: 0.7 });
+        drops.push({ ...drop, on: (s) => at(x, s, 0.16 + 0.7 * s) });
+      }
+      if (flip < 0) continue;
+      // 足元の泡。小さな丸い山を 1 列だけ重ねる
+      still.paint('fall', 2);
+      for (let x = -0.95; x < 1; x += rand(0.45, 0.75) / width) {
+        const r = rand(0.18, 0.34), out = rand(0.9, 1);
+        const puff = Array.from({ length: 9 }, (_, i) => i * Math.PI / 8).map((a) => at(x + r * Math.cos(a) * 1.8 / width, 1 - r * Math.sin(a) / top, out));
+        still.fan(puff);
+        still.stroke(puff, 'rock', { weight: 0.8 });
+      }
     }
+  }
+  const group = new THREE.Group(), lines = flow.build(base);
+  group.add(still.build(base), lines);
+  const { data } = lines.children[1].geometry.attributes.aA;   // 線分の両端（Sheet の build）。流れ落ちる線は、毎コマここを書き換えて動かす
+  const update = (dt) => {
+    drops.forEach((drop, i) => {
+      drop.phase = (drop.phase + dt * drop.pace / LAKE.fallTime) % 1;
+      const front = drop.phase * (1 + drop.lag);
+      const fall = (s) => { const k = clamp(s, 0, 1); return drop.on(k * (0.4 + 0.6 * k)); };   // 落ちるほど速く、線も長くなる
+      data.array.set([...fall(front - drop.lag), ...fall(front)], i * data.stride);
+    });
+    data.needsUpdate = true;
   };
   return { group, update };
 }
 
 // ほかの路線の橋と、その上を走るトロッコ。橋ごとに、橋の中央を原点、渡る向きを z とした座標で描く
 function createTrams(base) {
-  const { level, bridges, piers } = HALL, group = new THREE.Group();
+  const { level, bridges, piers, carGap } = HALL, group = new THREE.Group();
   const thin = { thin: true, weight: 0.8 };
-  const trams = bridges.map(({ at: [height, depth], length, yaw, meet, pace }) => {
+  const running = bridges.flatMap(({ at: [height, depth], length, yaw, trams, pace }) => {
     const at = (...p) => p, half = length / 2, span = new Sheet(...VISTA.draw);
     span.paint('wood');
     for (const x of [-0.5, 0.5]) span.box(at, [x - 0.1, x + 0.1], [-0.4, -0.05], [-half, half], 'timber', thin);
@@ -1189,31 +1242,38 @@ function createTrams(base) {
     span.paint('rust');
     for (const x of [-GAUGE, GAUGE]) span.box(at, [x - 0.04, x + 0.04], [0.05, 0.2], [-half, half], 'timber', thin);
 
-    // トロッコは、鉱石を積んだ箱と車輪だけの簡単な形にする
-    const sheet = new Sheet(...VISTA.draw);
-    const tub = (y, x, z) => [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z]];
-    const rim = tub(1.15, 0.6, 0.9), top = [0.1, 1.6, 0];
-    sheet.paint('iron');
-    sheet.beam([...tub(0.45, 0.42, 0.65), ...rim], 'timber');
-    sheet.paint('rust');
-    for (const x of [-GAUGE - 0.08, GAUGE + 0.08]) for (const z of [-0.45, 0.45]) {
-      const wheel = circle(0.2, (p, q) => [x, 0.38 + p, z + q]);
-      sheet.fan(wheel);
-      sheet.stroke(wheel, 'timber');
-    }
-    sheet.paint('stone', randInt(3));
-    sheet.fan([top, ...rim, rim[0]]);
-    for (const p of rim) sheet.stroke([p, top], 'rock');
-
-    const bridge = new THREE.Group(), tram = sheet.build(base);
+    const bridge = new THREE.Group();
     bridge.position.set(0, height, VISTA.center * BAY - depth);
     bridge.rotation.y = yaw;
-    bridge.add(span.build(base), tram);
+    bridge.add(span.build(base));
     group.add(bridge);
-    return { tram, half, meet, pace };
+
+    // トロッコは、鉱石を積んだ箱と車輪だけの簡単な形にする
+    return trams.map(([meet, cars]) => {
+      const sheet = new Sheet(...VISTA.draw);
+      for (let car = 0; car < cars; car++) {
+        const back = (car - (cars - 1) / 2) * carGap;
+        const tub = (y, x, z) => [[-x, y, back - z], [x, y, back - z], [x, y, back + z], [-x, y, back + z]];
+        const rim = tub(1.15, 0.6, 0.9), top = [0.1, 1.6, back];
+        sheet.paint('iron');
+        sheet.beam([...tub(0.45, 0.42, 0.65), ...rim], 'timber');
+        sheet.paint('rust');
+        for (const x of [-GAUGE - 0.08, GAUGE + 0.08]) for (const z of [-0.45, 0.45]) {
+          const wheel = circle(0.2, (p, q) => [x, 0.38 + p, back + z + q]);
+          sheet.fan(wheel);
+          sheet.stroke(wheel, 'timber');
+        }
+        sheet.paint('stone', randInt(3));
+        sheet.fan([top, ...rim, rim[0]]);
+        for (const p of rim) sheet.stroke([p, top], 'rock');
+      }
+      const tram = sheet.build(base);
+      bridge.add(tram);
+      return { tram, half: half - (cars - 1) / 2 * carGap, meet, pace };
+    });
   });
   const update = (dt, gap) => {
-    for (const { tram, half, meet, pace } of trams) {
+    for (const { tram, half, meet, pace } of running) {
       tram.position.z = -(gap + meet) * pace;
       tram.visible = Math.abs(tram.position.z) < half;
     }
@@ -1221,9 +1281,9 @@ function createTrams(base) {
   return { group, update };
 }
 
-// 余白の先の広い場所。walls は動かない部分を描き、create は動く部分の { group, update } を返す
+// 余白の先の見せ場。walls は動かない部分を描き、create は動く部分の { group, update(dt, gap) } を返す。gap は入口までの距離（入った後は負）
 const VISTAS = {
-  lake: { ...VISTA, ...LAKE, walls: lakeWalls, create: createRipples },
+  lake: { ...VISTA, ...LAKE, walls: lakeWalls, create: createFalls },
   shaft: { ...VISTA, ...SHAFT, walls: shaftWalls, create: createHoist },
   hall: { ...VISTA, ...HALL, walls: (sheet, m) => trestles(sheet, m, HALL.level / 2, 5.3), create: createTrams },
 };
@@ -1249,14 +1309,16 @@ function stepFork() {
 // 転轍機。線路の右脇の台座に立つレバーと、丸い標識。レバーは進む側へ倒れている
 function switchStand(sheet, m, side) {
   sheet.paint('rust');
-  // 小さくて見落としやすいので、坑木より 5 m 早く引き、遠いうちに形を見せる
-  const u = 0.88, w = 0.9, opt = { ref: w - 5 }, top = [u + side * 0.2, 0.95];
+  // 前後の位置は、枕木と枕木のちょうど中間。小さくて見落としやすいので、坑木より 5 m 早く引き、遠いうちに形を見せる
+  const u = 0.88, w = BAY / 2, opt = { ref: w - 5 }, top = [u + side * 0.2, 0.95];
   sheet.box((x, y, z) => m(u + x, y, w + z), [-0.12, 0.12], [0, 0.2], [-0.12, 0.12], 'timber', { ...opt, back: true });
-  for (const d of [-0.02, 0.02]) sheet.stroke([m(u + d, 0.2, w), m(top[0] + d, top[1], w)], 'timber', opt);
   const disc = circle(0.12, (x, y) => m(top[0] + x, top[1] + 0.12 + y, w), 20);
   sheet.stroke(disc, 'timber', opt);
   sheet.fan(disc, w);
-  sheet.stroke([m(u - 0.12, 0.1, w), m(-GAUGE, 0.1, w)], 'timber', { ...opt, weight: 0.7 });   // 線路を動かす棒
+  // レバーと、線路を動かす棒。レバーは薄い板にし、左右の縁の線を両方見せる。棒は台座の横から、枕木の間を通り、両方のレールの下をくぐる
+  sheet.paint('iron');
+  sheet.box((x, z, t) => m(mix(u, top[0], t) + x, mix(0.2, top[1], t), w + z), [-0.028, 0.028], [-0.001, 0.001], [0, 1], 'timber', { ...opt, thin: true });
+  sheet.box((z, y, x) => m(x, y, w + z), [-0.025, 0.025], [0.03, 0.07], [-GAUGE - 0.1, u - 0.12], 'timber', { ...opt, thin: true, weight: 0.7 });
 }
 
 // 分かれ道の区間。進まない側は、進む側を左右に鏡写しにした形
@@ -1304,11 +1366,16 @@ function tunnelBay(m) {
   const { timber, walls, notes, pick: pickColor } = SCENES[sceneIndex];
   const isExit = plan.rush === 0;   // 余白を抜けた所。切り口に必ず枠を立てる
   const hasTimber = isExit || plan.index % timber === 0;
+  const before = plan.decor;   // 手前の区間の装飾
   if (--plan.decorLeft <= 0) {
     plan.decor = plan.decor === 'none' ? pick(walls) : 'none';
     plan.decorLeft = randIntIn(DECOR[plan.decor]);
     plan.decorTint = randInt(3);
   }
+
+  // この枠に付けない注記。筋交いと重なる、梁の下の幅と、手前の区間の板に隠れる部品番号
+  const hidden = [plan.decor === 'braces' && 'width', before === 'planks' && 'balloon'];
+  const pickNote = (names) => NOTES[pick(names.filter((k) => !hidden.includes(k)))];
 
   const sheet = new Sheet(...rushStyle(plan.rush++));
   const near = plan.ring, far = plan.ring = rockRing();
@@ -1321,7 +1388,7 @@ function tunnelBay(m) {
   track(sheet, m);
   // 選択した部品の寸法。緑になるころに出し始める
   sheet.picked = !!part;
-  if (part) NOTES[part === 'track' ? 'depth' : pick(['width', 'height'])](sheet, m, { ref: -3 });
+  if (part) (part === 'track' ? NOTES.depth : pickNote(['width', 'height']))(sheet, m, { ref: -3 });
   if (hasTimber) {
     sheet.picked = part === 'timber';
     timberSet(sheet, m);
@@ -1330,11 +1397,10 @@ function tunnelBay(m) {
   }
   if (isExit) mouth(sheet, m, near);
   rockWall(sheet, m, near, far);
-  ({ planks, braces, pipe, fossils, vein, crystals })[plan.decor]?.(sheet, m, near);
+  if (hasTimber || plan.decor !== 'braces') ({ planks, braces, pipe, fossils, vein, crystals })[plan.decor]?.(sheet, m, near);   // 筋交いは枠のある所だけ
   if (Math.random() < CRATE_CHANCE) crate(sheet, m, randSign());
   if (--plan.note <= 0 && hasTimber && notes.length) {
-    // 筋交いのある枠では、梁の下に置く注記を避ける
-    NOTES[pick(notes.filter((k) => plan.decor !== 'braces' || (k !== 'width' && k !== 'balloon')))](sheet, m);
+    pickNote(notes)(sheet, m);
     plan.note = randIntIn(NOTE_BAYS);
   }
   return sheet;
@@ -1353,7 +1419,7 @@ function addBay() {
   };
 
   let sheet;
-  const place = VISTAS[SCENES[sceneIndex].vista], vista = plan.vista === place.bays && place;   // vista は広い場所の初めの区間だけ。全体はここで作る
+  const place = VISTAS[SCENES[sceneIndex].vista], vista = plan.vista === place.bays && place;   // vista は見せ場の初めの区間だけ。全体はここで作る
   if (plan.vista > 0) {
     sheet = new Sheet(...place.draw);
     track(sheet, m);
@@ -1372,7 +1438,7 @@ function addBay() {
     track(sheet, m);
     if (plan.blank === 0) { timberSet(sheet, m); beamSeam(sheet, m, plan.ring); mouth(sheet, m, plan.ring); }   // 坑道の切り口に、枠を立てる
     plan.middle = null;
-    // 余白に入ったら、その先の広い場所を抜けるまで、まっすぐ水平に進む
+    // 余白に入ったら、その先の見せ場を抜けるまで、まっすぐ水平に進む
     if (plan.blank === -1) Object.assign(path, { turn: 0, pitch: 0, straight: true, left: Math.round((BLANK.length + place.bays) * BAY / STEP) });
     if (plan.blank === 1 - BLANK.length) {
       plan.blank = randIntIn(BLANK.every);
@@ -1481,17 +1547,24 @@ function createBorder() {
       const [cx, cy] = at(i + 0.5, width / 2);
       text(names[i], size, cx, cy - size / 2, alpha);
     }
-    // 表題欄。幅、高さ、段の境の高さ、下の段の仕切り
+    // 表題欄。幅、高さ、段の境の高さ、左右の仕切り
     const [w, h, mid, split] = [0.5, 0.2, 0.085, 0.27].map((v) => v * k);
     const x0 = X - inner - w, y0 = inner - 1;
     cover(x0, y0, x0 + w, y0 + h);
     line(rect(x0, y0, x0 + w, y0 + h), 0.6);
     line([[x0, y0 + mid], [x0 + w, y0 + mid]], 0.4);
-    line([[x0 + split, y0], [x0 + split, y0 + mid]], 0.4);
-    text('TUNNEL', 0.055 * k, x0 + w / 2, y0 + mid + 0.03 * k);
+    line([[x0 + split, y0], [x0 + split, y0 + h]], 0.4);
+    // 図名の代わりの絵。言葉を使わず、左にトロッコの側面、右にレールの断面を描く
+    const draw = (x, points) => line(points.map(([dx, dy]) => [x + dx * k, y0 + mid + dy * k]), 0.45);
+    const left = x0 + split / 2, right = x0 + (split + w) / 2;
+    draw(left, [[-0.036, 0.044], [0.036, 0.044], [0.052, 0.096], [-0.052, 0.096], [-0.036, 0.044]]);
+    for (const side of [-1, 1]) draw(left, circle(0.011, (x, y) => [side * 0.022 + x, 0.033 + y], 16));
+    draw(left, [[-0.085, 0.022], [0.085, 0.022]]);
+    const half = RAIL.map(([x, y]) => [x * 0.62, (y - RAIL[0][1]) * 0.62 + 0.02]);
+    draw(right, [...half, ...half.map(([x, y]) => [-x, y]).reverse(), half[0]]);
     text('1:50', 0.036 * k, x0 + split / 2, y0 + 0.025 * k);
     // 第三角法の記号。円すい台を、左に正面、右に横から見た形
-    const cx = x0 + (split + w) / 2, cy = y0 + mid / 2, [R, r, gap] = [0.026, 0.013, 0.045].map((v) => v * k);
+    const cx = right, cy = y0 + mid / 2, [R, r, gap] = [0.026, 0.013, 0.045].map((v) => v * k);
     for (const radius of [R, r]) line(circle(radius, (x, y) => [cx - gap + x, cy + y], 24), 0.4);
     line([[cx + gap - R, cy - r], [cx + gap + R, cy - R], [cx + gap + R, cy + R], [cx + gap - R, cy + r], [cx + gap - R, cy - r]], 0.4);
   } else if (frame === 'bands') {
@@ -1553,10 +1626,11 @@ function updateCamera(dt) {
   const ahead = poseAt(cartS + LOOK_AHEAD);
   // レールの継ぎ目を越えるたびの、すぐ収まる揺れ
   const since = (cartS + JOLT_AHEAD) % (BAY * RAIL_BAYS);
-  const jolt = JOLT * Math.exp(-since * 1.8) * Math.sin(since * 9) * Math.sqrt(speed / BASE_SPEED);
+  const run = runSpeed();
+  const jolt = JOLT * Math.exp(-since * 1.8) * Math.sin(since * 9) * Math.sqrt(run / BASE_SPEED);
 
   const eye = here.pos.map((p, i) => p + here.up[i] * (EYE_V + jolt));
-  // 広い場所に近づくときは、滑車や頭上の橋を見上げる
+  // 見せ場に近づくときは、滑車や頭上の橋を見上げる
   const into = cartS - (bays.find((b) => b.vista)?.s0 ?? Infinity);
   const [rise, until] = VISTAS[SCENES[sceneIndex].vista].look;
   const lift = rise * smoothstep(into, -15, -6) * (1 - smoothstep(into, until, until + 8));
@@ -1573,7 +1647,7 @@ function updateCamera(dt) {
   cart.group.position.set(...here.pos.map((p, i) => p - eye[i] + here.up[i] * jolt * 2.2));
   orient(cart.group, here);
   // ランタンは、曲がりの外側へ遅れて振れる振り子
-  const force = SWING * Math.tanh(-here.turn * speed * speed * 0.12 / SWING) + jolt * 9;
+  const force = SWING * Math.tanh(-here.turn * run * run * 0.12 / SWING) + jolt * 9;
   lamp.vel += (-(lamp.angle - force) * 38 - lamp.vel * 1.6) * dt;
   lamp.angle += lamp.vel * dt;
   cart.hanging.rotation.z = lamp.angle;
@@ -1606,6 +1680,7 @@ function setScene(index) {
   plan = newPlan();
   lamp = { angle: 0, vel: 0 };
   cartS = 0;
+  boost = 1;
   intro = 0;
   sceneNameEl.textContent = params.name;
 }
@@ -1614,6 +1689,9 @@ function setScene(index) {
 function setSpeed(value) {
   speed = clamp(value, MIN_SPEED, MAX_SPEED);
 }
+
+// いまの速さ。急な下りでは強度の速さより上がる
+const runSpeed = () => Math.min(speed * boost, RUN.top);
 
 // ---- メインループ ----
 let last = performance.now();
@@ -1624,8 +1702,12 @@ function tick(now) {
   // 走り出し。線が前方へ伸びていき、トロッコは少し遅れて動き出す
   intro = Math.min(1, intro + dt / INTRO_SEC);
   shared.uIntro.value = smoothstep(intro, 0, 1);
-  cartS += dt * speed * shared.uIntro.value;
+  const step = dt * runSpeed() * shared.uIntro.value;
+  cartS += step;
   updateBays();
+  // 急な下りで勢いが付き、平らになるとゆっくり戻る。時間でなく距離で変え、どの強度でも下りの間に速くなるようにする
+  const aim = 1 + RUN.gain * Math.max(0, SLOPE - poseAt(cartS).fwd[1]);
+  boost = mix(aim, boost, Math.exp(-step / (aim > boost ? RUN.up : RUN.down)));
   updateCamera(dt);
   renderer.render(scene, camera);
 }
