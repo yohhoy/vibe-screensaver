@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tide Postcard</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  /* 強度のゲージを机の上に出す。細い画面では、はがきの白い余白に掛かるので、暗い溝と海の色にして、木と紙のどちらでも見せる */
+  #intensity { right: max(1.4vmin - 3px, env(safe-area-inset-right)); background: rgba(0,0,0,0.5); box-shadow: 0 0 0 1px rgba(0,0,0,0.5); }
+  #intensity .fill { background: #2cc5cf; }
+</style>
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の葉書 / F・ダブルクリック: 全画面 / ↑↓: 潮の速さ</span>
+  <span class="touch-only">左右スワイプ: 次の葉書 / 上下スワイプ: 潮の速さ</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, rand, randInt, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は m。海岸に沿って進んだ距離を along、海岸線から沖へ向かう距離を d（陸は負）と書く
+
+// カメラ
+const CAM_HEIGHT = 15;
+const CAM_HEIGHT_TALL = 20;       // 縦長の画面では、高くして横に広く写す
+const CAM_PITCH = 0.285;          // 見下ろす角度 (rad)
+const CAM_FOV = 50;               // 縦の画角（度）。縦長の画面では CAM_FOV_TALL
+const CAM_FOV_TALL = 62;
+const CAM_SPEED = 1.5;            // 進む速さ (m/秒)。人が歩くくらい
+const CAM_SIDE = -8;              // 潮位 0 の波打ち際から見た横の位置（負は陸の側）。砂浜を広く写し、海も手前まで入る所
+const CAM_SIDE_TALL = -4;
+const CAM_FOLLOW = 0.4;           // 波打ち際の動きに付いていく割合。1 にすると、潮が動いても画面の中で線が動かない
+const CAM_LOOK = [15, 75];        // 向きを決めるのに見る、海岸線の近い点と遠い点（前方への距離）
+
+// 潮
+const BASE_TIDE_SPEED = 1;        // 潮の速さ（倍率）。1 で TIDE_PERIOD 秒で満ちて引く
+const MIN_TIDE_SPEED = 0.5;
+const MAX_TIDE_SPEED = 4;
+const TIDE_SPEED_STEP = 1.4;      // ↑↓ 1回あたりの倍率
+const TIDE_PERIOD = 240;          // 満潮から次の満潮まで (秒)
+const TIDE_RANGE = 0.7;           // 平均からの上下 (m)
+const TIDE_DWELL = 1.15;          // 大きいほど、満潮と干潮で長くとどまる（0 より大きく π/2 以下）
+const TIDE_START = 0.2;           // シーンの初めの、潮の周期の中の位置（0 が満潮、0.5 が干潮）
+const DRY_TIME = 60;              // 潮が引いたあと、砂が乾いていく時間の目安 (秒)
+
+const SEA_HAZE = 0.95;            // 海の霞みの上限（霞む距離 haze に対する割合）。小さいほど、水平線で海と空がくっきり分かれる
+
+// 寄せ波
+const SWASH_PERIOD = 6.5;         // 波が寄せる間隔 (秒)
+const UPRUSH = 0.26;              // 1 つの波（間隔の 2 倍の時間）のうち、駆け上がる時間の割合
+const BACKWASH = 0.6;             // 同じく、引く時間の割合。駆け上がるより長くする
+const SWASH_REACH = 0.24;         // 波が駆け上がる高さの目安 (m)。浜の傾きで割ると水平の距離になる
+const CREST_GAP = 17;             // 沖から来る波の間隔 (m)
+
+// 浜
+const SLOPE = 0.09;               // 波打ち際の傾き
+const LAND_HEIGHT = 1.9;          // 砂浜の奥の高さ (m)。陸は、波打ち際からここへなだらかに近づく
+const COAST_WAVES = [[7, 230], [3, 103], [0.8, 37]];   // 海岸線の曲がり [振幅, 波長] (m)
+const ROCK_GAP = 150;             // 沖の岩の群れの間隔 (m)
+const ROCK_JITTER = 0.34;         // 間隔に対するずれの割合
+const ROCK_DIST = [32, 58];       // 海岸線から岩までの距離の範囲 (m)
+const ROCK_SINK = 0.2;            // 岩ごとに、まわりの砂と砂の道を沈める深さの上限 (m)。道のつながる時機がずれる
+const ROCK_SIZE = [1.2, 2.8];     // いちばん大きい岩の、横の半径の範囲 (m)。ヤシ（高さ 6.5〜11 m）よりずっと低くする
+const ROCK_VARIANTS = 5;          // 岩の形の種類
+const ROCK_COUNT = 5;             // 同時に描く群れの数。ROCK_FAR の先まで届く数にする
+const ROCK_FAR = [330, 390];      // まわりの砂が海から現れてくる距離の範囲 (m)
+const BAR_CREST = -0.4;           // 砂の道のいちばん低い所の高さ (m)。潮位がこれを下回るとつながる
+
+// ヤシと低木
+const PALM_GAP = 1.7;             // 林のヤシの、海岸に沿った間隔 (m)
+const PALM_RANGE = [-20, 270];    // ヤシを置く範囲（カメラから前方への距離）
+const PALM_FAR = 110;             // これより遠くのヤシは、小葉の粗い形で描く (m)
+const FOREST = [-72, -40];        // 林の範囲 (d)。手前の端までが砂浜の幅になる
+const LEAN_EVERY = 21;            // 林から離れて海へ傾くヤシの間隔（林のヤシの本数）
+const PALM_VARIANTS = 6;          // ヤシの形の種類。このうち 2 つは、次の若木と傾いたヤシ
+const YOUNG = PALM_VARIANTS - 2;  // 幹の無い若木の番号
+const LEANING = PALM_VARIANTS - 1;   // 海へ大きく傾いたヤシの番号
+const SHRUB_GAP = 0.8;            // 林の縁の低木の、海岸に沿った間隔 (m)
+const SHRUB_VARIANTS = 3;         // 低木の形の種類
+const LITTER_GAP = 18;            // 砂に落ちたヤシの葉か実の、海岸に沿った間隔 (m)
+const LITTER_RANGE = [-40, -31];  // 落ちている範囲 (d)。林の縁から、砂浜の島側の 4 分の 1 ほどまで
+const DRIFT_GAP = 140;            // 大きな流木の間隔 (m)
+const DRIFT_RANGE = [-33, -23];   // 流木を置く範囲 (d)。満潮の波が届かない所
+const DRIFT_SIZE = [4, 7];        // 流木の長さの範囲 (m)。太さも比例して変わる
+const DRIFT_VARIANTS = 3;         // 流木の形の種類
+const PROP_BLOCK = 12;            // ヤシ・低木・岩を並べ直す間隔（進んだ距離 m）
+
+// 海鳥
+const BIRD_GAP = 100;             // 群れが現れる間隔 (秒)
+const BIRD_TIME = 36;             // 1 つの群れが飛び去るまでの時間 (秒)
+const BIRD_COUNT = 5;             // 1 つの群れの数の上限
+const BIRD_SIZE = 1.5;            // 片方の翼の長さ (m)。実在の大きな海鳥（1.1 m ほど）より大きめに誇張する。実物大では、遠くで点にしか見えない
+
+// 絵はがき
+const MARGIN = 0.028;             // 白い余白の幅（はがきの短い辺に対する割合）
+const MAX_TILT = 1.5 * Math.PI / 180;   // はがきを置く角度の上限 (rad)。シーンごとに、左右どちらかへ傾ける
+const DESK = 0.015;               // まっすぐ置いたときに、はがきのまわりに見せる机の最小の幅（同上）。傾けると紙の角は切れるが、絵は切れない
+const STILL_TIME = [3, 7];        // シーンが始まってから、絵が動き始める時刻と、ふつうの速さになる時刻 (秒)
+const MAX_ASPECT = 16 / 9;        // はがきの縦横比の上限（縦長はこの逆数まで）。それより細長い画面では、机を広く見せる
+
+const MAX_PIXEL_RATIO = { pc: 1.5, touch: 1 };
+const PICTURE_SCALE = 0.8;        // 景色を描く解像度の、画面に出るはがきの大きさに対する割合。紙と印刷の癖は、画面の解像度で描く
+
+// シーン。色は画面に出る値（sRGB）をそのまま書く
+// - sky: [天頂, 地平線]、water: 浅い順の色、deep: 色が替わる水深 (m)、sun: 光の向き [方位 (右が正), 高さ, 縦長の画面での方位（省くと同じ）] (rad)
+// - shadow: 影の濃さ（0 で無し）、haze: 霞む距離 (m)、gloss: 濡れた砂の照りと、水底の光の網目の強さ
+// - foliage: 草木の細かさ [ヤシの葉の枚数, 葉の片側に付く小葉の数, 小葉の幅の半分（ヤシの高さに対する割合）, 低木の葉の枚数]
+// - label: 下の余白に刷る番号 [寄せる側, 書体, 文字]。# は、シーンが始まるたびに変わる数字
+// - print: 印刷の癖（0 水彩、1 網点、2 無し）、style: 塗り方を替えるシェーダーの定義名
+const SCENES = [
+  {
+    name: 'Chrome', print: 1,
+    sky: [0x1565c4, 0x8fd0f0], sand: 0xfbeccb, wet: 0xc39a64, foam: 0xffffff, leaf: 0x4d7f34, trunk: 0x94765a, rock: 0xa39682, grove: 0x37632f,
+    water: [0x9fecd6, 0x18bfc4, 0x0a56a8], deep: [0.3, 1.5, 5.0], sun: [0.7, 1.15], shadow: 0.42, haze: 700, gloss: 0.35,
+    foliage: [24, 21, 0.0075, 240], label: ['left', '500 42px Helvetica, Arial, sans-serif', 'PC-####-B'],
+  },
+  {
+    name: 'Watercolor', print: 0, style: 'WASH',
+    sky: [0x8088b8, 0xf8dcb4], sand: 0xfbe6c4, wet: 0xdcaea2, foam: 0xffffff, leaf: 0x6f8f8c, trunk: 0x7d6284, rock: 0xb59ab4, grove: 0x9fb09c,
+    water: [0xe3b9d2, 0xb29ccc, 0x6876b8], deep: [0.4, 1.4, 3.6], sun: [0.42, -0.003, 0.2], shadow: 0, haze: 260, gloss: 0,
+    foliage: [10, 6, 0.042, 24], label: ['right', '52px "Bradley Hand", "Segoe Print", cursive', '##/150'],
+  },
+  {
+    name: 'Poster', print: 2, style: 'POSTER',
+    sky: [0x12264a, 0x2c6076], sand: 0x7fa9a4, wet: 0x2c5768, foam: 0xd3e3cf, leaf: 0x0a1626, trunk: 0x0a1626, rock: 0x0a1626, grove: 0x0e1e33,
+    water: [0x3f8a8c, 0x1f5a70, 0x17385c], deep: [0.3, 1.5, 5.0], sun: [0.14, 0.085], shadow: 0, haze: 1e6, gloss: 0,
+    foliage: [10, 8, 0.036, 24], label: ['center', '500 40px Futura, "Century Gothic", sans-serif', 'No. ###'],
+  },
+];
+const MOON_COLOR = 0xf4e6a6;
+const MOON_SIZE = 0.028;          // 月の半径（空の角度 rad）
+const SEA_STEPS = 4;              // Poster の海の色の段数（2 以上）
+const CLOUD_GAP = 130;            // Poster の月を雲が横切る間隔 (秒)
+const CLOUD_SPEED = 0.02;         // その雲が流れる速さ (rad/秒)。月に掛かるのは十数秒になる
+const SUNSET_SIZE = 0.028;        // 沈みかけの太陽の半径（空の角度 rad）。実物の 6 倍ほど。実物どおりだと、にじみに紛れて見えない
+
+// ---- ユーティリティ ----
+// 画面に出る値（sRGB）のまま、変換せずに持つ色。シェーダーは色空間を変換しない
+const rawColor = (hex) => new THREE.Color().setHex(hex, THREE.LinearSRGBColorSpace);
+// 整数 n ごとに決まる乱数の列。同じ場所は、いつ作り直しても同じ姿になる
+const randomAt = (n, salt) => seededRandom(Math.imul(n, 0x9e3779b1) ^ Math.imul(salt, 0x85ebca6b) ^ seed);
+const mix = (a, b, t) => a + (b - a) * t;
+
+// ---- シェーダー ----
+// 地形。海岸線と陸の高さは、JS の coastAt・landHeight と同じ式（こちらだけ、細かなうねりを足す）。
+// p は (x, 前方への距離)。海岸に沿った位置は、位相とテクスチャのずれとして JS から渡し、進み続けても座標が大きくならない
+const SCROLL_WRAP = 512;          // uScroll を折り返す長さ。模様の大きさは、これを整数で割った値にする
+const TERRAIN_GLSL = /* glsl */`
+  uniform vec3 uCoastPhase;
+  uniform vec4 uRocks[${ROCK_COUNT}];   // x, 前方への距離, 砂の道の曲がり, 沈める深さ
+  uniform float uScroll;
+  uniform float uTide;
+  uniform sampler2D uNoise;
+
+  float coastAt(float w) {
+    return ${COAST_WAVES.map(([amp, len], i) => `${amp.toFixed(3)} * sin(w * ${(TAU / len).toFixed(7)} + uCoastPhase[${i}])`).join(' + ')};
+  }
+  // 大きさ size (m) で繰り返す模様
+  vec4 pattern(vec2 p, float size) { return texture2D(uNoise, (p + vec2(0.0, uScroll)) / size); }
+  float smoothMax(float a, float b, float k) {
+    float t = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
+    return mix(b, a, t) + k * t * (1.0 - t);
+  }
+  // 高さと、海岸線からの距離 d
+  vec2 ground(vec2 p, float bump) {
+    float d = p.x - coastAt(p.y);
+    float h = d < 0.0 ? ${LAND_HEIGHT.toFixed(1)} * (1.0 - exp(d * ${(SLOPE / LAND_HEIGHT).toFixed(5)})) : max(-${SLOPE} * d - 0.0006 * d * d, -9.0);
+    for (int i = 0; i < ${ROCK_COUNT}; i++) {
+      vec4 o = uRocks[i];
+      vec2 q = p - o.xy;
+      if (abs(q.y) > 40.0) continue;
+      float r = length(q);
+      h = smoothMax(h, 0.05 - 0.075 * r - o.w, 0.25);
+      // 砂の道: 海岸から岩まで。真ん中がいちばん低い
+      float len = o.x - 3.0 - (p.x - d);
+      float t = clamp(d / len, -0.2, 3.0);
+      float e = q.y - o.z * sin(3.1416 * t);
+      float c = min(2.0 * t - 1.0, 1.1);
+      h = smoothMax(h, ${BAR_CREST.toFixed(3)} * (1.0 - c * c) - 0.1 * (sqrt(e * e + 5.0) - 2.236) - o.w - 9.0 * max(t - 1.08, 0.0), 0.12);
+    }
+    return vec2(h + (bump - 0.5) * 0.13, d);
+  }
+  float bumpAt(vec2 p) { return textureLod(uNoise, (p + vec2(0.0, uScroll)) / 64.0, 2.5).r; }
+`;
+
+// 空と、霞・月明かりの色。
+// 景色の絵の不透明度には、水彩で絵の具がにじむ度合い（0 が空、0.7 が海、太陽は 0.6、細い葉の集まる草木は 0.8、1 が陸と、岩のような塊の物）を入れる
+const LIGHT_GLSL = /* glsl */`
+  uniform vec3 uSkyTop, uSkyLow, uMoonColor;
+  uniform vec3 uSun;
+  uniform float uHaze;
+  // しきい値で切る。境目は 1 画素の幅でならす
+  float cut(float edge, float v) { return clamp((v - edge) / max(fwidth(v), 1e-5) + 0.5, 0.0, 1.0); }
+  vec3 skyColor(vec3 dir) {
+    float y = max(dir.y, 0.0);
+    #ifdef POSTER
+      vec3 c = mix(uSkyLow, mix(uSkyLow, uSkyTop, 0.5), cut(0.035, y));
+      c = mix(c, uSkyTop, cut(0.095, y));
+      return mix(c, uMoonColor, cut(-${MOON_SIZE}, -acos(clamp(dot(dir, uSun), -1.0, 1.0))));
+    #elif defined(WASH)
+      return mix(mix(uSkyLow, vec3(0.90, 0.67, 0.68), smoothstep(0.0, 0.09, y)), uSkyTop, smoothstep(0.05, 0.24, y));
+    #else
+      return mix(uSkyLow, uSkyTop, 1.0 - exp(-y * 4.5));
+    #endif
+  }
+  vec3 addHaze(vec3 c, float dist) { return mix(uSkyLow, c, exp(-dist / uHaze)); }
+`;
+
+const SkyShader = {
+  vertexShader: /* glsl */`
+    varying vec3 vDir;
+    void main() {
+      vDir = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      gl_Position.z = gl_Position.w * 0.99999;
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vDir;
+    uniform sampler2D uNoise;
+    uniform float uCloud;           // 月を横切る雲の、月からの方位のずれ (rad)
+    ${LIGHT_GLSL}
+    void main() {
+      vec3 dir = normalize(vDir);
+      vec3 c = skyColor(dir);
+      vec2 at = vec2(atan(dir.x, -dir.z), dir.y);
+      float dry = 0.0;
+      #ifdef POSTER
+        // 横に長い、平らな雲
+        float n = texture2D(uNoise, at * vec2(0.13, 1.5) + vec2(0.31, 0.12)).r;
+        c = mix(c, uSkyLow * 1.18, cut(0.6, n) * cut(0.03, dir.y));
+        // 月を横切る雲。thick は厚み（正の所が雲）。輪郭は模様で崩し、月に近い薄い所を明るい段にする。月は透ける
+        vec2 moon = at - vec2(atan(uSun.x, -uSun.z), uSun.y), q = moon - vec2(uCloud, -0.004);
+        vec4 lump = texture2D(uNoise, q * vec2(1.4, 6.0) + vec2(0.37, 0.61)) - 0.5;
+        float thick = 0.75 - 17.0 * q.x * q.x - abs(q.y) / 0.019 + lump.r * 2.2 + lump.g * 0.8;
+        vec3 cloud = mix(uSkyLow * 1.3, vec3(0.42, 0.6, 0.62), cut(0.0, 0.75 - thick - 5.0 * length(moon)));
+        c = mix(c, cloud, 0.65 * cut(0.0, thick));
+      #elif defined(WASH)
+        // 薄曇りの空。濡れた紙に落とした灰色がかった藤色の雲と、塗り残した明るい所
+        float n = texture2D(uNoise, at * vec2(0.24, 1.3) + vec2(0.1, 0.43)).r;
+        c = mix(c, vec3(0.62, 0.55, 0.68), smoothstep(0.44, 0.7, n) * 0.75);
+        c = mix(c, vec3(0.98, 0.93, 0.86), smoothstep(0.42, 0.24, n) * 0.6);
+        // 水平線に沈みかけた太陽と、まわりの明るみ。太陽は、空ほどにじませずに縁を残す
+        float away = acos(clamp(dot(dir, uSun), -1.0, 1.0));
+        float sunset = cut(-${SUNSET_SIZE}, -away);
+        c = mix(c, vec3(1.0, 0.85, 0.64), 0.7 * exp(-away * away * 60.0));
+        c = mix(c, vec3(0.99, 0.70, 0.53), sunset);
+        // 水平線の近くに横たわる雲の帯。太陽には薄く掛け、丸みを残す
+        float bank = smoothstep(0.42, 0.62, texture2D(uNoise, at * vec2(0.3, 6.0) + vec2(0.55, 0.2)).r) * smoothstep(0.0, 0.012, dir.y) * smoothstep(0.1, 0.03, dir.y);
+        c = mix(c, vec3(0.76, 0.63, 0.69), bank * mix(0.6, 0.25, sunset));
+        dry = 0.6 * sunset;                            // 1 にすると、縁の溜まりが輪郭線に見える
+      #else
+        // 水平線の上に並ぶ積雲。底は平らで、少し青い
+        vec4 n = texture2D(uNoise, at * vec2(0.42, 1.5) + vec2(0.2, 0.55));
+        float puff = n.r * 0.62 + n.g * 0.38 - max(dir.y - 0.03, 0.0) * 1.3;
+        float cloud = smoothstep(0.5, 0.6, puff) * smoothstep(0.012, 0.03, dir.y);
+        c = mix(c, mix(vec3(0.74, 0.85, 0.94), vec3(1.0, 0.99, 0.96), smoothstep(0.52, 0.68, puff)), cloud * 0.95);
+      #endif
+      gl_FragColor = vec4(c, dry);
+    }`,
+};
+
+// 地面と海。1 枚の網を、陸では地面、海では水面の高さに置く。砂か水かは画素ごとに決める
+const BeachShader = {
+  vertexShader: /* glsl */`
+    ${TERRAIN_GLSL}
+    uniform float uCamX;
+    varying vec2 vP;
+    varying vec3 vWorld;
+    void main() {
+      vP = vec2(uCamX + position.x, position.y);
+      float bump = bumpAt(vP);
+      vec2 g = ground(vP, bump);
+      float y = max(g.x, uTide);
+      // ヤシを置かない遠くの林と、林の奥の茂みは、地面を持ち上げて見せる
+      bump = textureLod(uNoise, (vP + vec2(0.0, uScroll)) / 64.0, 5.0).r;   // 網の目より細かいと、規則的な模様が出る
+      float hill = 60.0 * smoothstep(${(FOREST[1] - 40).toFixed(1)}, ${(FOREST[1] - 400).toFixed(1)}, g.y) * textureLod(uNoise, (vP + vec2(0.0, uScroll)) / ${SCROLL_WRAP.toFixed(1)}, 0.0).r;
+      y += (7.0 + 5.0 * bump + hill) * smoothstep(${(FOREST[1] - 1).toFixed(1)}, ${(FOREST[1] - 11).toFixed(1)}, g.y)
+        * max(smoothstep(${(PALM_RANGE[1] - 110).toFixed(1)}, ${(PALM_RANGE[1] - 20).toFixed(1)}, vP.y), smoothstep(${(FOREST[0] + 6).toFixed(1)}, ${(FOREST[0] - 6).toFixed(1)}, g.y));
+      vWorld = vec3(vP.x, y, -vP.y);
+      gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+    }`,
+  fragmentShader: /* glsl */`
+    ${TERRAIN_GLSL}
+    ${LIGHT_GLSL}
+    uniform vec3 uSand, uWet, uFoam, uGrove, uWater[3];
+    uniform vec3 uDeep;
+    uniform float uWetLevel, uSwash, uGloss;
+    uniform vec4 uDrift;
+    uniform float uVeil;            // 月に雲が掛かっている度合い (0〜1)。光の帯を細くする
+    varying vec2 vP;
+    varying vec3 vWorld;
+
+    // 水面に伸びる光の道（0 より大きい所が光る）。波に切られた、横に長い切れ端にする。turn は光の方位からのずれ (rad)
+    float lightPath(float turn, float dist) {
+      float sliver = texture2D(uNoise, vec2(vP.x * 0.006, log(dist) * 1.7) + uDrift.xy).a;   // 縞の間隔は画面でそろえる
+      return 0.05 * (sliver * 4.2 - 1.55 - 1.1 * uVeil) - abs(turn);
+    }
+
+    // 泡の量（0 より大きい所が泡）。濃さ body を、大小 2 つを重ねた網目で削る。位置を歪ませて、網目が多角形に見えないようにする。
+    // 網目で足せるのは 0.95 までなので、薄い所は模様を読まずに抜ける。細かさの段は、抜ける前に求めた変化量で選ぶ
+    float foamAt(vec2 at, float body) {
+      vec2 dx = dFdx(at) / 16.0, dy = dFdy(at) / 16.0;
+      if (body < 0.05) return -1.0;
+      vec4 bend = textureGrad(uNoise, at / 16.0, dx, dy);
+      at += (bend.rg - 0.5) * 2.4 + (textureGrad(uNoise, at / 4.0, dx * 4.0, dy * 4.0).rg - 0.5) * 0.5;
+      const float FINE = ${(90 * 16 / SCROLL_WRAP).toFixed(5)};
+      float net = max(textureGrad(uNoise, at / 16.0, dx, dy).b * 0.95, textureGrad(uNoise, at / 16.0 * FINE + 0.37, dx * FINE, dy * FINE).b * 0.75);
+      return body - 1.0 + min(net * 0.8 + (bend.a - 0.5) * 0.9 + 0.1, 0.95);      // 所々で濃く、所々で途切れさせる
+    }
+
+    void main() {
+      vec4 broad = pattern(vP, 64.0);
+      vec4 fine = pattern(vP, 8.0);
+      vec2 g = ground(vP, bumpAt(vP));
+      float h = g.x;
+      vec3 view = vWorld - cameraPosition;
+      float dist = length(view);
+      view /= dist;
+
+      // 寄せ波。2 つの波を半周期ずらして重ね、前の波が引ききらないうちに次を寄せる。
+      // 時機と届く高さは海岸に沿ってなめらかに変え、先端を弧の連なりにする
+      float w = vP.y + uScroll;
+      vec4 lobe = textureLod(uNoise, vec2(0.13, w / ${(SCROLL_WRAP / 7).toFixed(5)}), 1.0);
+      float shift = uSwash + textureLod(uNoise, vec2(0.61, w / ${(SCROLL_WRAP / 3).toFixed(5)}), 2.0).r * 1.3;
+      float calm = (uTide - h) / ${SLOPE};         // 静かな波打ち際から沖への距離に直した深さ (m)
+      float level = uTide, water = smoothstep(0.0, 1.6, calm), foamAmount = -1.0, film = 0.0, mark = 0.0, lip = 0.0, reach = 0.0;
+      for (int k = 0; k < 2; k++) {
+        float p = fract(shift + float(k) * 0.5);
+        float high = ${SWASH_REACH} * (0.45 + 1.1 * (k == 0 ? lobe.r : lobe.g));
+        // 減速しながら駆け上がり、加速しながら引く
+        float up = p / ${UPRUSH}, down = (p - ${UPRUSH}) / ${BACKWASH};
+        float run = p < ${UPRUSH} ? 1.0 - (1.0 - up) * (1.0 - up) : max(1.0 - down * down, 0.0);
+        float edge = calm + high * run / ${SLOPE};   // 波の先端から沖への距離 (m)
+        float back = smoothstep(0.0, 0.45, down);
+        level = max(level, uTide + high * run);
+        reach = max(reach, high);
+        // 寄せる水は縁がくっきりし、引く水は薄くなって砂に透ける
+        water = max(water, mix(cut(0.0, edge), smoothstep(0.0, 2.4, edge), back));
+        // 泡。前線では厚く、後ろは網目にほどけ、引くにつれて沖へ伸びながら消える。模様は先端と一緒に動かす
+        float body = 1.35 * exp(-max(edge, 0.0) / 0.75) * (1.0 - smoothstep(0.0, 0.5, down));
+        body = max(body, 0.78 * smoothstep(8.0, 0.6, edge) * (1.0 - smoothstep(0.1, 0.8, p)));
+        foamAmount = max(foamAmount, foamAt(vec2(edge * mix(1.0, 0.45, back) + float(k) * 3.1, w), edge < 0.0 ? 0.0 : body));
+        lip = max(lip, smoothstep(-0.45, 0.0, edge) * step(edge, 0.0) * (1.0 - back));
+        // 水が引いてからの時間で薄れる照りと、いちばん上まで届いた所に残る泡の筋
+        float y = (h - uTide) / high;
+        float leave = ${UPRUSH} + ${BACKWASH} * sqrt(clamp(1.0 - y, 0.0, 1.0));
+        float age = p > leave ? p - leave : p + 1.0 - leave;
+        film = max(film, (edge > 0.0 ? 1.0 : exp(-age * 3.2)) * smoothstep(1.02, 0.9, y));
+        mark = max(mark, smoothstep(0.13, 0.0, abs((y - 0.98) * high / ${SLOPE} + (fine.g - 0.5) * 0.7)) * step(0.0, down) * (1.0 - smoothstep(0.35, 0.95, p)) * smoothstep(0.35, 0.65, broad.g));
+      }
+      float depth = level - h;
+
+      // 沖から来て砕ける波。前線の後ろに厚い泡、その後ろに網目を引く。x は砕けた所から沖への距離 (m)
+      float q = fract(calm / ${CREST_GAP.toFixed(1)} + shift * 2.0 + (fine.r - 0.5) * 0.07);
+      float x = q * ${CREST_GAP.toFixed(1)};
+      float near = smoothstep(22.0, 10.0, calm) * smoothstep(-0.5, 1.5, calm)
+        * smoothstep(0.32, 0.6, pattern(vec2(vP.x * 0.3, vP.y), 128.0).r + 0.3 * smoothstep(12.0, 2.0, calm));
+      float surf = 1.35 * exp(-x / 1.3) + 0.6 * smoothstep(9.0, 1.0, x);
+      foamAmount = max(foamAmount, foamAt(vec2(x, w), near * surf * smoothstep(0.0, 0.3, x)));
+
+      // 濡れた砂。潮が引くと、上のほうから乾く
+      float top = max(uWetLevel, uTide) + reach * 0.9 + (broad.g - 0.5) * 0.06;
+      float wet = smoothstep(top + 0.02, top - 0.2, h);
+      float inland = -g.y + ${(FOREST[1] + 1.5).toFixed(1)} + (broad.g - 0.5) * 7.0;
+      #ifndef POSTER
+        inland += (fine.r - 0.5) * 7.0;                // 砂へ這い出すつる草
+      #endif
+      float grove = smoothstep(-0.6, 0.6, inland);
+      // 林の中の、草の間に見える砂
+      float bare = 0.85 * smoothstep(0.42, 0.62, broad.r * 0.55 + fine.g * 0.45) * smoothstep(${(FOREST[0] - 2).toFixed(1)}, ${(FOREST[0] + 8).toFixed(1)}, g.y) * smoothstep(230.0, 120.0, dist);
+      float hazeDist = mix(dist, min(dist, uHaze * ${SEA_HAZE}), water);
+      vec3 c;
+
+      #ifdef POSTER
+        float foam = max(cut(0.16, foamAmount), cut(0.5, mark));
+        water = cut(0.5, water);
+        // 月明かりの帯。カメラから見た方位で決める。水面では波に切られ、濡れた砂では浜の起伏に沿って揺れる
+        float turn = atan(view.x, -view.z) - atan(uSun.x, -uSun.z);
+        float glow = cut(0.0, lightPath(turn, dist));
+        // 海の色の段。境目は深いほど間を広げ、段の色は 3 色の間を等分する
+        c = uWater[0];
+        ${Array.from({ length: SEA_STEPS - 1 }, (_, i) => {
+          const t = (i + 1) / (SEA_STEPS - 1) * 2, k = t > 1 ? 1 : 0;
+          return `c = mix(c, mix(uWater[${k}], uWater[${k + 1}], ${(t - k).toFixed(3)}), cut(uDeep.y * ${(0.15625 * 32.768 ** ((i + 1) / SEA_STEPS)).toFixed(3)}, depth));`;
+        }).join('\n        ')}
+        c = mix(c, uMoonColor, glow);
+        c = mix(c, uFoam, foam);
+        float damp = cut(0.45, wet);
+        vec3 sand = mix(uSand, uWet, damp);
+        float edge = depth / ${SLOPE};               // 2 つの波のうち、高く届いているほうの先端から沖への距離 (m)
+        // 砂の起伏で帯の幅と位置を揺らす。模様は砂に固定し、水際から離れて乾くほど細く途切れさせる
+        vec2 dune = pattern(vec2(vP.x * 0.25, vP.y), 16.0).ra;
+        float shine = 0.04 * (dune.y * 2.0 - 0.55 - 0.7 * uVeil + 0.5 * smoothstep(-9.0, -1.0, edge)) - abs(turn + (dune.x - 0.5) * 0.035);
+        sand = mix(sand, uMoonColor, damp * cut(0.0, shine));
+        sand = mix(sand, uGrove, cut(0.5, grove));
+        c = mix(sand, c, water);
+      #elif defined(WASH)
+        // 水彩の下絵。模様を省いた淡い面にし、泡は紙の白を塗り残す。にじみと溜まりは、はがきのシェーダーで付ける
+        float foam = smoothstep(0.06, 0.16, foamAmount);
+        // 深いほど塗り重ねる。重ねた境目は、少しだけ見えるように残す
+        float layer = depth + (broad.r - 0.5) * 0.9;
+        c = mix(uWater[0], uWater[1], 0.5 * smoothstep(uDeep.x, uDeep.y, depth) + 0.5 * smoothstep(0.0, 0.06, layer - 0.8));
+        c = mix(c, uWater[2], 0.5 * smoothstep(uDeep.y, uDeep.z, depth) + 0.5 * smoothstep(0.0, 0.1, layer - 2.4));
+        // 横に引いた筆の跡
+        vec2 sea = (vP + vec2(0.0, uScroll)) / 64.0;
+        float stroke = texture2D(uNoise, sea * vec2(0.3, 1.5) + uDrift.xy).r;
+        c *= 1.0 - vec3(0.2, 0.1, 0.04) * smoothstep(0.54, 0.6, stroke) * smoothstep(uDeep.x, uDeep.y, depth);
+        float spark = texture2D(uNoise, sea * vec2(0.4, 2.5) + uDrift.zw).a;
+        foam = max(foam, 0.7 * smoothstep(0.76, 0.82, spark) * smoothstep(uDeep.x, uDeep.y, depth) * smoothstep(25.0, 70.0, dist));
+        // 沈みかけた太陽の淡い照り返し。沖だけに置き、手前へ来るほど消す
+        float glow = smoothstep(0.0, 0.03, lightPath(atan(view.x, -view.z) - atan(uSun.x, -uSun.z), dist));
+        c = mix(c, vec3(1.0, 0.80, 0.66), 0.6 * glow * smoothstep(35.0, 130.0, dist));
+        c = mix(c, uFoam, foam);
+        vec3 sand = mix(uSand, uWet, max(smoothstep(0.3, 0.6, wet), film) * 0.8);
+        sand = mix(sand, mix(uSkyLow, uFoam, 0.4), 0.45 * film);
+        vec3 hill = mix(uGrove, vec3(0.44, 0.44, 0.74), smoothstep(90.0, 260.0, dist));
+        sand = mix(sand, mix(hill, uSand * vec3(0.9, 0.84, 0.82), bare) * mix(1.0, 0.84, smoothstep(0.46, 0.58, fine.r) * smoothstep(120.0, 60.0, dist)), smoothstep(0.35, 0.65, grove));
+        c = addHaze(mix(sand, c, water), hazeDist);
+      #else
+        // 水。浅い順に色を替え、底の砂を透かす
+        float ripple = texture2D(uNoise, (vP + vec2(0.0, uScroll)) / 16.0 + uDrift.xy).a
+                     - texture2D(uNoise, (vP.yx + vec2(uScroll, 0.0)) / ${(SCROLL_WRAP / 40).toFixed(5)} + uDrift.zw).a;
+        vec3 under = uSand * (0.93 + 0.1 * fine.r);
+        float seen = max(depth, 0.0);
+        c = mix(under * vec3(0.97, 1.0, 0.99), uWater[0], smoothstep(0.0, uDeep.x, seen) * 0.75);
+        c = mix(c, uWater[1], smoothstep(uDeep.x * 0.3, uDeep.y, seen + ripple * 0.12));
+        c = mix(c, uWater[2], smoothstep(uDeep.y * 0.8, uDeep.z, seen));
+        // 水底に揺れる光の網目
+        c += uGloss * 0.35 * smoothstep(0.35, 0.95, 1.0 - abs(ripple) * 4.0) * smoothstep(0.0, 0.25, seen) * smoothstep(1.8, 0.3, seen);
+        c *= 1.0 + ripple * 0.2 * smoothstep(0.1, 1.0, seen);
+        c *= 1.0 - 0.22 * smoothstep(30.0, 12.0, calm) * smoothstep(0.8, 1.0, q);     // 波がしらの手前の陰
+        float fresnel = pow(1.0 - max(-view.y, 0.0), 5.0);
+        vec3 mirror = skyColor(reflect(view, vec3(0.0, 1.0, 0.0)));      // 水面と濡れた砂に映る空
+        c = mix(c, mirror, fresnel * 0.55);
+        float foam = smoothstep(0.0, 0.3, foamAmount);
+        c = mix(c, uFoam * mix(vec3(0.8, 0.88, 0.9), vec3(1.0), smoothstep(0.05, 0.6, foamAmount)), foam * 0.96);
+
+        vec3 sand = uSand * (0.94 + 0.08 * fine.g + 0.05 * (broad.r - 0.5));
+        vec3 damp = mix(uWet, mirror, uGloss * (0.35 + 0.65 * fresnel) * smoothstep(0.5, 1.0, wet));
+        damp = mix(damp * (0.9 + 0.2 * fine.g), mix(uSkyLow, uSand, 0.35), 0.5 * film);
+        sand = mix(sand, damp, max(wet, film));
+        sand *= 1.0 - 0.3 * lip;                       // 水の厚みが落とす陰
+        sand = mix(sand, uFoam, 0.5 * mark);
+        // 林の地面のむら。遠くで細かい模様を使うと、繰り返しが網目に見える
+        float brush = mix(fine.r, pattern(vP, 128.0).g, smoothstep(70.0, 200.0, dist));
+        sand = mix(sand, mix(uGrove * (0.72 + 0.55 * brush), uSand * vec3(0.72, 0.62, 0.46) * (0.8 + 0.4 * fine.b), bare), grove);
+        c = addHaze(mix(sand, c, water), hazeDist);
+      #endif
+      gl_FragColor = vec4(c, 1.0 - 0.3 * water);
+    }`,
+};
+
+// ヤシと低木。葉と幹を 1 つの形にまとめ、aPart で塗り分ける
+const PalmShader = {
+  vertexShader: /* glsl */`
+    attribute vec2 aPart;           // x: 葉の色の割合（0 が幹、1 が葉）、y: 葉では明るさ、幹では根元からの高さ
+    uniform float uWind;
+    varying vec3 vNormal;
+    varying vec2 vPart;
+    varying float vDist;
+    void main() {
+      vec4 o = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      // z は並べ直すたびに PROP_BLOCK ずれる。揺れが飛ばないよう、その長さでちょうど 1 周する係数を掛ける
+      float sway = sin(uWind + o.x * 0.7 + instanceMatrix[3].z * ${(TAU / PROP_BLOCK).toFixed(6)} + aPart.y * 5.0);
+      world.xy += aPart.x * sway * vec2(0.1, 0.07);
+      // 遠くで急に現れないよう、伸びてくるように見せる
+      world.xyz = mix(o.xyz, world.xyz, smoothstep(${PALM_RANGE[1].toFixed(1)}, ${(PALM_RANGE[1] - 90).toFixed(1)}, -o.z));
+      vNormal = mat3(instanceMatrix) * normal;
+      vPart = aPart;
+      vDist = distance(world.xyz, cameraPosition);
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: /* glsl */`
+    ${LIGHT_GLSL}
+    uniform vec3 uLeaf, uTrunk;
+    varying vec3 vNormal;
+    varying vec2 vPart;
+    varying float vDist;
+    void main() {
+      vec3 c = mix(uTrunk, uLeaf, vPart.x);
+      float dry = 1.0;
+      #ifdef WASH
+        // 明るい葉と陰の葉の 2 色で塗る
+        float shade = smoothstep(0.4, 0.6, vPart.y);
+        c *= mix(vec3(0.42, 0.62, 0.72), vec3(1.0), mix(1.0, shade, vPart.x));
+        c = addHaze(c, vDist);
+        dry = 0.8;                                     // 1 にすると、葉の 1 枚ずつに輪郭線が付いて見える
+      #elif defined(POSTER)
+        // 葉を 2 色にし、遠いほど明るい紺を重ねて、林を何枚かの切り絵に分ける
+        c = mix(c, uSkyLow, 0.3 * vPart.x * step(0.62, vPart.y));
+        c = mix(c, uSkyLow, 0.17 * step(50.0, vDist) + 0.2 * step(110.0, vDist));
+      #else
+        vec3 n = normalize(vNormal);
+        if (n.y < 0.0) n = -n;
+        c = mix(c, uTrunk * vec3(0.9, 0.84, 0.56), vPart.x * smoothstep(0.22, 0.08, vPart.y));      // 枯れかけた古い葉
+        c *= 1.0 - 0.16 * step(vPart.x, 0.01) * step(0.6, fract(vPart.y * 30.0)) * smoothstep(90.0, 40.0, vDist);   // 葉の落ちた跡の輪
+        c *= mix(vec3(0.42, 0.5, 0.55), vec3(1.42, 1.3, 0.95), smoothstep(0.0, 1.0, dot(n, uSun))) * mix(1.0, 0.7 + 0.5 * vPart.y, vPart.x);
+        c = addHaze(c, vDist);
+      #endif
+      gl_FragColor = vec4(c, dry);
+    }`,
+};
+
+// 沖の岩。横に走る層と、潮が濡らした暗い帯で見せる
+const RockShader = {
+  vertexShader: /* glsl */`
+    varying vec3 vNormal, vWorld, vLocal;
+    void main() {
+      vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vec3 size = vec3(length(instanceMatrix[0]), length(instanceMatrix[1]), length(instanceMatrix[2]));
+      // 遠くで急に現れないよう、海の下からせり上げる
+      world.y -= size.y * 1.1 * smoothstep(${ROCK_FAR.map((v) => v.toFixed(1)).join(', ')}, -(modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).z);
+      vNormal = mat3(instanceMatrix) * (normal / (size * size));
+      vWorld = world.xyz;
+      vLocal = position * size;
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: /* glsl */`
+    ${LIGHT_GLSL}
+    uniform sampler2D uNoise;
+    uniform vec3 uRock;
+    uniform float uTide, uWetLevel;
+    varying vec3 vNormal, vWorld, vLocal;
+    void main() {
+      vec3 n = normalize(vNormal);
+      float dist = distance(vWorld, cameraPosition);
+      vec4 grain = texture2D(uNoise, vec2((vLocal.x + vLocal.z) * 0.05, vLocal.y * 0.25));
+      float light = dot(n, uSun) * 0.5 + 0.5 + (grain.r - 0.5) * 0.5;
+      float damp = vWorld.y - max(uWetLevel, uTide) - 0.2 - (grain.g - 0.5) * 0.3;   // 濡れた帯の上端からの高さ
+      vec3 c;
+      #ifdef POSTER
+        c = mix(uRock, uSkyLow, 0.22 * cut(0.52, light));
+        c = mix(c, uRock, cut(0.0, -damp));
+        c = mix(c, uSkyLow, 0.17 * step(50.0, dist) + 0.2 * step(110.0, dist));
+      #elif defined(WASH)
+        c = uRock * mix(vec3(0.62, 0.62, 0.78), vec3(1.0), smoothstep(0.46, 0.56, light));
+        c *= mix(vec3(1.0), vec3(0.72, 0.68, 0.8), smoothstep(0.1, -0.1, damp));
+        c = addHaze(c, dist);
+      #else
+        c = uRock * mix(vec3(0.4, 0.45, 0.55), vec3(1.3, 1.22, 1.08), smoothstep(0.2, 1.0, light)) * (0.8 + 0.4 * grain.g);
+        c *= mix(1.0, 0.5, smoothstep(0.15, -0.15, damp));
+        c = addHaze(c, dist);
+      #endif
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+};
+
+// 海鳥。翼は、付け根からの距離に応じて上下に曲げる
+const BirdShader = {
+  vertexShader: /* glsl */`
+    attribute float aWing;          // 翼の角度
+    varying float vSpan;
+    varying float vDist;
+    void main() {
+      vec3 p = position;
+      vSpan = abs(p.x);
+      p.y += aWing * vSpan - 0.4 * max(vSpan - 0.45, 0.0);
+      vec4 world = modelMatrix * instanceMatrix * vec4(p, 1.0);
+      vDist = distance(world.xyz, cameraPosition);
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: /* glsl */`
+    ${LIGHT_GLSL}
+    uniform vec3 uFoam, uTrunk;
+    varying float vSpan;
+    varying float vDist;
+    void main() {
+      vec3 c = uFoam;
+      #ifdef WASH
+        c = uTrunk;                                    // 夕暮れの影。白い鳥は小さすぎて、縁に溜まる絵の具で消える
+      #else
+        c *= mix(vec3(1.0), vec3(0.42, 0.45, 0.5), smoothstep(0.7, 0.8, vSpan));      // 翼の先は灰色
+        c = addHaze(c, vDist);
+      #endif
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+};
+
+// ヤシ・低木・岩の影。物の形を、光の向きに沿って地面か水面へ押しつぶす
+const PropShadowShader = {
+  vertexShader: /* glsl */`
+    ${TERRAIN_GLSL}
+    uniform vec3 uSun;
+    void main() {
+      vec4 o = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vec2 at = world.xz - uSun.xz / uSun.y * (world.y - o.y);
+      vec2 p = vec2(at.x, -at.y);
+      gl_Position = projectionMatrix * viewMatrix * vec4(at.x, max(ground(p, bumpAt(p)).x, uTide) + 0.05, at.y, 1.0);
+    }`,
+  fragmentShader: /* glsl */`
+    uniform float uShadow;
+    void main() { gl_FragColor = vec4(0.05, 0.09, 0.2, uShadow); }`,
+};
+
+// はがき。景色の絵に、紙の目・余白・印刷の癖を重ねる。どれもはがきに固定し、景色には付いていかない
+const CardShader = {
+  vertexShader: /* glsl */`
+    uniform vec2 uSize, uScreen;
+    uniform float uTilt;
+    varying vec2 vDesk;             // 机の上の位置。画面の中心が 0
+    varying vec2 vPx;               // はがきの左下からの位置。机の上では負か、uSize より大きい
+    void main() {
+      vDesk = 0.5 * position.xy * uScreen;
+      vPx = 0.5 * uSize + mat2(cos(uTilt), -sin(uTilt), sin(uTilt), cos(uTilt)) * vDesk;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPicture, uNoise;
+    uniform vec2 uSize;             // はがきの大きさ。短い辺を 720 とした長さ
+    uniform int uPrint;
+    uniform sampler2D uLabel;       // 余白の番号。r が文字、g が枠線を途切れさせる所
+    uniform float uLabelX;          // 番号の左端
+    varying vec2 vPx, vDesk;
+    const vec3 PAPER = vec3(0.965, 0.95, 0.915);
+    const float MARGIN = ${(MARGIN * 720).toFixed(2)};
+
+    vec3 pictureAt(vec2 px) { return texture2D(uPicture, px / uSize).rgb; }
+    // ぼかした絵。r は広がり（短い辺を 720 とした長さ）
+    vec3 softAt(vec2 px, float r) {
+      float lod = log2(r * float(textureSize(uPicture, 0).y) / uSize.y);
+      vec3 c = vec3(0.0);
+      for (int i = 0; i < 4; i++) c += textureLod(uPicture, (px + r * vec2(i % 2 * 2 - 1, i / 2 * 2 - 1) * 0.6) / uSize, lod).rgb;
+      return c * 0.25;
+    }
+    float luma(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+    // 網点の 1 版。角度 a に並ぶ点の、山と谷（-1〜1）
+    float dots(vec2 px, float a) {
+      vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * px * ${(TAU / 4.2).toFixed(4)};
+      return 0.5 * (cos(q.x) + cos(q.y));
+    }
+
+    // はがきの縁から内側への距離。r は角の丸み
+    float border(vec2 p, float r) {
+      vec2 q = abs(p - uSize * 0.5) - uSize * 0.5 + r;
+      return r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
+    }
+
+    void main() {
+      vec2 px = vPx;
+      // 紙の目。模様から大きなむらを引いて、細かな凹凸だけにする
+      float fiber = (textureLod(uNoise, px / 120.0, 0.0).g - textureLod(uNoise, px / 120.0, 3.0).g) * 1.6;
+      vec3 paper = PAPER * (1.0 + 0.05 * fiber);
+      vec3 pic = pictureAt(px);
+      vec2 label = texture2D(uLabel, (px - vec2(uLabelX, 2.0)) / vec2(240.0, 16.0)).rg;
+      vec2 inside = min(px, uSize - px) - MARGIN;
+      float e = min(inside.x, inside.y);
+      float aa = fwidth(px.y), round = uPrint == 1 ? 20.0 : 2.0;     // 光沢の写真はがきだけ、角を丸くする
+      float sheet = border(px, round);
+      if (uPrint == 0) {
+        // 水彩。空と海は濡れた紙ににじませ、陸とその上の物は乾いた紙に塗り重ねたように端を残す
+        vec4 large = textureLod(uNoise, px / 620.0, 4.5), small = texture2D(uNoise, px / 130.0);   // large は細部を落とした大きなむら
+        float dry = textureLod(uPicture, px / uSize, 2.0).a;
+        vec2 at = px + (18.0 * (large.rg - 0.5) + 8.0 * (small.rg - 0.5)) * mix(1.0, 0.4, dry);
+        vec3 sharp = pictureAt(at), soft = softAt(at, mix(14.0, 3.0, dry));
+        vec3 wash = mix(sharp, soft, mix(0.95, 0.25, dry));
+        // むら、縁の溜まり、紙のくぼみに沈む粒は、絵の具の濃さ（色を掛け重ねる回数）として足す。白を混ぜると霧に見える
+        float load = 1.05 + 1.1 * (large.r - 0.5) + 0.12 * (small.g - 0.5);
+        load += min(length(soft - sharp) * 5.0, 1.1) * dry;   // 白い紙は何度掛けても白いので、塗った側だけが濃くなる
+        load += 1.35 * fiber * (1.15 - luma(wash));
+        // 塗りの端は不ぞろいにし、縁を濃くする
+        e += -4.0 + 16.0 * (large.r - 0.5) + 5.0 * (small.r - 0.5);
+        load += 0.5 * exp(-max(e, 0.0) / 2.5);
+        sheet += 6.0 * (textureLod(uNoise, px / 220.0, 2.5).g - 0.5) - 1.0;          // 手ですいた紙の、不ぞろいな端
+        pic = paper * pow(wash, vec3(max(load, 0.2)));
+      } else if (uPrint == 1) {
+        // 版ごとに角度を変えた網点。中間の濃さの所ほどはっきり出る
+        vec3 screen = vec3(dots(px, 0.26), dots(px, 1.31), dots(px, 0.785));
+        pic += screen * 0.06 * pic * (1.0 - pic) * 2.0;
+        // カラーフィルムの強い発色と、少し黄みの明るい所。四隅はわずかに落ちる
+        pic = mix(pic, pic * pic * (3.0 - 2.0 * pic), 0.45);
+        pic = clamp(mix(vec3(luma(pic)), pic, 1.12), 0.0, 1.0) * mix(vec3(1.0), vec3(1.02, 0.995, 0.93), luma(pic));
+        vec2 corner = px / uSize - 0.5;
+        pic *= 1.0 - 0.36 * dot(corner, corner);
+        pic *= 1.0 + 0.025 * fiber;
+      } else {
+        pic *= 1.0 + 0.1 * fiber;   // 刷った絵の具のかすれ
+        paper = mix(paper, vec3(0.17, 0.34, 0.41), clamp((1.2 - abs(e + 8.0)) / aa + 0.5, 0.0, 1.0) * (1.0 - label.g));      // 余白に刷った枠線
+      }
+      paper = mix(paper, vec3(0.2, 0.3, 0.36), 0.8 * label.r);
+      vec3 c = mix(paper, pic, clamp(e / aa + 0.5, 0.0, 1.0));
+      // 木の机。横に伸びる木目と、はがきの落とす影
+      float wood = texture2D(uNoise, vDesk / vec2(3700.0, 430.0)).r;
+      wood = mix(wood, texture2D(uNoise, vDesk / vec2(2300.0, 97.0) + wood * 0.8).g, 0.45);      // 細かい木目は、大きな木目でゆがませる
+      vec3 desk = mix(vec3(0.33, 0.215, 0.14), vec3(0.50, 0.345, 0.23), smoothstep(0.25, 0.75, wood));
+      desk *= 1.0 - 0.6 * exp(min(border(px + vec2(-3.0, 5.0), round), 0.0) / 7.0);
+      c = mix(desk, c, clamp(sheet / aa + 0.5, 0.0, 1.0));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+};
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: false });   // MSAA は景色の描画先（picture）に掛ける
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// 景色。はがきに貼る絵として描画先に描く（影が重なっても濃くならないよう、ステンシルを使う）
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 1, 5000);
+camera.rotation.order = 'YXZ';
+const picture = new THREE.WebGLRenderTarget(1, 1, {
+  samples: 4, stencilBuffer: true, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+});
+
+const noiseTexture = createNoiseTexture();
+
+const uniforms = {
+  uNoise: { value: noiseTexture },
+  uCoastPhase: { value: new THREE.Vector3() },
+  uRocks: { value: Array.from({ length: ROCK_COUNT }, () => new THREE.Vector4(0, 0, 0, 0)) },
+  uScroll: { value: 0 },
+  uTide: { value: 0 },
+  uWetLevel: { value: 0 },
+  uSwash: { value: 0 },
+  uDrift: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uWind: { value: 0 },
+  uCloud: { value: 0 },
+  uVeil: { value: 0 },
+  uCamX: { value: 0 },
+  uSun: { value: new THREE.Vector3() },
+  uSkyTop: { value: new THREE.Color() },
+  uSkyLow: { value: new THREE.Color() },
+  uMoonColor: { value: rawColor(MOON_COLOR) },
+  uHaze: { value: 1 },
+  uSand: { value: new THREE.Color() },
+  uWet: { value: new THREE.Color() },
+  uFoam: { value: new THREE.Color() },
+  uGrove: { value: new THREE.Color() },
+  uLeaf: { value: new THREE.Color() },
+  uTrunk: { value: new THREE.Color() },
+  uRock: { value: new THREE.Color() },
+  uWater: { value: [0, 1, 2].map(() => new THREE.Color()) },
+  uDeep: { value: new THREE.Vector3() },
+  uGloss: { value: 0 },
+  uShadow: { value: 0 },
+};
+
+// ---- 状態 ----
+let wide = 1;                     // 画面が横長か（0 が縦長、1 が横長）
+let seed = 0;                     // 海岸線に沿った、ヤシ・低木・岩の並びを決める種
+let sceneIndex = 0;
+let along = 0;                    // 海岸に沿って進んだ距離
+let coastPhase = [0, 0, 0];       // along = 0 での、海岸線の曲がりの位相
+let tideSpeed = BASE_TIDE_SPEED;
+let tidePhase = 0;                // 潮の周期の中の位置（0〜1。0 が満潮）
+let tide = 0;                     // 潮位 (m)
+let wetLevel = 0;                 // 濡れた砂の上端の高さ (m)。潮位に遅れて下がる
+let time = 0;
+let shown = 0;                    // シーンが始まってからの時間 (秒)。time と違い、絵が止まっている間も進む
+let propBlock = null;             // ヤシ・低木・岩を最後に並べたときの区切り
+
+// ---- 模様 ----
+// 縦横に継ぎ目なくつながる模様。R: 大きなむら、G: 細かなむら、B: 泡の網目、A: さざ波
+function createNoiseTexture() {
+  const N = 256;
+  const random = seededRandom(20261224);
+  // 1 辺を cells に分けた格子の値を、なめらかにつなぐ
+  const lattice = (cells) => {
+    const v = Float32Array.from({ length: cells * cells }, random);
+    return (x, y) => {
+      const fx = x * cells / N, fy = y * cells / N;
+      const ix = Math.floor(fx), iy = Math.floor(fy);
+      const tx = fx - ix, ty = fy - iy;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const at = (i, j) => v[(j % cells) * cells + (i % cells)];
+      return mix(mix(at(ix, iy), at(ix + 1, iy), sx), mix(at(ix, iy + 1), at(ix + 1, iy + 1), sx), sy);
+    };
+  };
+  const layers = (list) => {
+    const fs = list.map(lattice);
+    return (x, y) => {
+      let sum = 0, amp = 1, total = 0;
+      for (const f of fs) { sum += f(x, y) * amp; total += amp; amp *= 0.55; }
+      return clamp((sum / total - 0.5) * 1.6 + 0.5, 0, 1);
+    };
+  };
+  const broad = layers([4, 8, 16, 32]);
+  const grain = layers([16, 32, 64, 128]);
+  const ripple = layers([12, 24, 48]);
+  // 泡の網目: 散らした点のうち、近い 2 つまでの距離の差が小さい所（境目）を明るくする
+  const CELLS = 14;
+  const points = Array.from({ length: CELLS * CELLS }, () => [random(), random()]);
+  const web = (x, y) => {
+    const fx = x * CELLS / N, fy = y * CELLS / N;
+    const ix = Math.floor(fx), iy = Math.floor(fy);
+    let a = 9, b = 9;
+    for (let j = iy - 1; j <= iy + 1; j++) for (let i = ix - 1; i <= ix + 1; i++) {
+      const [px, py] = points[((j + CELLS) % CELLS) * CELLS + (i + CELLS) % CELLS];
+      const r = Math.hypot(i + px - fx, j + py - fy);
+      if (r < a) { b = a; a = r; } else if (r < b) b = r;
+    }
+    return clamp(1 - (b - a) * 2.2, 0, 1);
+  };
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    data.set([broad(x, y) * 255, grain(x, y) * 255, web(x, y) * 255, ripple(x, y) * 255], (y * N + x) * 4);
+  }
+  const texture = new THREE.DataTexture(data, N, N);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+// ---- 浜と海 ----
+// 海岸線の横の位置 (x)
+const coastAt = (at) => COAST_WAVES.reduce((sum, [amp, len], i) => sum + amp * Math.sin(at / len * TAU + coastPhase[i]), 0);
+// 陸の高さ。シェーダーの ground から、細かなうねりを除いたもの
+const landHeight = (d) => LAND_HEIGHT * (1 - Math.exp(d * SLOPE / LAND_HEIGHT));
+
+// n 番目の沖の岩。sink は、まわりの砂と砂の道を沈める深さ
+function rockAt(n) {
+  const r = randomAt(n, 1);
+  const at = (n + (r() - 0.5) * 2 * ROCK_JITTER) * ROCK_GAP;
+  return { at, x: coastAt(at) + mix(...ROCK_DIST, r()), bow: (r() < 0.5 ? -1 : 1) * mix(3, 9, r()), sink: r() * ROCK_SINK };
+}
+
+// カメラの前に、手前ほど細かい網を敷く
+function createBeachGeometry() {
+  const ROWS = 170, COLS = 200, NEAR = 3, FAR = 4500;
+  const position = new Float32Array((ROWS + 1) * (COLS + 1) * 3);
+  const index = [];
+  for (let j = 0, k = 0; j <= ROWS; j++) {
+    const w = NEAR * (FAR / NEAR) ** (j / ROWS);
+    for (let i = 0; i <= COLS; i++, k += 3) {
+      position[k] = (i / COLS * 2 - 1) * (w * 1.7 + 22);
+      position[k + 1] = w;
+      if (i < COLS && j < ROWS) {
+        const a = j * (COLS + 1) + i, b = a + COLS + 1;
+        index.push(a, a + 1, b, b, a + 1, b + 1);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geometry.setIndex(index);
+  return geometry;
+}
+
+const sky = new THREE.Mesh(new THREE.SphereGeometry(100, 48, 24),
+  new THREE.ShaderMaterial({ ...SkyShader, uniforms, side: THREE.BackSide, depthWrite: false }));
+const beach = new THREE.Mesh(createBeachGeometry(), new THREE.ShaderMaterial({ ...BeachShader, uniforms }));
+sky.renderOrder = 3;              // ほかの物に隠れる画素では、空のシェーダーを動かさない
+sky.frustumCulled = beach.frustumCulled = false;
+scene.add(sky, beach);
+
+// ---- ヤシ・低木・岩 ----
+// 葉の集まりを作る入れ物。push の a・b は、シェーダーの aPart の x・y
+function createFoliage() {
+  const position = [], normal = [], part = [];
+  const push = (p, n, a, b) => { position.push(p.x, p.y, p.z); normal.push(n.x, n.y, n.z); part.push(a, b); };
+  return {
+    push,
+    // 細長い葉 1 枚。half は幅の半分のベクトル。真ん中で折れて、先が drop だけ垂れる
+    blade(from, dir, length, half, drop, shade) {
+      const knee = from.clone().addScaledVector(dir, length * 0.5);
+      const tip = knee.clone().addScaledVector(dir, length * 0.5);
+      tip.y -= drop;
+      const a = knee.clone().add(half), b = knee.clone().sub(half);
+      const n = half.clone().cross(dir).normalize(), m = half.clone().cross(tip.clone().sub(knee)).normalize();
+      for (const v of [from, a, b]) push(v, n, 1, shade);
+      for (const v of [a, tip, b]) push(v, m, 1, shade);
+    },
+    build() {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+      geometry.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 2));
+      return geometry;
+    },
+  };
+}
+const UP = new THREE.Vector3(0, 1, 0);
+
+// ヤシの葉 1 枚。from から out の向きへ伸ばす。across は葉の幅の向き、rise は付け根の角度、bend は先までに曲がる角度、
+// age は古さ（0〜1。古いほど小葉が垂れる）、half は小葉の幅の半分
+function addFrond({ push, blade }, { from, out, across, rise, bend, length, age, shade, leaflets, half }) {
+  const STEPS = 7;
+  // 葉の軸。先へ行くほど下へ曲がる
+  const core = [from.clone()], along = [];
+  for (let i = 0; i < STEPS; i++) {
+    const angle = rise - bend * ((i + 0.5) / STEPS) ** 1.3;
+    along.push(out.clone().multiplyScalar(Math.cos(angle)).addScaledVector(UP, Math.sin(angle)));
+    core.push(core[i].clone().addScaledVector(along[i], length / STEPS));
+    const w0 = across.clone().multiplyScalar(0.007 * (1 - i / STEPS)), w1 = across.clone().multiplyScalar(0.007 * (1 - (i + 1) / STEPS));
+    const a = core[i].clone().add(w0), b = core[i].clone().sub(w0), c = core[i + 1].clone().add(w1), d = core[i + 1].clone().sub(w1);
+    for (const v of [a, c, b, b, c, d]) push(v, UP, 0.7, shade);
+  }
+  // 小葉。柄の先から左右に並び、付け根では V 字に開いて、先は重さで垂れる
+  for (let i = 0; i < leaflets; i++) {
+    const u = (i + 0.5) / leaflets, at = (0.17 + 0.83 * u) * STEPS, step = Math.min(STEPS - 1, Math.floor(at));
+    const root = core[step].clone().lerp(core[step + 1], at - step), forward = along[step];
+    const over = across.clone().cross(forward).normalize();
+    if (over.y < 0) over.negate();
+    const fan = mix(0.45, 1.15, u), size = length * 0.25 * Math.sin(Math.PI * (0.16 + 0.76 * u)) ** 0.7;
+    for (const side of [-1, 1]) {
+      const dir = across.clone().multiplyScalar(side * Math.cos(fan)).addScaledVector(forward, Math.sin(fan)).addScaledVector(over, mix(0.35, -0.15, age)).normalize();
+      blade(root, dir, size, forward.clone().multiplyScalar(half), size * mix(0.2, 0.75, age), shade);
+    }
+  }
+}
+
+// ココヤシ。高さ 1。幹は根元から傾き、上ほどまっすぐに立ち直る。young は幹の無い若木。
+// coarse は、影と遠くのヤシに使う、小葉を減らして太くした形。細いままだと、1 画素より細くなって点々に見える
+function createPalmGeometry([fronds, leaflets, width], random, lean, young, coarse) {
+  const foliage = createFoliage(), { push, build } = foliage;
+  const spine = (t) => new THREE.Vector3(lean * t * (1.5 - 0.5 * t), t * (1 - 0.12 * lean * t), 0).multiplyScalar(young ? 0.1 : 1);
+  const SEGMENTS = 9, SIDES = 6;
+  const ring = (s, i) => {
+    const t = s / SEGMENTS, n = new THREE.Vector3(Math.cos(i / SIDES * TAU), 0, Math.sin(i / SIDES * TAU));
+    return [spine(t).addScaledVector(n, 0.018 - 0.006 * t + 0.02 * Math.exp(-t * 16)), n, 0, t];
+  };
+  for (let s = 0; s < SEGMENTS; s++) for (let i = 0; i < SIDES; i++) {
+    const a = ring(s, i), b = ring(s, i + 1), c = ring(s + 1, i), d = ring(s + 1, i + 1);
+    for (const v of [a, c, b, b, c, d]) push(...v);
+  }
+  // 葉。若い葉は真ん中で立ち、古い葉ほど外へ倒れて垂れる。同じ向きに重ならないよう、黄金角ずつ回す
+  const FRONDS = young ? Math.min(9, fronds) : fronds, LEAFLETS = coarse ? Math.min(9, leaflets) : leaflets;
+  const half = (coarse ? Math.max(0.0165, width) : width) * (young ? 0.013 / 0.0075 : 1);
+  const top = spine(1);
+  for (let f = 0; f < FRONDS; f++) {
+    const age = (f + random()) / FRONDS * (young ? 0.6 : 1);
+    const turn = f * 2.39996 + mix(-0.25, 0.25, random());
+    const rise = mix(1.4, -0.45, age) + mix(-0.12, 0.12, random());
+    const bend = mix(0.75, 1.35, Math.sin(Math.PI * Math.min(1, age * 1.1))) + mix(-0.15, 0.15, random());
+    const length = (young ? 0.95 : 0.52) * mix(0.85, 1.05, random()) * (0.7 + 0.3 * Math.min(1, age * 5));
+    const shade = Math.max(0, mix(1, 0.12, age) + mix(-0.12, 0.12, random()));
+    const out = new THREE.Vector3(Math.cos(turn), 0, Math.sin(turn));
+    const across = new THREE.Vector3(-out.z, mix(-0.35, 0.35, random()), out.x).normalize();
+    addFrond(foliage, { from: top, out, across, rise, bend, length, age, shade, leaflets: LEAFLETS, half });
+  }
+  // 実。葉の付け根の下に寄り集まる
+  if (!young) for (let i = 0; i < 6; i++) {
+    const a = random() * TAU, nut = new THREE.OctahedronGeometry(0.017, 0).attributes.position;
+    const at = top.clone().add(new THREE.Vector3(Math.cos(a) * 0.03, mix(-0.045, -0.015, random()), Math.sin(a) * 0.03));
+    for (let k = 0; k < nut.count; k++) {
+      const v = new THREE.Vector3().fromBufferAttribute(nut, k);
+      push(v.clone().add(at), v.normalize(), 0.45, 0.5);
+    }
+  }
+  return build();
+}
+
+// 浜の上端の低木（クサトベラなど）。横の半径 1 の、こんもりした株。暗い芯のまわりに、上向きの葉を付ける。coarse は影に使う芯だけの形
+function createShrubGeometry(leaves, random, coarse) {
+  const { push, blade, build } = createFoliage();
+  const big = Math.sqrt(240 / leaves);         // 葉を減らした分だけ 1 枚を大きくして、株を覆う
+  const lumps = Array.from({ length: 5 }, () => new THREE.Vector3(random() - 0.5, random() * 0.5, random() - 0.5).normalize());
+  const surface = (dir) => dir.clone().multiplyScalar(0.72 + 0.34 * Math.max(...lumps.map((l) => l.dot(dir))) ** 3).multiply(new THREE.Vector3(1, 0.78, 1));
+  const core = new THREE.IcosahedronGeometry(1, 1).attributes.position;
+  for (let i = 0; i < core.count; i++) {
+    const n = new THREE.Vector3().fromBufferAttribute(core, i).normalize();
+    push(surface(n).multiplyScalar(0.9), n, 1, 0.25);
+  }
+  if (!coarse) for (let i = 0; i < leaves; i++) {
+    const y = random(), a = i * 2.39996, wide = Math.sqrt(1 - y * y);
+    const n = new THREE.Vector3(Math.cos(a) * wide, y, Math.sin(a) * wide);
+    const dir = n.clone().add(new THREE.Vector3(random() - 0.5, random() * 0.7, random() - 0.5).multiplyScalar(1.5)).normalize();
+    const half = dir.clone().cross(n).normalize().multiplyScalar(0.045 * big);
+    blade(surface(n).multiplyScalar(0.86), dir, 0.24 * big, half, 0.05 * big, mix(0.3, 0.85, y * 0.6 + random() * 0.4));
+  }
+  return build();
+}
+
+// 砂に落ちた枯れ葉。大きさはヤシの葉と同じ比率。aPart を外すと値が 0 になり、幹の色で塗られて、風で揺れない。
+// 1 枚だけで見えるので、小葉を詰めて幅の広い羽の形にする。細いと、ムカデに見える
+function createFallenFrond([, leaflets, width]) {
+  const foliage = createFoliage();
+  addFrond(foliage, {
+    from: new THREE.Vector3(-0.26, 0.012, 0), out: new THREE.Vector3(1, 0, 0), across: new THREE.Vector3(0, 0, 1),
+    rise: 0.12, bend: 0.25, length: 0.52, age: 0.15, shade: 0, leaflets: Math.max(14, leaflets), half: clamp(width, 0.01, 0.02),
+  });
+  return foliage.build().scale(1, 1, 1.5).deleteAttribute('aPart');
+}
+
+const palmMaterial = new THREE.ShaderMaterial({ ...PalmShader, uniforms, side: THREE.DoubleSide });
+const shadowMaterial = new THREE.ShaderMaterial({
+  ...PropShadowShader, uniforms, side: THREE.DoubleSide, transparent: true, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -60,
+  // 重なった葉の影は 1 回だけ塗る
+  stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
+});
+// 同じ形をまとめて描くメッシュと、その影。max は並べられる数の上限。草木の形は setFoliage で入れる
+const props = [];
+function createProp(material, max, geometry) {
+  const solid = new THREE.InstancedMesh(geometry, material, max);
+  const shadow = new THREE.InstancedMesh(geometry, shadowMaterial, max);
+  shadow.instanceMatrix = solid.instanceMatrix;
+  shadow.renderOrder = 1;
+  solid.renderOrder = 2;
+  solid.frustumCulled = shadow.frustumCulled = false;
+  scene.add(shadow, solid);
+  const prop = { solid, shadow, max, count: 0 };
+  props.push(prop);
+  return prop;
+}
+const createProps = (n, max) => Array.from({ length: n }, () => createProp(palmMaterial, max));
+const farPalms = createProps(PALM_VARIANTS, 160), palms = createProps(PALM_VARIANTS, 160), shrubs = createProps(SHRUB_VARIANTS, 200);
+const fallen = createProp(palmMaterial, 20), nut = createProp(palmMaterial, 60, new THREE.IcosahedronGeometry(1, 2).scale(1, 0.8, 0.8));
+
+// 草木を、シーンの細かさの形に替える。形は初めて使うときに作り、覚えておく
+function setFoliage(s) {
+  const palm = (i, coarse) => {
+    const random = seededRandom(100 + i);
+    const lean = i === YOUNG ? 0 : i === LEANING ? 0.75 : mix(0.06, 0.34, random());
+    return createPalmGeometry(s.foliage, random, lean, i === YOUNG, coarse);
+  };
+  const shrub = (i, coarse) => createShrubGeometry(s.foliage[3], seededRandom(300 + i), coarse);
+  s.shapes ??= {
+    farPalms: farPalms.map((_, i) => palm(i, true)), palms: palms.map((_, i) => palm(i, false)),
+    shrubs: shrubs.map((_, i) => shrub(i, false)), shrubCores: shrubs.map((_, i) => shrub(i, true)),
+    fallen: [createFallenFrond(s.foliage)],
+  };
+  const use = (list, solids, shadows) => list.forEach(({ solid, shadow }, i) => {
+    solid.geometry = solids[i];
+    shadow.geometry = shadows[i];
+  });
+  use(farPalms, s.shapes.farPalms, s.shapes.farPalms);
+  use(palms, s.shapes.palms, s.shapes.farPalms);
+  use(shrubs, s.shapes.shrubs, s.shapes.shrubCores);
+  use([fallen], s.shapes.fallen, s.shapes.fallen);
+}
+
+// 岩。球を縦に伸ばして波打たせ、波に削られた根元をくびれさせる。高さ 1 で、根元より下は水の下に隠れる
+function createRockGeometry(random) {
+  const taper = mix(0.25, 0.6, random());      // 上へ細くなる割合
+  const lean = mix(-0.35, 0.35, random());
+  const geometry = new THREE.IcosahedronGeometry(1, 7);
+  const waves = Array.from({ length: 9 }, (_, i) => ({
+    dir: new THREE.Vector3(random() - 0.5, (random() - 0.5) * 0.7, random() - 0.5).normalize().multiplyScalar(2 + i * 1.3),
+    phase: random() * TAU, amp: 0.19 / (1 + i * 0.5),
+  }));
+  const position = geometry.attributes.position, p = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    p.fromBufferAttribute(position, i);
+    const bulge = waves.reduce((sum, { dir, phase, amp }) => sum + amp * (1 - 2 * Math.abs(Math.sin(dir.dot(p) + phase))), 1);   // 谷を鋭く、尾根を立てる
+    const y = 0.38 + 0.62 * p.y * (0.75 + 0.25 * bulge);
+    const wide = bulge * (Math.max(0.05, 1 - p.y * p.y) ** -0.16) * (1 - taper * Math.max(0, y)) * (1 - 0.16 * Math.exp(-(((y - 0.1) / 0.08) ** 2)));
+    position.setXYZ(i, p.x * wide + lean * y * y, y, p.z * wide * 0.8);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+// 流木。長さ 1 の横たわる幹に、根元のこぶ 2 つと、太い枝の折れ残り 2 つを付け、まとめてくねらせる
+function createDriftGeometry(random) {
+  const { push, build } = createFoliage(), bow = mix(0.03, 0.05, random()), phase = random() * TAU;
+  // x の位置から dir の向きへ伸びる丸太
+  const log = (x, dir, length, r0, r1) => {
+    const turn = new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...dir).normalize());
+    const { position, normal } = new THREE.CylinderGeometry(r1, r0, length, 8, 12).translate(0, length / 2, 0)
+      .applyQuaternion(turn).translate(x, 0.05, 0).toNonIndexed().attributes;
+    for (let i = 0; i < position.count; i++) {
+      const p = new THREE.Vector3().fromBufferAttribute(position, i);
+      p.z += bow * Math.sin(p.x * 6 + phase);
+      push(p, new THREE.Vector3().fromBufferAttribute(normal, i), 0, 0);
+    }
+  };
+  log(-0.5, [1, -0.03, 0], 1, 0.052, 0.024);
+  for (const side of [-1, 1]) {
+    log(-0.46, [-1, 0.2, side * 0.8], mix(0.06, 0.09, random()), 0.036, 0.024);
+    log(0.08 + side * mix(0.06, 0.18, random()), [0.8, mix(0.2, 0.8, random()), side], mix(0.08, 0.14, random()), 0.023, 0.017);
+  }
+  return build();
+}
+
+const rockMaterial = new THREE.ShaderMaterial({ ...RockShader, uniforms });
+const rocks = Array.from({ length: ROCK_VARIANTS }, (_, i) => createProp(rockMaterial, 40, createRockGeometry(seededRandom(200 + i))));
+const drifts = Array.from({ length: DRIFT_VARIANTS }, (_, i) => createProp(rockMaterial, 6, createDriftGeometry(seededRandom(500 + i))));
+
+// 見える範囲のヤシ・低木・岩を並べ直す。z は base からの距離で持ち、進んだ分はメッシュを動かして見せる
+function placeProps(base) {
+  for (const prop of props) prop.count = 0;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+  // width は横の大きさ、height は高さ
+  const add = (prop, x, y, at, angle, width, height = width) => {
+    if (prop.count >= prop.max) return;
+    m.compose(p.set(x, y, base - at), q.setFromAxisAngle(UP, angle), s.set(width, height, width));
+    prop.solid.setMatrixAt(prop.count++, m);
+  };
+  const from = base + PALM_RANGE[0], to = base + PALM_RANGE[1] + PROP_BLOCK;
+  for (let n = Math.ceil(from / PALM_GAP); n * PALM_GAP < to; n++) {
+    const r = randomAt(n, 2);
+    const at = (n + r()) * PALM_GAP, shapes = at - base > PALM_FAR ? farPalms : palms;
+    if (n % LEAN_EVERY === 0) {
+      const d = FOREST[1] + mix(2, 4.5, r());
+      add(shapes[LEANING], coastAt(at) + d, landHeight(d) - 0.1, at, mix(-0.35, 0.35, r()), mix(6.5, 8, r()));
+      continue;
+    }
+    // 林の縁に多く、奥ほど少なく。縁のヤシは、光の多い海のほうへ傾く
+    const deep = r() ** 1.3, d = mix(FOREST[1] - 1, FOREST[0], deep), young = r() < 0.2;
+    const kind = young ? YOUNG : Math.floor(r() * YOUNG);
+    add(shapes[kind], coastAt(at) + d, landHeight(d) - 0.1, at, (r() - 0.5) * TAU * mix(0.4, 1, deep), young ? mix(2.2, 4, r()) : mix(6.5, 11, r()));
+  }
+  // 低木。林の縁に帯を作り、所々で途切れさせて、林の中を見せる
+  for (let n = Math.ceil(from / SHRUB_GAP); n * SHRUB_GAP < to; n++) {
+    const r = randomAt(n, 4), inner = r() < 0.4;
+    if (!inner && randomAt(Math.floor(n / 9), 5)() < 0.22) continue;
+    const at = (n + r()) * SHRUB_GAP, d = FOREST[1] + (inner ? mix(-28, -5, r()) : mix(-5, 0.5, r()));
+    const size = mix(0.9, 2.2, r() ** 1.5);
+    add(shrubs[Math.floor(r() * SHRUB_VARIANTS)], coastAt(at) + d, landHeight(d) - 0.15, at, r() * TAU, size, size * mix(0.8, 1.15, r()));
+  }
+  // 砂に落ちたヤシの葉と実。林の縁に多く、波打ち際のほうへ少なく。葉は林の近くだけに置き、
+  // 斜めに寝かせる。真横や奥を向くと、つぶれて葉に見えない
+  for (let n = Math.ceil(from / LITTER_GAP); n * LITTER_GAP < to; n++) {
+    const r = randomAt(n, 6), at = (n + r()) * LITTER_GAP, leaf = r() < 0.4, d = mix(...LITTER_RANGE, r() ** 1.8 * (leaf ? 0.5 : 1));
+    if (leaf) add(fallen, coastAt(at) + d, landHeight(d) + 0.04, at, mix(0.25, 0.75, r()), mix(7, 9.5, r()));
+    else add(nut, coastAt(at) + d, landHeight(d) + 0.1, at, r() * TAU, mix(0.15, 0.19, r()));
+  }
+  // 大きな流木。海岸に沿う向きに近く寝かせる。岩と同じ塗り方なので、岩と同じ距離まで置く
+  for (let n = Math.ceil(from / DRIFT_GAP) - 1; n * DRIFT_GAP < base + ROCK_FAR[1] + PROP_BLOCK; n++) {
+    const r = randomAt(n, 7), at = (n + mix(0.1, 0.9, r())) * DRIFT_GAP, d = mix(...DRIFT_RANGE, r());
+    add(drifts[Math.floor(r() * DRIFT_VARIANTS)], coastAt(at) + d, landHeight(d) - 0.05, at, (r() < 0.5 ? 1 : -1) * TAU / 4 + mix(-0.9, 0.9, r()), mix(...DRIFT_SIZE, r()));
+  }
+  // 沖の岩。大きな岩 1 つと、そばの小さな岩。まわりの砂と一緒に遠くで現れるので、林より先まで置く
+  for (let n = Math.floor(from / ROCK_GAP) - 1; n * ROCK_GAP < base + ROCK_FAR[1] + PROP_BLOCK; n++) {
+    const rock = rockAt(n), r = randomAt(n, 3);
+    const size = mix(...ROCK_SIZE, r()), tall = mix(0.7, 1.35, r());
+    const any = () => rocks[Math.floor(r() * ROCK_VARIANTS)];
+    add(any(), rock.x, -1, rock.at, r() * TAU, size, size * tall + 1);
+    // 肩を寄せる中くらいの岩
+    const lane = r() * TAU;       // 岩場の伸びる向き
+    for (let i = Math.floor(r() * 3); i > 0; i--) {
+      const a = lane + (r() < 0.5 ? 0 : Math.PI) + mix(-0.5, 0.5, r()), dist = size * mix(0.9, 2.2, r()), scale = size * mix(0.35, 0.75, r());
+      add(any(), rock.x + Math.cos(a) * dist, -1, rock.at + Math.sin(a) * dist, r() * TAU, scale, scale * tall * mix(0.5, 1, r()) + 1);
+    }
+    // 少し離れて、水面から頭だけ出す岩
+    for (let i = 1 + Math.floor(r() * 3); i > 0; i--) {
+      const a = lane + (r() < 0.5 ? 0 : Math.PI) + mix(-0.7, 0.7, r()), dist = size * mix(2, 5, r()), scale = mix(0.25, 0.7, r());
+      add(any(), rock.x + Math.cos(a) * dist, -1, rock.at + Math.sin(a) * dist, r() * TAU, scale, scale * mix(0.3, 0.9, r()) + 1);
+    }
+  }
+  for (const { solid, shadow, count } of props) {
+    solid.count = shadow.count = count;
+    solid.instanceMatrix.needsUpdate = true;
+  }
+}
+
+function updateProps() {
+  const block = Math.floor(along / PROP_BLOCK);
+  if (block !== propBlock) placeProps((propBlock = block) * PROP_BLOCK);
+  for (const { solid, shadow } of props) solid.position.z = shadow.position.z = along - block * PROP_BLOCK;
+}
+
+// ---- 海鳥 ----
+// 前（-z）を向いて翼を広げた形。片方の翼の長さが 1
+function createBirdGeometry() {
+  const body = new THREE.OctahedronGeometry(1, 1).scale(0.09, 0.08, 0.36).attributes.position.array;
+  const wings = [-1, 1].flatMap((x) => [
+    0, 0, -0.17, x * 0.45, 0, -0.26, 0, 0, 0.12, x * 0.45, 0, -0.26, x * 0.45, 0, 0, 0, 0, 0.12,
+    x * 0.45, 0, -0.26, x, 0, 0.08, x * 0.45, 0, 0,
+  ]);
+  const tail = [0, 0, 0.2, 0.1, 0, 0.52, -0.1, 0, 0.52];
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([...body, ...wings, ...tail], 3));
+  geometry.setAttribute('aWing', new THREE.InstancedBufferAttribute(new Float32Array(BIRD_COUNT), 1));
+  return geometry;
+}
+const birds = new THREE.InstancedMesh(createBirdGeometry(),
+  new THREE.ShaderMaterial({ ...BirdShader, uniforms, side: THREE.DoubleSide }), BIRD_COUNT);
+birds.renderOrder = 2;
+birds.frustumCulled = false;
+scene.add(birds);
+
+// 群れの位置は、何番目の群れかと経過時間だけで決める。沖を、手前から遠くへか、遠くから手前へ飛ぶ
+function updateBirds() {
+  const n = Math.floor(time / BIRD_GAP), r = randomAt(n, 8);
+  const u = (time - n * BIRD_GAP - mix(8, BIRD_GAP - BIRD_TIME, r())) / BIRD_TIME;
+  birds.visible = u > 0 && u < 1 && SCENES[sceneIndex].style !== 'POSTER';
+  if (!birds.visible) return;
+  const away = r() < 0.5, way = away ? u : 1 - u;                              // way は、手前 0 から遠く 1 まで
+  const near = new THREE.Vector3(mix(13, 28, wide), mix(3, 6, r()), -8), far = new THREE.Vector3(mix(20, 90, r()), near.y + 3, -300);   // 低く飛ばし、翼の形を上から見せる
+  const turn = new THREE.Quaternion().setFromAxisAngle(UP, Math.atan2(near.x - far.x, near.z - far.z) + (away ? 0 : Math.PI));
+  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), side = r() < 0.5 ? -1 : 1;
+  birds.count = 3 + Math.floor(r() * (BIRD_COUNT - 2));
+  for (let i = 0; i < birds.count; i++) {
+    const phase = r() * TAU, beat = Math.sin(time * 8 + phase) * THREE.MathUtils.smoothstep(Math.sin(time * 0.7 + phase), -0.2, 0.5);   // 羽ばたきと滑空を繰り返す
+    p.lerpVectors(near, far, way).add(s.set(side * i * mix(3, 4.5, r()), 0.5 * Math.sin(time * 0.6 + phase), i * mix(2, 4, r())));
+    p.x += camera.position.x;
+    birds.setMatrixAt(i, m.compose(p, turn, s.setScalar(BIRD_SIZE * (1 - THREE.MathUtils.smoothstep(way, 0.85, 1)))));
+    birds.geometry.attributes.aWing.setX(i, 0.18 + 0.5 * beat);
+  }
+  birds.instanceMatrix.needsUpdate = birds.geometry.attributes.aWing.needsUpdate = true;
+}
+
+// ---- 潮 ----
+const tideAt = (phase) => TIDE_RANGE * Math.sin(TIDE_DWELL * Math.cos(phase * TAU)) / Math.sin(TIDE_DWELL);
+
+function updateTide(dt) {
+  tidePhase = (tidePhase + dt * tideSpeed / TIDE_PERIOD) % 1;
+  tide = tideAt(tidePhase);
+  // 満ちるときはすぐ濡れ、引くときは遅れて乾く。潮を速めたら、乾くのも同じだけ速める
+  wetLevel = Math.max(tide, mix(wetLevel, tide, Math.min(1, dt * tideSpeed / DRY_TIME)));
+  uniforms.uTide.value = tide;
+  uniforms.uWetLevel.value = wetLevel;
+}
+
+// ---- カメラ ----
+function updateCamera() {
+  const near = coastAt(along + CAM_LOOK[0]), far = coastAt(along + CAM_LOOK[1]);
+  camera.position.set(near + mix(CAM_SIDE_TALL, CAM_SIDE, wide) - tide / SLOPE * CAM_FOLLOW, mix(CAM_HEIGHT_TALL, CAM_HEIGHT, wide), 0);
+  // 海岸線の向きへ、控えめに向ける。すべて合わせると、曲がりに沿って首を振って見える
+  camera.rotation.set(-CAM_PITCH, -Math.atan2(far - near, CAM_LOOK[1] - CAM_LOOK[0]) * 0.6, 0);
+  sky.position.copy(camera.position);
+  uniforms.uCamX.value = camera.position.x;
+}
+
+// ---- 位置と位相 ----
+// GPU の float は精度が低いので、進んだ距離と経過時間は、JS（倍精度）で 1 周期に収めてから渡す
+function updatePhases() {
+  COAST_WAVES.forEach(([, len], i) => uniforms.uCoastPhase.value.setComponent(i, (along / len * TAU + coastPhase[i]) % TAU));
+  uniforms.uScroll.value = along % SCROLL_WRAP;
+  uniforms.uSwash.value = time / (SWASH_PERIOD * 2) % 1;
+  uniforms.uDrift.value.set(time * 0.021 % 1, time * 0.013 % 1, time * -0.017 % 1, time * 0.024 % 1);
+  uniforms.uWind.value = time * 1.1 % TAU;
+  // 雲は、画面の左の外から右の外へ流れてから、次が来る。始めは少し進んだ所から
+  const cloud = uniforms.uCloud.value = ((time + 25) % CLOUD_GAP - CLOUD_GAP / 2) * CLOUD_SPEED;
+  uniforms.uVeil.value = SCENES[sceneIndex].style === 'POSTER' ? 1 - THREE.MathUtils.smoothstep(Math.abs(cloud), 0.08, 0.2) : 0;
+  const first = Math.floor(along / ROCK_GAP) - 1;
+  uniforms.uRocks.value.forEach((v, i) => {
+    const { at, x, bow, sink } = rockAt(first + i);
+    v.set(x, at - along, bow, sink + 7 * THREE.MathUtils.smoothstep(at - along, ...ROCK_FAR));
+  });
+}
+
+// ---- 絵はがき ----
+const cardUniforms = {
+  uPicture: { value: picture.texture },
+  uNoise: { value: noiseTexture },
+  uSize: { value: new THREE.Vector2() },
+  uScreen: { value: new THREE.Vector2() },          // 画面の大きさ。単位は uSize と同じ
+  uPrint: { value: 0 },
+  uTilt: { value: 0 },
+  uLabel: { value: new THREE.CanvasTexture(Object.assign(document.createElement('canvas'), { width: 1200, height: 80 })) },
+  uLabelX: { value: 0 },
+};
+const cardScene = new THREE.Scene();
+const card = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ ...CardShader, uniforms: cardUniforms, depthTest: false }));
+card.frustumCulled = false;
+cardScene.add(card);
+
+// 番号の位置。画面の大きさとシーンで変わる
+function updateLabel() {
+  cardUniforms.uLabelX.value = 22 + { left: 0, center: 0.5, right: 1 }[SCENES[sceneIndex].label[0]] * (cardUniforms.uSize.value.x - 284);
+}
+function drawLabel([align, font, text]) {
+  const texture = cardUniforms.uLabel.value, { width, height } = texture.image, ctx = texture.image.getContext('2d'), r = seededRandom(seed);
+  const x = { left: 0.02, center: 0.5, right: 0.98 }[align] * width;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, width, height);
+  Object.assign(ctx, { font, textAlign: align, textBaseline: 'middle', globalCompositeOperation: 'lighter' });
+  text = text.replace(/#/g, () => Math.floor(r() * 10));
+  const wide = ctx.measureText(text).width + 60;
+  ctx.fillStyle = '#0f0';
+  ctx.fillRect(x - wide / 2, 4, wide, height - 8);
+  ctx.fillStyle = '#f00';
+  ctx.fillText(text, x, height / 2);
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+}
+
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+
+function updateSun() {
+  const [side, height, tall = side] = SCENES[sceneIndex].sun, azimuth = mix(tall, side, wide);
+  uniforms.uSun.value.set(Math.sin(azimuth) * Math.cos(height), Math.sin(height), -Math.cos(azimuth) * Math.cos(height));
+}
+
+function setScene(index) {
+  sceneIndex = index % SCENES.length;
+  const s = SCENES[sceneIndex];
+  const color = (name, hex) => uniforms[name].value.copy(rawColor(hex));
+  color('uSkyTop', s.sky[0]);
+  color('uSkyLow', s.sky[1]);
+  color('uSand', s.sand);
+  color('uWet', s.wet);
+  color('uFoam', s.foam);
+  color('uGrove', s.grove);
+  color('uLeaf', s.leaf);
+  color('uTrunk', s.trunk);
+  color('uRock', s.rock);
+  uniforms.uWater.value.forEach((c, i) => c.copy(rawColor(s.water[i])));
+  uniforms.uDeep.value.fromArray(s.deep);
+  uniforms.uHaze.value = s.haze;
+  uniforms.uGloss.value = s.gloss;
+  uniforms.uShadow.value = s.shadow;
+  updateSun();
+  setFoliage(s);
+  for (const { material } of [sky, beach, palms[0].solid, rocks[0].solid, birds]) {
+    material.defines = s.style ? { [s.style]: 1 } : {};
+    material.needsUpdate = true;
+  }
+  for (const { shadow } of props) shadow.visible = s.shadow > 0;
+  for (const { solid } of [fallen, nut, ...drifts]) solid.visible = s.style !== 'POSTER';      // 平らな砂の面を残す
+  cardUniforms.uPrint.value = s.print;
+  sceneNameEl.textContent = s.name;
+
+  // 新しい海岸線と、引き始めて少したった潮から始める
+  seed = randInt(2 ** 31);
+  coastPhase = COAST_WAVES.map(() => rand(0, TAU));
+  drawLabel(s.label);
+  updateLabel();
+  cardUniforms.uTilt.value = rand(-MAX_TILT, MAX_TILT);
+  along = 0;
+  time = 0;
+  shown = 0;
+  propBlock = null;
+  tidePhase = TIDE_START;
+  wetLevel = TIDE_RANGE * 0.8;
+  updateTide(0);
+}
+
+// 暗転している間に、次のシーンへ
+const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
+
+// ---- 強度 ----
+function setTideSpeed(value) {
+  tideSpeed = clamp(value, MIN_TIDE_SPEED, MAX_TIDE_SPEED);
+}
+
+// ---- メインループ ----
+let last = performance.now();
+function tick(now) {
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const elapsed = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  shown += elapsed;
+  const dt = elapsed * THREE.MathUtils.smoothstep(shown, ...STILL_TIME);       // 止まった絵から、ゆっくり動き出す
+  time += dt;
+  along += CAM_SPEED * dt;
+  updateTide(dt);
+  updatePhases();
+  updateCamera();
+  updateProps();
+  updateBirds();
+  renderer.setRenderTarget(picture);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(cardScene, camera);
+}
+
+function resize() {
+  const aspect = clamp(innerWidth / innerHeight, 1 / MAX_ASPECT, MAX_ASPECT), desk = 2 * DESK * 720;
+  renderer.setSize(innerWidth, innerHeight);
+  // はがきの大きさ（短い辺を 720 とした長さ）と、その 1 あたりの CSS ピクセル。絵は、画面に出るはがきの大きさより少し粗く描く
+  const size = cardUniforms.uSize.value.set(aspect, 1).multiplyScalar(720 / Math.min(aspect, 1));
+  updateLabel();
+  const unit = Math.min(innerWidth / (size.x + desk), innerHeight / (size.y + desk)), ratio = unit * renderer.getPixelRatio() * PICTURE_SCALE;
+  cardUniforms.uScreen.value.set(innerWidth, innerHeight).divideScalar(unit);
+  picture.setSize(Math.round(size.x * ratio), Math.round(size.y * ratio));
+  camera.aspect = aspect;
+  wide = THREE.MathUtils.smoothstep(aspect, 0.6, 1.4);
+  camera.fov = mix(CAM_FOV_TALL, CAM_FOV, wide);
+  camera.updateProjectionMatrix();
+  updateSun();
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  // シーン切替（Space・左右スワイプ）。暗転して次の場面へ移る
+  changeScene: nextScene,
+  // 強度（↑↓・上下スワイプ）。強める・弱める処理と、ゲージの位置
+  intensity: {
+    up: () => setTideSpeed(tideSpeed * TIDE_SPEED_STEP),
+    down: () => setTideSpeed(tideSpeed / TIDE_SPEED_STEP),
+    level: () => logPosition(tideSpeed, MIN_TIDE_SPEED, MAX_TIDE_SPEED),   // ゲージの位置（0..1）
+  },
+  onResize: resize,
+});
+
+// ---- 開始 ----
+resize();
+setScene(randInt(SCENES.length));
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
