@@ -49,9 +49,8 @@ const MIN_TIDE_SPEED = 0.5;
 const MAX_TIDE_SPEED = 4;
 const TIDE_SPEED_STEP = 1.4;      // ↑↓ 1回あたりの倍率
 const TIDE_PERIOD = 240;          // 満潮から次の満潮まで (秒)
-const TIDE_RANGE = 0.7;           // 平均からの上下 (m)
+const TIDE_LEVELS = [-0.7, 1.1];  // 干潮と満潮の潮位 (m)。干潮は、いちばん低い砂の道（BAR_CREST - ROCK_SINK）より下げる。0 は浜の傾きが変わる高さ。砂浜は奥ほど平らなので、満潮を上げると水際が大きく陸へ動く
 const TIDE_DWELL = 1.15;          // 大きいほど、満潮と干潮で長くとどまる（0 より大きく π/2 以下）
-const TIDE_START = 0.2;           // シーンの初めの、潮の周期の中の位置（0 が満潮、0.5 が干潮）
 const DRY_TIME = 60;              // 潮が引いたあと、砂が乾いていく時間の目安 (秒)
 
 const SEA_HAZE = 0.95;            // 海の霞みの上限（霞む距離 haze に対する割合）。小さいほど、水平線で海と空がくっきり分かれる
@@ -91,7 +90,7 @@ const SHRUB_VARIANTS = 3;         // 低木の形の種類
 const LITTER_GAP = 18;            // 砂に落ちたヤシの葉か実の、海岸に沿った間隔 (m)
 const LITTER_RANGE = [-40, -31];  // 落ちている範囲 (d)。林の縁から、砂浜の島側の 4 分の 1 ほどまで
 const DRIFT_GAP = 140;            // 大きな流木の間隔 (m)
-const DRIFT_RANGE = [-33, -23];   // 流木を置く範囲 (d)。満潮の波が届かない所
+const DRIFT_RANGE = [-32, -28];   // 流木を置く範囲 (d)。満潮の大きめの波の先が、たまにかかるくらいの所。深く浸かると、濡れも泡も付かないので浮いて見える
 const DRIFT_SIZE = [4, 7];        // 流木の長さの範囲 (m)。太さも比例して変わる
 const DRIFT_VARIANTS = 3;         // 流木の形の種類
 const PROP_BLOCK = 12;            // ヤシ・低木・岩を並べ直す間隔（進んだ距離 m）
@@ -758,9 +757,9 @@ let sceneIndex = 0;
 let along = 0;                    // 海岸に沿って進んだ距離
 let coastPhase = [0, 0, 0];       // along = 0 での、海岸線の曲がりの位相
 let tideSpeed = BASE_TIDE_SPEED;
-let tidePhase = 0;                // 潮の周期の中の位置（0〜1。0 が満潮）
+let tidePhase = rand(0, 1);       // 潮の周期の中の位置（0〜1。0 が満潮）。シーンを替えても続ける
 let tide = 0;                     // 潮位 (m)
-let wetLevel = 0;                 // 濡れた砂の上端の高さ (m)。潮位に遅れて下がる
+let wetLevel = 0;                 // 濡れた砂の上端の高さ (m)。潮位に遅れて下がる。これも続ける
 let time = 0;
 let shown = 0;                    // シーンが始まってからの時間 (秒)。time と違い、絵が止まっている間も進む
 let propBlock = null;             // ヤシ・低木・岩を最後に並べたときの区切り
@@ -1202,7 +1201,7 @@ function updateBirds() {
 }
 
 // ---- 潮 ----
-const tideAt = (phase) => TIDE_RANGE * Math.sin(TIDE_DWELL * Math.cos(phase * TAU)) / Math.sin(TIDE_DWELL);
+const tideAt = (phase) => mix(...TIDE_LEVELS, 0.5 + 0.5 * Math.sin(TIDE_DWELL * Math.cos(phase * TAU)) / Math.sin(TIDE_DWELL));
 
 function updateTide(dt) {
   tidePhase = (tidePhase + dt * tideSpeed / TIDE_PERIOD) % 1;
@@ -1315,7 +1314,7 @@ function setScene(index) {
   cardUniforms.uPrint.value = s.print;
   sceneNameEl.textContent = s.name;
 
-  // 新しい海岸線と、引き始めて少したった潮から始める
+  // 新しい海岸線から始める。潮位は、前のシーンから引き継ぐ
   seed = randInt(2 ** 31);
   coastPhase = COAST_WAVES.map(() => rand(0, TAU));
   drawLabel(s.label);
@@ -1325,8 +1324,6 @@ function setScene(index) {
   time = 0;
   shown = 0;
   propBlock = null;
-  tidePhase = TIDE_START;
-  wetLevel = TIDE_RANGE * 0.8;
   updateTide(0);
 }
 
@@ -1395,6 +1392,8 @@ setupControls({
 
 // ---- 開始 ----
 resize();
+// 起動時の潮位はランダム。砂の濡れ具合が潮位に合うよう、潮を 1 周ぶん進めておく
+for (let t = 0; t < TIDE_PERIOD; t++) updateTide(1);
 setScene(randInt(SCENES.length));
 renderer.setAnimationLoop(tick);
 </script>
