@@ -370,6 +370,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [潮の絵はがき](https://yohhoy.github.io/vibe-screensaver/postcard.html)
+
+[<img src="docs/images/postcard.jpg" width="480" alt="潮の絵はがき">](https://yohhoy.github.io/vibe-screensaver/postcard.html)
+
+机の上に置かれた 1 枚の絵はがき。その絵の中で、南の島の波打ち際をゆっくり飛び続けます。進むうちに潮が満ち引きし、沖の岩へ続く砂の道が現れては沈みます。
+
+シーン切替: 次の絵はがき / 強度: 潮の速さ
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどき大きな波が続けて寄せ、絵の中の海が、はがきの余白を越えて机まであふれ出します。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。

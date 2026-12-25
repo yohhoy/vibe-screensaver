@@ -20,8 +20,8 @@
 <body>
 <div id="hud">
   Scene: <span id="scene-name"></span><br>
-  <span class="pc-only">Space: 次の葉書 / F・ダブルクリック: 全画面 / ↑↓: 潮の速さ</span>
-  <span class="touch-only">左右スワイプ: 次の葉書 / 上下スワイプ: 潮の速さ</span>
+  <span class="pc-only">Space: 次の絵はがき / F・ダブルクリック: 全画面 / ↑↓: 潮の速さ</span>
+  <span class="touch-only">左右スワイプ: 次の絵はがき / 上下スワイプ: 潮の速さ</span>
 </div>
 <script type="module">
 import * as THREE from 'three';
@@ -45,9 +45,9 @@ const CAM_LOOK = [15, 75];        // 向きを決めるのに見る、海岸線�
 
 // 潮
 const BASE_TIDE_SPEED = 1;        // 潮の速さ（倍率）。1 で TIDE_PERIOD 秒で満ちて引く
-const MIN_TIDE_SPEED = 0.5;
-const MAX_TIDE_SPEED = 4;
 const TIDE_SPEED_STEP = 1.4;      // ↑↓ 1回あたりの倍率
+const MIN_TIDE_SPEED = BASE_TIDE_SPEED / TIDE_SPEED_STEP ** 2;
+const MAX_TIDE_SPEED = BASE_TIDE_SPEED * TIDE_SPEED_STEP ** 4;   // 1 分ほどで満ちて引く
 const TIDE_PERIOD = 240;          // 満潮から次の満潮まで (秒)
 const TIDE_LEVELS = [-0.7, 1.1];  // 干潮と満潮の潮位 (m)。干潮は、いちばん低い砂の道（BAR_CREST - ROCK_SINK）より下げる。0 は浜の傾きが変わる高さ。砂浜は奥ほど平らなので、満潮を上げると水際が大きく陸へ動く
 const TIDE_DWELL = 1.15;          // 大きいほど、満潮と干潮で長くとどまる（0 より大きく π/2 以下）
