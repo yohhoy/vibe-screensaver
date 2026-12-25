@@ -16,7 +16,7 @@
 | pixelcity・flume | 2026-11-28 | 158.0.8127.38 | 49be9bd |
 | dominoes・jellyfish・waterfall | 2026-12-09 | 158.0.8127.108 | d8b022c |
 | prismtower・hexnet・bolero・drone・trainplanet | 2026-12-13 | 159.0.8154.59 | 0b67c64 |
-| leakykit・cubicmondrian・minecart | 2026-12-24 | 159.0.8154.113 | 7aab616 |
+| leakykit・cubicmondrian・minecart・postcard | 2026-12-25 | 159.0.8154.113 | 1b28b7b |
 
 ## FHD（1920×1080、devicePixelRatio 1）
 
@@ -88,6 +88,9 @@
 | minecart | Sketch | 1.16（1.15〜1.17） | 2.6（2.6〜2.6） | 12.9 |
 | minecart | Blueprint | 1.24（1.24〜1.24） | 2.7（2.7〜2.7） | 12.7 |
 | minecart | Model | 1.24（1.23〜1.27） | 2.7（2.7〜2.7） | 13.2 |
+| postcard | Chrome | 5.32（5.13〜5.45） | 6.1（5.9〜6.2） | 9.8 |
+| postcard | Watercolor | 4.61（4.60〜4.61） | 5.2（5.2〜5.3） | 10.3 |
+| postcard | Poster | 3.67（3.66〜3.67） | 4.4（4.3〜4.4） | 11.2 |
 
 ## Retina（1280×832、devicePixelRatio 2）
 
@@ -159,6 +162,9 @@
 | minecart | Sketch | 2.09（2.09〜2.10） | 4.1（4.1〜4.1） | 11.7 |
 | minecart | Blueprint | 2.25（2.23〜2.25） | 4.3（4.3〜4.3） | 11.4 |
 | minecart | Model | 2.15（2.15〜2.15） | 4.2（4.2〜4.2） | 11.5 |
+| postcard | Chrome | 5.42（5.37〜5.51） | 6.2（6.1〜6.3） | 9.6 |
+| postcard | Watercolor | 4.66（4.63〜4.84） | 5.4（5.3〜5.6） | 9.9 |
+| postcard | Poster | 3.99（3.98〜3.99） | 4.7（4.7〜4.7） | 10.9 |
 
 ## JS の時間（CPU で描く作品）
 
@@ -178,7 +184,7 @@
 - 特に書かなければ、起動から 15 秒の間の値。この間に起きなかった出来事や、あとの場面は入らない。
 - 基準負荷は GPU のクロックの目安。約 5.3ms なら最速（約 1250MHz）で、6ms 台なら約 1000〜1100MHz、10ms 前後なら約 630〜810MHz、13ms 前後なら約 510〜550MHz。最速まで上がらない作品も多い。基準負荷の差が 5% を超える行どうしの時間は比べない。
 - GPU タイマーがコマ全体より大きい行（drone・orrery など）がある。GPU タイマーは実時間そのものではなく、同じ行の変更前後を比べるのに使う。
-- Retina の描画の解像度は 2560×1664。`MAX_PIXEL_RATIO` が 1.5 の orrery・marbles・teapot・prismtower だけは 1920×1248。
+- Retina の描画の解像度は 2560×1664。`MAX_PIXEL_RATIO` が 1.5 の orrery・marbles・teapot・prismtower・postcard だけは 1920×1248。
 
 ## 作品ごとの注意
 
@@ -229,3 +235,7 @@
 - minecart
   - 状態: 走り出し。見せ場は、固定した乱数でこの間に現れたものだけが入る。
   - 未計測: 余白の区間。
+- postcard
+  - 状態: シーンの始まり。最初の 3 秒は絵が止まっているが、止まっている間も毎コマ描く。
+  - 未計測: 干潮と、画面の近くを飛ぶ海鳥、月に掛かる雲。
+  - 補足: 景色は、画面に出るはがきの大きさの 8 割の解像度で描く（`PICTURE_SCALE`）。紙と印刷の癖は画面の解像度で描く。
