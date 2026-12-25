@@ -26,7 +26,7 @@
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, rand, randInt, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+const { TAU, clamp, rand, randInt, randomInterval, seededRandom, sideRandom, IS_TOUCH, fadeAndRun, isFading, logPosition, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さの単位は m。海岸に沿って進んだ距離を along、海岸線から沖へ向かう距離を d（陸は負）と書く
@@ -108,6 +108,31 @@ const DESK = 0.015;               // まっすぐ置いたときに、はがき�
 const STILL_TIME = [3, 7];        // シーンが始まってから、絵が動き始める時刻と、ふつうの速さになる時刻 (秒)
 const MAX_ASPECT = 16 / 9;        // はがきの縦横比の上限（縦長はこの逆数まで）。それより細長い画面では、机を広く見せる
 
+// 隠し要素のあふれる波。時刻は秒数 [始まり, 終わり] で、SPILL_DRY は現れてから、ほかは 1 回の波が始まってから
+const SPILL_INTERVAL = [300, 120, 900];   // 現れる間隔 (秒) [平均, 最小, 最大]
+const SPILL_WAVES = [0.7, 0.85, 1];       // 続けて来る波の大きさ。最後をいちばん大きくする
+const SPILL_GAP = SWASH_PERIOD;   // 次の波が来るまでの時間 (秒)。ふだんの寄せ波と同じで、前の波が引ききらないうちに来る
+const SPILL_HIT = 2.8;            // 波面が右下の角に当たる時刻。しぶきが上がり、はがきが揺れ始める
+const SPILL_OUT = [2.5, 5.2], SPILL_BACK = [6, 11];   // 縁を越えて広がる時刻と、縁の内側へ引く時刻
+const SPILL_DRY = [20, 29.5];     // 濡れた紙と机が乾く時刻。終わりが、演出の終わりになる
+const SPILL_LOW = 0.4;            // 干潮での派手さ（しぶき・水の広がり・揺れ）の、満潮に対する割合
+const SPILL_SEA = [-3, 3.5];      // 絵の右下の角の、波打ち際から沖への距離 (m)。小さいほうより陸ではしぶきも揺れも無くし、大きいほうより沖で全部出す
+const SPILL_WIDTH = 44;           // 絵の縁から水が届く幅の目安（はがきの短い辺を 720 とした長さ）
+const SPILL_ALONG = 0.5;          // 下の縁で水が届く長さ（はがきの幅に対する割合）
+const SPILL_SIDE = 0.55;          // 右の縁で水が届く高さ（はがきの高さに対する割合）
+const SPILL_JOLT = [0, 0.0056, 0.0112];   // 当たった勢いで、はがきが揺れる強さ (rad)。波ごと。すぐ弱まるので、実際の最大の角度はこの 8 割弱（3 回目で 0.5 度）
+// 絵の中の波面。沖から岸へ進み、岸の近くで折り返す
+const SPILL_ROLL_SPEED = 3;       // 岸へ進む速さ (m/秒)。SPILL_HIT に、絵の右下の角を通る
+const SPILL_ROLL_NEAR = [55, 26]; // 描く範囲（カメラから前方への距離 m）。遠いほうで消え、近いほうで濃くなる
+const SPILL_ROLL_RISE = [0, SPILL_HIT];   // 沖で濃くなってくる時刻。はじめから濃いと、画面の端に突然現れて見える
+const SPILL_ROLL_TURN = [4, 1.5]; // 減速し始める所と、止まって折り返す所（波打ち際から沖への距離 m）
+const SPILL_ROLL_EBB = 0.45;      // 折り返したあと、沖へ引く勢い (m/秒²)
+const SPILL_ROLL_FADE = 2.4;      // 折り返してから消えるまでの時間 (秒)。描けるのは同時に 2 つなので、現れてから SPILL_GAP の 2 倍までに消しきる
+// しぶきと水滴
+const SPRAY_COUNT = 5775;         // しぶきの粒の数（すべての波の合計。このうち一部だけが見える）
+const SPRAY_SHORE = 0.55;         // 下の縁でしぶきを上げる範囲（角から水際までの距離に対する割合）。陸に近づけると、波面が消えたあとまで飛んで見える
+const DROP_MIN = 1.5;             // 乾いて縮んだ水滴を消す半径（はがきの短い辺を 720 とした長さ）。これより小さいと、見えにくい
+
 const MAX_PIXEL_RATIO = { pc: 1.5, touch: 2 };
 const MAX_FPS = 60;               // 1 秒に描く回数の上限（120Hz などの画面での GPU の負荷を抑える）
 // 景色を描く解像度の、画面に出るはがきの大きさに対する割合。紙と印刷の癖は、画面の解像度で描く。
@@ -144,7 +169,7 @@ const MOON_COLOR = 0xf4e6a6;
 const MOON_SIZE = 0.028;          // 月の半径（空の角度 rad）
 const SEA_STEPS = 4;              // Poster の海の色の段数（2 以上）
 const CLOUD_GAP = 130;            // Poster の月を雲が横切る間隔 (秒)
-const CLOUD_SPEED = 0.02;         // その雲が流れる速さ (rad/秒)。月に掛かるのは十数秒になる
+const CLOUD_SPEED = 0.02;         // その雲が流れる速さ (rad/秒)。月に掛かるのは 20 秒ほどになる
 const SUNSET_SIZE = 0.028;        // 沈みかけの太陽の半径（空の角度 rad）。実物の 6 倍ほど。実物どおりだと、にじみに紛れて見えない
 
 // ---- ユーティリティ ----
@@ -298,6 +323,7 @@ const BeachShader = {
     uniform vec3 uSand, uWet, uFoam, uGrove, uWater[3];
     uniform vec3 uDeep;
     uniform float uWetLevel, uSwash, uGloss;
+    uniform vec2 uRoll[2];           // 隠し要素の波面 [前線の位置（静かな波打ち際から沖への距離 m）, 濃さ (0 で無し)]
     uniform vec4 uDrift;
     uniform float uVeil;            // 月に雲が掛かっている度合い (0〜1)。光の帯を細くする
     varying vec2 vP;
@@ -371,6 +397,19 @@ const BeachShader = {
       float surf = 1.35 * exp(-x / 1.3) + 0.6 * smoothstep(9.0, 1.0, x);
       foamAmount = max(foamAmount, foamAt(vec2(x, w), near * surf * smoothstep(0.0, 0.3, x)));
 
+      // 隠し要素の波面。ふだんの波と同じく沖から岸へ進む。海面や水際は動かさず、泡の前線と陰影だけを手前の海に重ねる
+      float face = 0.0, crest = 0.0;
+      for (int i = 0; i < 2; i++) {                // 消えていく波面と、次の波面
+        if (uRoll[i].y <= 0.0) continue;
+        float off = (uTide - h) / ${SLOPE};      // calm と同じ値。calm と w を使い回すと、ふだんの絵の計算の丸めまで変わる
+        float past = off - uRoll[i].x - 0.06 * vP.y + 1.0 - 3.0 * (textureLod(uNoise, vec2(0.4, (vP.y + uScroll) / ${(SCROLL_WRAP / 12).toFixed(5)}), 3.0).r - 0.5) - (fine.r - 0.5);     // 前線から後ろ（沖）への距離 (m)。前線は、遠いほど沖へ斜めにする
+        float strength = uRoll[i].y * smoothstep(0.0, 1.5, off) * smoothstep(${SPILL_ROLL_NEAR.map((v) => v.toFixed(1)).join(', ')}, vP.y);
+        face = max(face, strength * smoothstep(-3.5, -0.2, past) * step(past, 0.0));
+        crest = max(crest, strength * smoothstep(0.0, 0.6, past) * smoothstep(8.0, 1.5, past));
+        float roll = 1.7 * exp(-max(past, 0.0) / 2.2) + 0.75 * smoothstep(12.0, 1.0, past);
+        foamAmount = max(foamAmount, foamAt(vec2(past, vP.y + uScroll), past < 0.0 ? 0.0 : strength * roll));
+      }
+
       // 濡れた砂。潮が引くと、上のほうから乾く
       float top = max(uWetLevel, uTide) + reach * 0.9 + (broad.g - 0.5) * 0.06;
       float wet = smoothstep(top + 0.02, top - 0.2, h);
@@ -442,6 +481,7 @@ const BeachShader = {
         c += uGloss * 0.35 * smoothstep(0.35, 0.95, 1.0 - abs(ripple) * 4.0) * smoothstep(0.0, 0.25, seen) * smoothstep(1.8, 0.3, seen);
         c *= 1.0 + ripple * 0.2 * smoothstep(0.1, 1.0, seen);
         c *= 1.0 - 0.22 * smoothstep(30.0, 12.0, calm) * smoothstep(0.8, 1.0, q);     // 波がしらの手前の陰
+        if (uRoll[0].y + uRoll[1].y > 0.0) c = mix(c * (1.0 - 0.45 * face), uWater[0], 0.35 * crest);
         float fresnel = pow(1.0 - max(-view.y, 0.0), 5.0);
         vec3 mirror = skyColor(reflect(view, vec3(0.0, 1.0, 0.0)));      // 水面と濡れた砂に映る空
         c = mix(c, mirror, fresnel * 0.55);
@@ -607,6 +647,10 @@ const PropShadowShader = {
     void main() { gl_FragColor = vec4(0.05, 0.09, 0.2, uShadow); }`,
 };
 
+// はがきとしぶきで共通の定数。紙の白と、余白の幅（はがきの短い辺を 720 とした長さ）
+const CARD_GLSL = /* glsl */`
+    const vec3 PAPER = vec3(0.965, 0.95, 0.915);
+    const float MARGIN = ${(MARGIN * 720).toFixed(2)};`;
 // はがき。景色の絵に、紙の目・余白・印刷の癖を重ねる。どれもはがきに固定し、景色には付いていかない
 const CardShader = {
   vertexShader: /* glsl */`
@@ -625,9 +669,10 @@ const CardShader = {
     uniform int uPrint;
     uniform sampler2D uLabel;       // 余白の番号。r が文字、g が枠線を途切れさせる所
     uniform float uLabelX;          // 番号の左端
+    uniform vec4 uSpill;            // あふれる波 [広がり, これまでの最大の広がり, 乾き具合, 経過秒]。広がりは 0〜1
+    uniform vec2 uSpillReach;       // 水が届く長さ [下の縁を右下の角から左へ, 右の縁を角から上へ]
     varying vec2 vPx, vDesk;
-    const vec3 PAPER = vec3(0.965, 0.95, 0.915);
-    const float MARGIN = ${(MARGIN * 720).toFixed(2)};
+    ${CARD_GLSL}
 
     vec3 pictureAt(vec2 px) { return texture2D(uPicture, px / uSize).rgb; }
     // ぼかした絵。r は広がり（短い辺を 720 とした長さ）
@@ -644,6 +689,15 @@ const CardShader = {
       return 0.5 * (cos(q.x) + cos(q.y));
     }
 
+    // あふれた水の先端から内側への距離。amount は広がり（0〜1）、away は絵の縁から外への距離、s は角からの長さ（1 で届く端）
+    float spillAt(vec2 px, float amount, float away, float s) {
+      float along = (px.x - px.y) / 720.0;
+      // 先端を大小の弧の連なりにする。模様の画像から取ると、拡大されて角が立ち、破れた紙に見える
+      float lobe = 0.5 + 0.24 * sin(along * 19.0 + 2.2 * sin(along * 5.3)) + 0.16 * sin(along * 43.0 + 1.7 * sin(along * 11.0)) + 0.07 * sin(along * 97.0);
+      float grow = clamp(amount * 2.2 - 1.2 * s, 0.0, 1.0) * smoothstep(1.0, 0.7, s + 0.5 * (lobe - 0.5));      // 角から先に越え、離れるほど遅れる
+      return ${SPILL_WIDTH.toFixed(1)} * grow * (0.3 + 1.3 * lobe) - away - 40.0 * smoothstep(0.9, 1.1, s);
+    }
+
     // はがきの縁から内側への距離。r は角の丸み
     float border(vec2 p, float r) {
       vec2 q = abs(p - uSize * 0.5) - uSize * 0.5 + r;
@@ -655,7 +709,9 @@ const CardShader = {
       // 紙の目。模様から大きなむらを引いて、細かな凹凸だけにする
       float fiber = (textureLod(uNoise, px / 120.0, 0.0).g - textureLod(uNoise, px / 120.0, 3.0).g) * 1.6;
       vec3 paper = PAPER * (1.0 + 0.05 * fiber);
-      vec3 pic = pictureAt(px);
+      vec2 over = max(vec2(px.x - uSize.x, -px.y) + MARGIN, 0.0);      // 絵の右と下の縁から、外への距離
+      vec2 fold = px + 2.0 * vec2(-over.x, over.y);                    // 絵の縁で折り返した位置。あふれた水の色を、ここから取る
+      vec3 pic = pictureAt(fold);
       vec2 label = texture2D(uLabel, (px - vec2(uLabelX, 2.0)) / vec2(240.0, 16.0)).rg;
       vec2 inside = min(px, uSize - px) - MARGIN;
       float e = min(inside.x, inside.y);
@@ -680,6 +736,7 @@ const CardShader = {
       } else if (uPrint == 1) {
         // 版ごとに角度を変えた網点。中間の濃さの所ほどはっきり出る
         vec3 screen = vec3(dots(px, 0.26), dots(px, 1.31), dots(px, 0.785));
+        if (uSpill.x > 0.0 && e < 0.0) screen = vec3(0.0);     // あふれた水には、網点を掛けない
         pic += screen * 0.06 * pic * (1.0 - pic) * 2.0;
         // カラーフィルムの強い発色と、少し黄みの明るい所。四隅はわずかに落ちる
         pic = mix(pic, pic * pic * (3.0 - 2.0 * pic), 0.45);
@@ -698,8 +755,123 @@ const CardShader = {
       wood = mix(wood, texture2D(uNoise, vDesk / vec2(2300.0, 97.0) + wood * 0.8).g, 0.45);      // 細かい木目は、大きな木目でゆがませる
       vec3 desk = mix(vec3(0.33, 0.215, 0.14), vec3(0.50, 0.345, 0.23), smoothstep(0.25, 0.75, wood));
       desk *= 1.0 - 0.6 * exp(min(border(px + vec2(-3.0, 5.0), round), 0.0) / 7.0);
-      c = mix(desk, c, clamp(sheet / aa + 0.5, 0.0, 1.0));
+      float onCard = clamp(sheet / aa + 0.5, 0.0, 1.0);
+      c = mix(desk, c, onCard);
+      // 隠し要素のあふれる波。余白と机にだけ重ねる。絵からあふれた本物の水なので、どのシーンでも画風に合わせず、同じように描く
+      if (uSpill.y > 0.0 && e < 1.0) {
+        float outside = clamp(0.5 - e / aa, 0.0, 1.0), away = length(over);
+        float s = max(max((uSize.x - MARGIN - px.x) / uSpillReach.x, (px.y - MARGIN) / uSpillReach.y), 0.0);
+        vec4 blot = textureLod(uNoise, px / 260.0, 0.0);
+        vec2 bend = (blot.rg - 0.5) * 0.16 + (textureLod(uNoise, px / 70.0, 0.0).rg - 0.5) * 0.04;     // 網目が多角形に見えないよう、位置を歪ませる
+        vec4 net = textureLod(uNoise, px / 240.0 + bend + 0.012 * uSpill.w, 0.0);
+        // 濡れた跡。外側からまだらに乾き、紙が先、机があとに戻る
+        float trace = spillAt(px, uSpill.y, away, s);
+        float left = 1.0 - uSpill.z * mix(1.0, 1.35, onCard);          // 残りの湿り気
+        float damp = smoothstep(-1.0, 2.0, trace) * smoothstep(0.0, 0.35, left - 0.55 * blot.g * uSpill.z - 0.3 * uSpill.z * smoothstep(20.0, 0.0, trace)) * outside;
+        // 水の先端から内側への距離。絵の縁のすぐ内側に海がある所だけ、外へ流れ出す（景色の絵の不透明度は、水のある所で下がる）
+        vec2 inner = clamp(px, vec2(MARGIN + 5.0), uSize - MARGIN - 5.0);
+        float sea = smoothstep(0.15, 0.7, (1.0 - textureLod(uPicture, inner / uSize, 3.0).a) / 0.3);
+        float front = spillAt(px, uSpill.x * sea, away, s);
+        c *= mix(vec3(1.0), mix(vec3(0.55, 0.52, 0.52), vec3(0.84, 0.85, 0.85), onCard), damp);
+        c += (1.0 - onCard) * damp * 0.12 * smoothstep(0.55, 0.8, blot.a);        // 濡れた机のつや
+        // 引いたあとに残る泡の網目
+        c = mix(c, vec3(1.0), 0.7 * outside * smoothstep(0.75, 1.15, net.b * 0.8 + 0.9 * (blot.a - 0.5) + 0.3 * (1.0 - uSpill.z * 3.0)) * smoothstep(0.0, 6.0, trace) * smoothstep(0.32, 0.0, uSpill.z) * smoothstep(0.9, 0.5, uSpill.x));
+        c *= 1.0 - 0.4 * outside * step(front, 0.0) * uSpill.x * exp(min(spillAt(px + vec2(-2.0, 3.0), uSpill.x * sea, away, s), 0.0) / 3.5) * step(0.01, sea);    // 水の厚みが落とす影
+        float ripple = net.a - textureLod(uNoise, px.yx / 200.0 - 0.015 * uSpill.w, 0.0).a;
+        if (uPrint == 0) pic = softAt(fold, 6.0);       // 水彩の pic には絵の具のむらが付いているので、色を取り直す
+        vec3 water = mix(c * mix(vec3(1.6, 1.55, 1.5), vec3(1.13), onCard), pic, mix(0.55, 0.28, smoothstep(0.0, 16.0, away)));     // 薄い水なので、絵から離れるほど海の色が抜け、下の紙や木目が透ける
+        water += 0.3 * smoothstep(0.75, 1.0, 1.0 - abs(ripple) * 3.0) * smoothstep(2.0, 9.0, front);      // 水面の照り返し
+        float foam = smoothstep(0.35, 0.75, 1.5 * exp(-max(front - 1.0, 0.0) / (1.5 + 7.0 * blot.g * blot.g)) + 0.55 * net.b * smoothstep(26.0, 4.0, front) - 0.25 * blot.g);
+        water = mix(water, vec3(1.0), foam);
+        c = mix(c, water, outside * clamp(front / aa, 0.0, 1.0));
+      }
       gl_FragColor = vec4(c, 1.0);
+    }`,
+};
+
+// しぶき。縁で噴き上がり、手前へ膨らんで見えながら飛んで消える。ごく一部は、落ちた所に水滴として残って乾く
+const SprayShader = {
+  vertexShader: /* glsl */`
+    ${CARD_GLSL}
+    attribute vec4 aDice, aDice2;   // 粒ごとの乱数 (0〜1)
+    uniform vec2 uSize, uScreen, uSpillReach;
+    uniform vec4 uSpill;
+    uniform float uSea;             // しぶきの量と高さ (0〜1)
+    uniform vec2 uJets;             // 下の縁でしぶきが上がる長さと、そこを波面が通り抜ける秒数
+    uniform int uPrint;
+    uniform float uTilt, uPixel;    // uPixel は、はがきの長さ 1 あたりの画素数
+    varying vec2 vAt, vGo;          // vGo は、飛んでいる粒の進む向き
+    varying float vRadius, vAir;    // vAir は、飛んでいる高さ (0〜1)。落ちたら 0
+    void main() {
+      // 下と右の縁の何か所かから、角に近い順に、扇形の柱になって噴き上がる。偶数が下の縁で、いちばん陸側の 6 は、波から遅れて見えるので飛ばす
+      int wave = gl_VertexID % ${SPILL_WAVES.length};                  // 何回目の波で上がるか。噴き上がる場所は、波ごとに少しずらす
+      float size = float[](${SPILL_WAVES.map((v) => v.toFixed(2)).join(', ')})[wave];
+      float jet = floor(aDice.x * 7.0);
+      jet += step(6.0, jet);
+      float s = (floor(jet * 0.5) + 0.15 + 0.35 * mod(jet, 2.0) + 0.2 * float(wave)) / 4.0;
+      bool below = mod(jet, 2.0) < 0.5;
+      bool low = !below && uSize.x > uSize.y;                      // 横長の画面では、右の縁のしぶきを低い所に抑える。高いと、空や沖に掛かる
+      vec2 corner = vec2(uSize.x - MARGIN, MARGIN);
+      vec2 from = corner + (below ? vec2(-s * uJets.x, 0.0) : vec2(0.0, s * uSpillReach.y * (low ? 0.45 : 1.0))) + 26.0 * (aDice2.zw - 0.5);
+      float flight = 0.6 + 0.7 * aDice2.x;
+      float u = (uSpill.w - ${SPILL_HIT.toFixed(2)} - ${SPILL_GAP.toFixed(2)} * float(wave) - (below ? uJets.y : 1.0) * s - 0.28 * aDice.z) / flight;
+      // 現実より高く、大げさに飛ばす
+      float turn = (aDice2.y + aDice2.z - 1.0) * 0.95 + (below ? 0.12 : low ? 1.3 : 1.05);
+      float far = size * (0.4 + 0.6 * uSea) * (40.0 + 300.0 * pow(aDice2.x, 1.7)) * (0.75 + 0.5 * fract(jet * 0.618)) * (low ? 0.67 : 1.0);
+      vec2 go = vec2(-sin(turn), cos(turn)) * far;
+      float fly = clamp(u, 0.0, 1.0);
+      fly = 1.0 - (1.0 - fly) * (1.0 - fly);                      // 勢いよく出て、失速する
+      vAir = 4.0 * fly * (1.0 - fly);
+      vAt = from + go * fly + vec2(0.0, 0.25 * far * vAir);
+      vGo = normalize(go + vec2(0.0, far * (1.0 - 2.0 * fly)));
+      bool stay = aDice.y < 0.022;                                 // 水滴として残る粒。ほかは飛びながら消える
+      float dry = smoothstep(0.25 + 0.5 * aDice2.w, 0.4 + 0.6 * aDice2.w, uSpill.z);
+      vRadius = (stay ? 2.0 + 5.0 * pow(aDice.w, 3.0) : (0.8 + 1.9 * pow(aDice.w, 3.0)) * smoothstep(1.0, 0.55, u)) * (1.0 + 0.7 * vAir) * (1.0 - dry);
+      if (uPrint != 1 && !stay) vRadius *= fract(aDice.z * 73.0) > 0.45 ? 0.0 : 1.6;           // 水彩と切り絵では、飛沫の数を減らして 1 粒を太くする
+      vec2 desk = mat2(cos(uTilt), sin(uTilt), -sin(uTilt), cos(uTilt)) * (vAt - 0.5 * uSize);
+      gl_Position = u < 0.0 || fract(aDice.y * 61.0) >= uSea || vRadius < (stay ? ${DROP_MIN.toFixed(2)} : 0.05) ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(2.0 * desk / uScreen, 0.0, 1.0);
+      gl_PointSize = 4.0 * vRadius * uPixel;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uPicture;
+    uniform vec2 uSize;
+    uniform int uPrint;
+    ${CARD_GLSL}
+    const vec3 FOAM = vec3(${rawColor(SCENES.find((v) => v.style === 'POSTER').foam).toArray().map((v) => v.toFixed(3)).join(', ')});
+    varying vec2 vAt, vGo;
+    varying float vRadius, vAir;
+    void main() {
+      vec2 q = (gl_PointCoord - 0.5) * vec2(4.0, -4.0), at = vAt + q * vRadius;
+      // 飛んでいる間は、進む向きへ細く伸ばす。丸いままだと、シャボン玉に見える
+      float air = smoothstep(0.0, 0.5, vAir);
+      q = vec2(dot(q, vGo) / mix(1.0, 1.35, air), dot(q, vec2(-vGo.y, vGo.x)) * mix(1.0, 1.35, air));
+      if (air == 0.0) q = mat2(vGo.x, vGo.y, -vGo.y, vGo.x) * q * (1.0 + 0.13 * sin(3.0 * atan(q.y, q.x) + vAt.x));     // 落ちた粒は、少しいびつにする
+      float r = length(q), aa = fwidth(r);
+      float body = clamp((1.0 - r) / aa + 0.5, 0.0, 1.0);
+      float shade = 0.35 * smoothstep(1.25, 0.7, length(q - vec2(0.18, -0.22))) * (1.0 - vAir);     // 落ちた粒の影
+      // 粒はレンズになり、下の絵を逆さに縮めて映す
+      vec3 c = texture2D(uPicture, clamp((vAt - q * vRadius * 2.5) / uSize, 0.04, 0.96)).rgb;
+      c = mix(c * (1.02 - 0.3 * r * r * (0.5 + 0.5 * q.y)), vec3(1.0), mix(0.12, 0.92, air));
+      float glint = smoothstep(0.34, 0.12, length(q - vec2(-0.35, 0.4)));
+      c += 0.9 * (1.0 - air) * glint;
+      // 余白と机の上に残った粒は、絵の海を映さず、縁の陰と照りだけにして、下の紙や木を透かす
+      vec2 inside = min(at, uSize - at) - MARGIN;
+      float clear = (1.0 - air) * step(min(inside.x, inside.y), 0.0);
+      c = mix(c, mix(vec3(0.35, 0.4, 0.42), vec3(1.0), glint), clear);
+      float solid = mix(mix(0.94, 0.85, air), max(0.06 + 0.4 * r * r * r, glint), clear);
+      gl_FragColor = vec4(mix(vec3(0.05, 0.1, 0.14), c, max(body, air)), max(body * solid, shade * (1.0 - body * clear)));
+      if (uPrint == 0) {
+        // 水彩では、飛んでいる間だけ、塗り残した紙の白にする。落ちたら本物の水滴になる
+        vec2 o = (gl_PointCoord - 0.5) * 4.0;
+        float turn = atan(o.y, o.x), blob = length(o) * (1.0 + 0.07 * sin(2.0 * turn + vAt.x) + 0.05 * sin(3.0 * turn + vAt.y));      // 丸に近い、少しゆがんだ形
+        gl_FragColor = mix(gl_FragColor, vec4(PAPER, 0.92 * smoothstep(1.0, 0.8, blob)), air);
+      }
+      if (uPrint == 2 && air > 0.0) {
+        // 切り絵。飛んでいる間だけ、泡と同じ 1 色の、角のある平らな形にする
+        vec2 k = pow(abs(q), vec2(1.25));
+        float cutout = pow(k.x + k.y, 0.8);
+        gl_FragColor = vec4(FOAM, clamp((1.0 - cutout) / aa + 0.5, 0.0, 1.0));
+      }
     }`,
 };
 
@@ -727,6 +899,7 @@ const uniforms = {
   uTide: { value: 0 },
   uWetLevel: { value: 0 },
   uSwash: { value: 0 },
+  uRoll: { value: [new THREE.Vector2(), new THREE.Vector2()] },
   uDrift: { value: new THREE.Vector4(0, 0, 0, 0) },
   uWind: { value: 0 },
   uCloud: { value: 0 },
@@ -1250,6 +1423,8 @@ const cardUniforms = {
   uTilt: { value: 0 },
   uLabel: { value: new THREE.CanvasTexture(Object.assign(document.createElement('canvas'), { width: 1200, height: 80 })) },
   uLabelX: { value: 0 },
+  uSpill: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uSpillReach: { value: new THREE.Vector2(1, 1) },
 };
 const cardScene = new THREE.Scene();
 const card = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ ...CardShader, uniforms: cardUniforms, depthTest: false }));
@@ -1275,6 +1450,108 @@ function drawLabel([align, font, text]) {
   ctx.fillText(text, x, height / 2);
   texture.anisotropy = 8;
   texture.needsUpdate = true;
+}
+
+// ---- あふれる波（隠し要素） ----
+// 絵の中の手前の海に、沖から岸へ進む波面を足し、右下の角に当たったら、はがきのシェーダーで余白と机に水を重ね、しぶきを上げる。
+// 潮位や寄せ波は変えない。海面全体を動かすと、戻るときに向きが急に変わって見える
+const spillRandom = sideRandom();
+let spill = null;                 // 現れてからの秒数。出ていなければ null
+let spillWait = randomInterval(SPILL_INTERVAL, spillRandom);   // 次に現れるまでの秒数
+let spillPower = 1;               // 潮位で決まる派手さ (SPILL_LOW〜1)。水の広がりに掛ける
+let spillSea = 1;                 // それに、右下の角に海がある度合いを掛けたもの (0〜1)。しぶきと揺れに掛ける
+let spillTilt = 0;                // 揺れる前の、はがきの傾き
+let spray = null;                 // しぶき。最初に現れるときに作る
+
+function createSpray() {
+  const geometry = new THREE.BufferGeometry();
+  const dice = () => new THREE.Float32BufferAttribute(Float32Array.from({ length: SPRAY_COUNT * 4 }, spillRandom), 4);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SPRAY_COUNT * 3), 3));
+  geometry.setAttribute('aDice', dice());
+  geometry.setAttribute('aDice2', dice());
+  const points = new THREE.Points(geometry, new THREE.ShaderMaterial({
+    ...SprayShader, uniforms: { ...cardUniforms, uPixel: { value: 1 }, uSea: { value: 1 }, uJets: { value: new THREE.Vector2() } }, transparent: true, depthTest: false,
+  }));
+  points.frustumCulled = false;
+  cardScene.add(points);
+  return points;
+}
+
+// 絵の右下の角を通る視線が海面に当たる所
+function cornerPoint() {
+  const p = new THREE.Vector3(1, -1, 0.5).unproject(camera).sub(camera.position);
+  return p.multiplyScalar((tide - camera.position.y) / p.y).add(camera.position);
+}
+// その所の、波打ち際から沖への距離 (m)。負なら砂の上
+function cornerDepth(p = cornerPoint()) {
+  return p.x - coastAt(along - p.z) + tide / SLOPE;
+}
+
+function startSpill() {
+  if (spill !== null || isFading() || shown < STILL_TIME[0]) return;    // 絵が止まっている間も出さない
+  spill = 0;
+  spillRandom.reseed();
+  spray ??= createSpray();
+  spray.visible = true;
+  spillTilt = cardUniforms.uTilt.value;
+  spillWait = randomInterval(SPILL_INTERVAL, spillRandom);
+  // 潮が高いほど派手にする。右下の角に海が無いときは、しぶきと揺れをさらに弱める
+  const corner = cornerPoint(), depth = cornerDepth(corner);
+  spillPower = mix(SPILL_LOW, 1, THREE.MathUtils.inverseLerp(...TIDE_LEVELS, tide));
+  spillSea = spillPower * THREE.MathUtils.smoothstep(depth, ...SPILL_SEA);
+  spray.material.uniforms.uSea.value = spillSea;
+  const { x, y } = cardUniforms.uSize.value;
+  const across = 2 * (corner.x - camera.position.x);                        // 絵の下の縁に写る幅 (m)
+  // 水と濡れた跡は、寄せ波の届く所（波打ち際から 3 m ほど陸）までにする
+  cardUniforms.uSpillReach.value.set(clamp((depth + 3) / across, 0.1, SPILL_ALONG) * x, SPILL_SIDE * y);
+  // 下の縁のしぶきは、沖側だけに、波面が通るのに合わせて上げる
+  const jets = clamp(depth * SPRAY_SHORE, 0, SPILL_ALONG * across);
+  spray.material.uniforms.uJets.value.set(jets / across * x, jets / SPILL_ROLL_SPEED);
+}
+
+function stopSpill() {
+  spill = null;
+  for (const v of uniforms.uRoll.value) v.set(0, 0);
+  if (spray) spray.visible = false;
+  cardUniforms.uSpill.value.set(0, 0, 0, 0);
+}
+
+// 絵の中の波面の、波が始まってから t 秒後の [前線の位置（波打ち際から沖への距離 m）, 濃さ (0〜1)]。
+// 一定の速さで岸へ進み、岸の近くで減速して止まり、引き返しながら消える。急に向きを変えると目立つので、折り返しは緩やかにする
+function rollAt(t, corner) {
+  const near = Math.min(1, Math.max(corner, 1) / 2 / SPILL_ROLL_TURN[0]);     // 角が岸に近いときは、折り返しも岸へ寄せる
+  const [slow, stop] = SPILL_ROLL_TURN.map((v) => v * near), brake = 2 * (slow - stop) / SPILL_ROLL_SPEED;   // brake は、止まるまでの秒数
+  const u = t - SPILL_HIT - (corner - slow) / SPILL_ROLL_SPEED, ebb = u - brake;
+  if (u < 0) return [slow - SPILL_ROLL_SPEED * u, 1];
+  if (ebb < 0) return [stop + (slow - stop) * (ebb / brake) ** 2, 1];
+  return [stop + SPILL_ROLL_EBB * ebb * ebb, 1 - THREE.MathUtils.smoothstep(ebb, 0, SPILL_ROLL_FADE)];
+}
+
+function updateSpill(dt) {
+  if (spill === null) {
+    spillWait -= dt;
+    if (spillWait <= 0 && tide > mix(...TIDE_LEVELS, 0.5)) startSpill();     // 干潮のころは、あふれる水の出どころが無い
+    return;
+  }
+  spill += dt;
+  if (spill >= SPILL_DRY[1]) {
+    cardUniforms.uTilt.value = spillTilt;
+    return stopSpill();
+  }
+  // 続けて来る波を重ねる。水は、いちばん広がった波に合わせる
+  const corner = cornerDepth();
+  let out = 0, jolt = 0;
+  for (const v of uniforms.uRoll.value) v.set(0, 0);
+  SPILL_WAVES.forEach((size, i) => {
+    const t = spill - i * SPILL_GAP, after = Math.max(t - SPILL_HIT, 0);
+    out = Math.max(out, size * THREE.MathUtils.smoothstep(t, ...SPILL_OUT) * (1 - THREE.MathUtils.smoothstep(t, ...SPILL_BACK)));
+    const [at, fade] = rollAt(t, corner);
+    if (t >= 0 && fade > 0) uniforms.uRoll.value[i % 2].set(at, Math.sqrt(size) * THREE.MathUtils.smoothstep(t, ...SPILL_ROLL_RISE) * fade);
+    jolt += SPILL_JOLT[i] * Math.exp(-after * 1.5) * Math.sin(after * 9);
+  });
+  cardUniforms.uTilt.value = spillTilt + jolt * spillSea;
+  spray.material.uniforms.uPixel.value = renderer.domElement.height / cardUniforms.uScreen.value.y;
+  cardUniforms.uSpill.value.set(out * spillPower, Math.max(cardUniforms.uSpill.value.y, out * spillPower), THREE.MathUtils.smoothstep(spill, ...SPILL_DRY), spill);
 }
 
 // ---- シーン切替 ----
@@ -1325,6 +1602,7 @@ function setScene(index) {
   shown = 0;
   propBlock = null;
   updateTide(0);
+  stopSpill();
 }
 
 // 暗転している間に、次のシーンへ
@@ -1350,6 +1628,7 @@ function tick(now) {
   time += dt;
   along += CAM_SPEED * dt;
   updateTide(dt);
+  updateSpill(dt);
   updatePhases();
   updateCamera();
   updateProps();
@@ -1387,6 +1666,7 @@ setupControls({
     down: () => setTideSpeed(tideSpeed / TIDE_SPEED_STEP),
     level: () => logPosition(tideSpeed, MIN_TIDE_SPEED, MAX_TIDE_SPEED),   // ゲージの位置（0..1）
   },
+  keys: { KeyC: startSpill },   // 隠し要素のあふれる波（操作ガイドには表示しない）
   onResize: resize,
 });
 

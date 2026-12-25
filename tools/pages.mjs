@@ -56,6 +56,7 @@ export const HIDDEN = {
   pixelcity: 'startWeather',
   trainplanet: 'startUncouple',
   minecart: 'startSwap',
+  postcard: 'startSpill',
 };
 
 // kind（'scenes'・'presets'）を選べる作品の名前を「・」でつなぐ（使い方やエラーの表示用）
