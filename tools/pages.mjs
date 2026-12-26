@@ -58,6 +58,7 @@ export const HIDDEN = {
   trainplanet: 'startUncouple',
   minecart: 'startSwap',
   postcard: 'startSpill',
+  papersea: 'startPaw',
 };
 
 // kind（'scenes'・'presets'）を選べる作品の名前を「・」でつなぐ（使い方やエラーの表示用）

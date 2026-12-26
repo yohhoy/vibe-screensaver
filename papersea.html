@@ -21,7 +21,7 @@
 </div>
 <script type="module">
 import * as THREE from 'three';
-const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, IS_TOUCH, fadeAndRun, setupControls } = Common;
+const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, sideRandom, randomInterval, IS_TOUCH, fadeAndRun, isFading, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さは画面の短い辺に対する割合。座標は描画先の画素で、左上が原点、y は下向き（canvas と同じ）
@@ -162,6 +162,35 @@ const PEEK_TIME = 3;               // 出るとき・引っ込むときにかけ
 
 // 降る紙くず（Midnight）
 const SCRAP_FALL = 0.012;          // 1 秒に降る長さ
+
+// 猫の前足（隠し要素）
+const PAW_INTERVAL = [300, 120, 900];   // 次に現れるまでの秒数 [平均, 最小, 最大]
+const PAW_SCALE = 1.2;             // 前足の大きさ（1 で、足先の幅が短い辺の 2 割強）
+const PAW_TURN = 0.3;              // 腕の傾き (rad)。端へ向かって下げる
+const PAW_REACH = [0.41, 0.56];    // つつく所（魚の、端に近い側）の、画面の端からの距離。近いと手を伸ばす余地が無く、遠いと腕が長く見える
+const PAW_CONTACT = 0.27;          // つつく所の、魚の真ん中からの距離（魚の長さに対する割合）
+const PAW_WRIST = 0.26;            // 「ため」で止まる所。甲が画面の端から入る長さ（手首まで見える）
+const PAW_BUILD_ROWS = 3;          // 足の形の計算を 1 コマに進める列の数（全部で 145 列。約 5 秒で終わる）
+const PAW_FOV = 26;                // 前足を描くカメラの画角（度）
+const PAW_SHELLS = IS_TOUCH ? 32 : 52;         // 毛を描く層の数
+const PAW_MAX_SIZE = IS_TOUCH ? 2560 : 4096;   // 描画先の長い辺の上限（画素）
+// 前足の動き。at はコマ、reach は伸ばし具合（-1 = 画面の外、0 = 手首まで出た「ため」、1 = 魚に触れる）、lift は紙からの高さ、flex は手首の曲げ (rad。負は反らす)
+// push のあるコマで魚をつつく（ずらす長さの、魚の長さに対する割合）
+const PAW_KEYS = [
+  { at: 0, reach: -1, lift: 0.08, flex: -0.1 },
+  { at: 6, reach: 0, lift: 0.06, flex: -0.2 },
+  { at: 14, reach: -0.02, lift: 0.07, flex: -0.4 },
+  { at: 17, reach: -0.05, lift: 0.08, flex: -0.5 },
+  { at: 21, reach: 1, lift: 0, flex: 0.12, push: 0.2 },
+  { at: 23, reach: 0.9, lift: 0.08, flex: -0.45 },
+  { at: 26, reach: 0.88, lift: 0.08, flex: -0.5 },
+  { at: 28, reach: 1, lift: 0, flex: 0.15, push: 0.35 },
+  { at: 31, reach: 1, lift: 0, flex: 0.1 },
+  { at: 34, reach: 0.8, lift: 0.06, flex: -0.3 },
+  { at: 43, reach: -1, lift: 0.1, flex: -0.1 },
+];
+const PAW_FIX_WAIT = 8;            // 前足が引っ込んでから、ずれた魚を置き直し始めるまでのコマ数
+const PAW_FIX = [0.4, 0.4, 0.75, 0.75, 1, 1, 1];   // 置き直しの、コマごとの進み具合
 
 // ---- 和紙 ----
 // ちぎり絵の素材のコード（詰めた書き方のまま使う）。px は基準画素で、短い辺が 820 画素のとき 1。
@@ -577,6 +606,11 @@ function placeSheets(sheets, hold, t, x, y, at) {
 // 差し替える紙に渡す設定。ちぎれ方を揃え、差し替えで白い縁がちらつかないようにする
 const sameTear = (tear = UP) => ({ seed: randInt(1e9), tear });
 const wobble = (s) => rand(-s, s);   // 置き直しのぶれ
+// 魚を置く位置を at に控える。猫の前足にずらされた魚 (held) は、ずれた所に止め、back が 1 に近づくほど元の位置 (x, y, angle) へ戻す
+function settle(o, x, y, angle) {
+  const { held } = o, mix = (a, b) => a + (b - a) * held.back;
+  return (o.at = held ? { x: mix(held.x, x), y: mix(held.y, y), angle: mix(held.angle, angle) } : { x, y, angle });
+}
 
 // ---- 海の紙 ----
 // 台紙: 画面いっぱいの紙。いちばん奥に敷く
@@ -895,9 +929,9 @@ class Swimmer extends Thing {
   release() { this.parked = false; this.wait = 0; }
   get present() { return !this.parked && this.wait <= 0; }   // 画面を通っている間だけ、小魚がよける
   pace() { return 1; }   // 速さの倍率
-  // 1 コマ進める。画面の外で待っているなら false を返す
+  // 1 コマ進める。画面の外で待っているとき・前足にずらされているとき (held) は、進めずに false を返す
   step() {
-    if (this.parked || (this.wait > 0 && this.wait-- > 0)) return false;
+    if (this.held || this.parked || (this.wait > 0 && this.wait-- > 0)) return false;
     this.age++;
     this.x += this.dir * this.speed / FPS * this.pace() * unit;
     if (this.dir > 0 ? this.x > W + this.exit : this.x < -this.exit) {
@@ -910,8 +944,8 @@ class Swimmer extends Thing {
   // 紙片を置く位置と置き方。bob は上下に揺れる幅、tilt は傾きの幅 (rad)、rate は 1 コマに進む揺れの位相 (rad)
   pose(bob, tilt, rate) {
     const sway = this.age * rate, j = (s) => wobble(s) * this.steady;
-    const x = this.x + j(JITTER_POS) * unit, y = this.y + (bob * Math.sin(sway) + j(JITTER_POS)) * unit;
-    return [x, y, { angle: tilt * Math.cos(sway) + j(JITTER_ANGLE), dir: this.dir, z: this.z }];
+    const { x, y, angle } = settle(this, this.x + j(JITTER_POS) * unit, this.y + (bob * Math.sin(sway) + j(JITTER_POS)) * unit, tilt * Math.cos(sway) + j(JITTER_ANGLE));
+    return [x, y, { angle, dir: this.dir, z: this.z }];
   }
 }
 
@@ -989,8 +1023,9 @@ class School extends Swimmer {
   place() {
     this.members.forEach((m, i) => {
       const sway = 0.014 * Math.sin(this.age * 0.07 + m.phase);
-      m.piece.place(this.x + (m.u + 0.4 * sway + wobble(JITTER_POS)) * unit, this.y + (m.v + sway + m.away + wobble(JITTER_POS)) * unit,
-        { angle: 0.12 * Math.cos(this.age * 0.07 + m.phase) + wobble(JITTER_ANGLE * 1.5), dir: this.dir, z: this.z, mount: this.mount, visible: i < this.size });
+      const { x, y, angle } = settle(m, this.x + (m.u + 0.4 * sway + wobble(JITTER_POS)) * unit, this.y + (m.v + sway + m.away + wobble(JITTER_POS)) * unit,
+        0.12 * Math.cos(this.age * 0.07 + m.phase) + wobble(JITTER_ANGLE * 1.5));
+      m.piece.place(x, y, { angle, dir: this.dir, z: this.z, mount: this.mount, visible: i < this.size });
     });
   }
 }
@@ -1619,6 +1654,302 @@ function buildMidnight() {
   ];
 }
 
+// ---- 猫の前足（隠し要素） ----
+// 紙の世界と違い、これだけは毛の生えた立体で描く。別の描画先に描いてから、画面のいちばん手前に重ねる
+// 立体の座標は、短い辺を 1 とし、足先が -x、腕が +x、紙から手前が +z。原点は甲の真下
+// 腕の芯、甲、指は、太さの変わるカプセルをつないで作る。点は [x, y, z, 半径]
+const PAW_ARM = [   // 手前へ上がりながら太くなる
+  [0.03, 0, 0.066, 0.068], [0.14, 0, 0.08, 0.077], [0.28, 0, 0.118, 0.084], [0.48, 0, 0.19, 0.091], [0.8, 0, 0.33, 0.11], [1.15, 0, 0.5, 0.128],
+];
+const PAW_PALM = [[0.024, -0.043, 0.062, 0.066], [0.024, 0.043, 0.062, 0.066]];
+const PAW_TOES = [   // 付け根と先
+  [[-0.008, 0.058, 0.06, 0.034], [-0.038, 0.0705, 0.041, 0.04]],
+  [[-0.03, 0.024, 0.07, 0.039], [-0.076, 0.0268, 0.045, 0.044]],
+  [[-0.03, -0.024, 0.07, 0.039], [-0.078, -0.0259, 0.045, 0.044]],
+  [[-0.008, -0.058, 0.06, 0.034], [-0.042, -0.0696, 0.041, 0.04]],
+];
+const PAW_TIP = 0.12;        // 原点から指先までの長さ
+
+const smoothMin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k / 4; };
+// a と b を結ぶカプセルからの距離
+function capsule(x, y, z, [ax, ay, az, ar], [bx, by, bz, br]) {
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const h = clamp(((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / (dx * dx + dy * dy + dz * dz), 0, 1);
+  return Math.hypot(x - ax - dx * h, y - ay - dy * h, z - az - dz * h) - ar - (br - ar) * h;
+}
+// 前足の表面からの距離（内側は負）。腕、甲、指をなめらかにつなぐ
+function pawDistance(x, y, z) {
+  let d = 1e3, toes = 1e3;
+  for (let i = 1; i < PAW_ARM.length; i++) d = smoothMin(d, capsule(x, y, z, PAW_ARM[i - 1], PAW_ARM[i]), 0.02);
+  d = smoothMin(d, capsule(x, y, z, ...PAW_PALM), 0.06);
+  for (const toe of PAW_TOES) toes = smoothMin(toes, capsule(x, y, z, ...toe), 0.003);
+  return smoothMin(d, toes, 0.02);
+}
+
+// 芯から放射状に表面を探して、網目を作る。ao は、くぼみほど小さい明るさ（0〜1）
+// 計算が重いので 1 列ごとに区切り、起動してから少しずつ進める（buildPawShape）
+function* makePawShape() {
+  const RING = 160, CAP = 72, ARM = 72, position = [], normal = [], ao = [], index = [];
+  for (let r = 0; r <= CAP + ARM; r++) {
+    const tilt = Math.min(r / CAP, 1) * Math.PI / 2, last = PAW_ARM.length - 2;   // 足先は半球、その先は輪を並べる
+    const cx = PAW_ARM[0][0] + (PAW_ARM[last + 1][0] - PAW_ARM[0][0]) * (Math.max(r - CAP, 0) / ARM) ** 1.25;
+    let i = 0;
+    while (i < last && cx > PAW_ARM[i + 1][0]) i++;
+    const [ax, , az] = PAW_ARM[i], [bx, , bz] = PAW_ARM[i + 1], cz = az + (bz - az) * (cx - ax) / (bx - ax);
+    for (let s = 0; s < RING; s++) {
+      const a = s / RING * TAU, dx = -Math.cos(tilt), dy = Math.sin(tilt) * Math.cos(a), dz = Math.sin(tilt) * Math.sin(a);
+      let t = 0.26;
+      for (let k = 0; k < 40; k++) {
+        const d = pawDistance(cx + dx * t, dy * t, cz + dz * t);
+        if (d < 0.0003) break;
+        t -= d * 0.9;
+      }
+      const x = cx + dx * t, y = dy * t, z = cz + dz * t, e = 0.003;
+      const n = [
+        pawDistance(x + e, y, z) - pawDistance(x - e, y, z),
+        pawDistance(x, y + e, z) - pawDistance(x, y - e, z),
+        pawDistance(x, y, z + e) - pawDistance(x, y, z - e),
+      ];
+      const l = Math.hypot(...n) || 1, [nx, ny, nz] = n.map((v) => v / l);
+      position.push(x, y, z);
+      normal.push(nx, ny, nz);
+      ao.push([0.012, 0.028, 0.055].reduce((sum, q) => sum + clamp(pawDistance(x + nx * q, y + ny * q, z + nz * q) / q, 0, 1) / 3, 0));
+      if (r < CAP + ARM) {
+        const v = r * RING + s, w = r * RING + (s + 1) % RING;
+        index.push(v, w, v + RING, w, w + RING, v + RING);
+      }
+    }
+    yield;
+  }
+  return { position, normal, ao, index };
+}
+const pawRows = makePawShape();
+let pawShape;            // できあがった網目。計算が終わるまでは undefined
+function buildPawShape(rows) {
+  for (; !pawShape && rows > 0; rows--) pawShape = pawRows.next().value;
+}
+
+// 毛と影で共通の処理。同じ網目を LAYERS 枚重ね、手首から先を flex (rad) だけ曲げる
+const PAW_VERT_COMMON = /* glsl */`
+uniform float flex;
+attribute float ao;
+float layerAt() { return float(gl_InstanceID) / float(LAYERS - 1); }   // 重なりの中の位置（0〜1）
+vec3 turnBy(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(c * v.x - s * v.z, v.y, s * v.x + c * v.z); }
+float wrist(float x) { return flex * (1.0 - smoothstep(0.04, 0.24, x)); }
+vec3 bendAt(vec3 p) { vec3 o = vec3(0.15, 0.0, 0.075); return o + turnBy(p - o, wrist(p.x)); }
+`;
+
+// 毛: 表面を少しずつふくらませた層を重ね、層ごとに毛の断面だけを残す。先の層ほど足先へなびかせる
+const FUR_VERT = /* glsl */`
+${PAW_VERT_COMMON}
+varying vec3 vRoot, vRootNormal, vNormal, vHair, vPos;   // 毛の根元の位置と向き、曲げたあとの面の向き、毛の向き、位置
+varying float vLayer, vAo;
+void main() {
+  float layer = layerAt();
+  float len = mix(0.008, 0.030, smoothstep(-0.10, 0.22, position.x)) * mix(0.4, 1.0, ao);   // 指の上と割れ目では短くする
+  vec3 comb = vec3(-1.0, 0.0, -0.12)
+    + 0.24 * sin(position.yzx * vec3(47.0, 61.0, 53.0) + 2.0 * sin(position.zxy * 38.0))   // 束ごとの乱れ
+    + 0.13 * sin(position.zxy * 170.0 + position.yzx * 120.0);
+  comb = normalize(comb - normal * dot(comb, normal) + 1e-4);
+  vec3 p = position + len * (normal * layer * 0.62 + comb * (0.35 * layer + 1.05 * layer * layer));
+  vRoot = position; vRootNormal = normal; vLayer = layer; vAo = ao;
+  vNormal = mat3(modelMatrix) * turnBy(normal, wrist(position.x));
+  vHair = mat3(modelMatrix) * turnBy(normal * 0.62 + comb * (0.35 + 2.1 * layer), wrist(position.x));
+  vec4 w = modelMatrix * vec4(bendAt(p), 1.0);
+  vPos = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+
+const FUR_FRAG = /* glsl */`
+varying vec3 vRoot, vRootNormal, vNormal, vHair, vPos;
+varying float vLayer, vAo;
+float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1130, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+float noise3(vec3 p) {
+  vec3 i = floor(p), f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  vec4 a = vec4(hash(i), hash(i + vec3(1, 0, 0)), hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)));
+  vec4 b = vec4(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)));
+  vec4 c = mix(a, b, f.z);
+  return mix(mix(c.x, c.y, f.x), mix(c.z, c.w, f.x), f.y);
+}
+void main() {
+  // 升目 1 つに毛を 1 本生やし、先へ細くする
+  vec3 p = vRoot, q = (p + 3.0) * 480.0, cell = floor(q), f = q - cell - 0.5;
+  float r1 = hash(cell), r2 = hash(cell + 57.0), r3 = hash(cell + 113.0);
+  f += (vec3(r1, r2, r3) - 0.5) * 0.45 - vRootNormal * dot(f, vRootNormal);
+  float tall = 0.35 + 0.65 * r2 * r2 + 0.12 * r1;
+  if (vLayer > 0.01 && (vLayer > tall || length(f) > 0.62 * (1.0 - 0.8 * vLayer / tall))) discard;
+
+  // 茶トラの縞と、白い足先
+  float n1 = noise3(p * 14.0 + 5.0), n2 = noise3(p * 45.0 + 9.0), n3 = noise3(p * vec3(9.0, 5.0, 5.0) + 21.0);
+  float wave = sin((p.x - 0.275 * abs(p.y) + 0.12 * (n3 - 0.5) + 0.03 * (n1 - 0.5)) * 66.0 + 1.0);
+  float stripe = smoothstep(0.0, 0.7, wave + 1.3 * (n1 - 0.55) + 0.5 * (n2 - 0.5)) * smoothstep(-0.55, 0.15, vRootNormal.z);
+  vec3 col = mix(mix(vec3(0.66, 0.27, 0.07), vec3(0.78, 0.41, 0.14), n2), vec3(0.30, 0.095, 0.022), stripe * 0.8);
+  col = mix(col, vec3(0.80, 0.62, 0.42), smoothstep(0.1, -0.7, vRootNormal.z) * 0.7);   // 腕の裏は淡い
+  float sock = 1.0 - smoothstep(-0.012, 0.012, p.x - 0.108 - 0.05 * (n1 - 0.5) - 0.03 * (n2 - 0.5) - 0.012 * (r1 - 0.5));
+  col = mix(col, vec3(0.86, 0.79, 0.69), sock) * (1.0 + (r3 - 0.5) * mix(0.44, 0.22, sock));
+  col = mix(col, vec3(0.9, 0.72, 0.5), 0.22 * vLayer * r1 * (1.0 - sock));   // 毛先は淡い
+
+  // 光: 紙と同じ左上の手前からの光、まわりからの光、毛のつや、輪郭の光
+  vec3 N = normalize(vNormal), T = normalize(vHair), L = normalize(vec3(-0.5, 0.62, 0.72)), E = normalize(cameraPosition - vPos);
+  float ndl = dot(N, L), wrap = clamp((ndl + 0.22) / 1.22, 0.0, 1.0), tl = dot(T, L), th = dot(T, normalize(L + E));
+  float depth = mix(0.34, 1.0, smoothstep(0.0, 0.75, vLayer)) * mix(0.82, 1.1, noise3(p * vec3(60.0, 130.0, 130.0)));   // 根元ほど暗い
+  float shade = mix(depth, 1.0, 0.35 * sock), hollow = mix(0.10, 1.0, smoothstep(0.30, 0.98, vAo));
+  vec3 light = vec3(1.95, 1.85, 1.68) * wrap * wrap * mix(0.75, 1.0, sqrt(max(0.0, 1.0 - tl * tl)))
+    + mix(vec3(0.12, 0.10, 0.08), vec3(0.26, 0.30, 0.35), 0.5 + 0.5 * N.y);
+  float gloss = pow(sqrt(max(0.0, 1.0 - th * th)), 42.0) * smoothstep(-0.1, 0.4, ndl);
+  float rim = pow(1.0 - max(dot(N, E), 0.0), 3.0) * smoothstep(-0.6, 0.5, ndl);
+  vec3 c = col * light * shade * hollow + vLayer * (vec3(0.13, 0.12, 0.11) * gloss * hollow + col * rim * 0.35);
+  c = c * (1.0 + 0.12 * c) / (1.0 + 0.42 * c);   // 白い足先を白飛びさせない
+  gl_FragColor = vec4(pow(c * 1.12, vec3(1.0 / 2.2)), 1.0);
+}`;
+
+// 影: 紙へ押しつぶした形を、少しずつ太らせて薄く重ねる。紙から高い所ほど、遠くへ落ちてぼける
+const PAW_SHADOW_VERT = /* glsl */`
+${PAW_VERT_COMMON}
+void main() {
+  float layer = layerAt();
+  vec4 w = modelMatrix * vec4(bendAt(position), 1.0);
+  vec3 n = mat3(modelMatrix) * turnBy(normal, wrist(position.x));
+  float h = max(w.z, 0.0);
+  w.xyz = vec3(w.xy + vec2(0.50, -0.61) * h + n.xy * (layer - 0.45) * (0.012 + 0.55 * h), 0.0);
+  gl_Position = projectionMatrix * viewMatrix * w;
+  gl_Position.z = (0.9 - 1.8 * layer) * gl_Position.w;   // 1 枚の中では、重なっても 1 度だけ塗る
+}`;
+const PAW_SHADOW_FRAG = /* glsl */`
+void main() { gl_FragColor = vec4(vec3(0.06, 0.05, 0.09) * 0.045, 0.045); }`;
+
+const pawRandom = sideRandom();
+const pawRand = (a, b) => a + (b - a) * pawRandom();
+let paw = null;          // 出ている前足 { n（経過コマ）, target（ねらう魚か小魚。空振りなら無い）, side（来る端。1 = 右、-1 = 左）, length（ねらう魚の長さ。空振りなら 0）, at（つつく所）, spin（魚が傾く向き）}。いなければ null
+let pawWait = randomInterval(PAW_INTERVAL, pawRandom);   // 次に現れるまでの秒数
+let pawView = null;      // 前足を描くカメラと、影・毛の板。最初に現れるときに作る
+
+function createPawView() {
+  buildPawShape(Infinity);   // 計算の途中で呼び出されたら、残りを済ませる
+  const { position, normal, ao, index } = pawShape;
+  const geometry = new THREE.BufferGeometry().setIndex(index);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  geometry.setAttribute('ao', new THREE.Float32BufferAttribute(ao, 1));
+  const flex = { value: 0 };
+  // count 枚を重ねて、画面の resolution 倍の描画先に描く
+  const layer = (count, resolution, order, material) => {
+    const mesh = new THREE.InstancedMesh(geometry, new THREE.ShaderMaterial({ uniforms: { flex }, defines: { LAYERS: count }, side: THREE.DoubleSide, ...material }), count);
+    mesh.frustumCulled = false;
+    mesh.scale.setScalar(PAW_SCALE);
+    const world = new THREE.Scene().add(mesh), target = new THREE.WebGLRenderTarget(1, 1);
+    return { mesh, world, target, resolution, quad: spriteMesh(target.texture, SPRITE_FRAG, { opacity: { value: 1 } }, order) };
+  };
+  return {
+    flex, camera: new THREE.PerspectiveCamera(PAW_FOV, 1, 0.05, 20),
+    layers: [
+      layer(18, 0.5, 900, { vertexShader: PAW_SHADOW_VERT, fragmentShader: PAW_SHADOW_FRAG, transparent: true, premultipliedAlpha: true, depthFunc: THREE.LessDepth }),
+      layer(PAW_SHELLS, 2, 901, { vertexShader: FUR_VERT, fragmentShader: FUR_FRAG }),   // 毛がちらつかないよう、2 倍の大きさで描いて縮める
+    ],
+  };
+}
+
+// 前足を (x, y) に置いて描く。turn は腕の向き (rad。立体の座標)、lift は紙からの高さ
+function drawPaw(x, y, turn, lift, flex) {
+  const { camera: view, layers } = pawView;
+  pawView.flex.value = flex;
+  view.aspect = W / H;
+  view.position.z = 0.5 * H / unit / Math.tan(PAW_FOV * Math.PI / 360);   // 紙の面で、画面の大きさと合わせる
+  view.updateProjectionMatrix();
+  renderer.setClearAlpha(0);
+  for (const { mesh, world, target, resolution, quad } of layers) {
+    mesh.position.set((x - W / 2) / unit, (H / 2 - y) / unit, lift);
+    mesh.rotation.z = turn;
+    const k = Math.min(resolution, PAW_MAX_SIZE / Math.max(W, H));
+    target.setSize(Math.round(W * k), Math.round(H * k));
+    renderer.setRenderTarget(target);
+    renderer.render(world, view);
+    quad.visible = true;
+    quad.scale.set(W, -H, 1);      // 描画先は下が原点なので、上下を返す
+    quad.position.set(W / 2, H / 2, 0);
+  }
+  renderer.setRenderTarget(null);
+  renderer.setClearAlpha(1);
+}
+
+// 前足をしまい、描画先のメモリを空ける
+function hidePaw() {
+  for (const { quad, target } of pawView.layers) { quad.visible = false; target.dispose(); }
+}
+
+// ねらえる魚を探す。前足が届くまでに泳ぐ分を見込み、左右の端の近くにいるものから選ぶ。大きな魚を優先し、いなければ小魚にする
+function findPawTarget() {
+  const reachTime = PAW_KEYS.find((k) => k.push).at / FPS, big = [], small = [];
+  const add = (found, target, { dir, speed }, length) => {
+    if (!target.at) return;   // 作ったばかりで、まだ置いていない
+    const x = target.at.x / unit + dir * speed * reachTime;
+    for (const side of [-1, 1]) {
+      const gap = (side > 0 ? W / unit - x : x) - PAW_CONTACT * length;
+      if (gap > PAW_REACH[0] && gap < PAW_REACH[1]) found.push({ target, side, length });
+    }
+  };
+  for (const t of things) {
+    if (t instanceof Fish && t.above) add(big, t, t, FISH_LENGTH);
+    if (t instanceof Manta) add(big, t, t, 0.6 * MANTA_SPAN);   // 尾を除いた胴の長さ
+    if (t instanceof Mola) add(big, t, t, MOLA_LENGTH);
+    if (t instanceof School) t.members.slice(0, t.size).forEach((m) => add(small, m, t, SMALL_LENGTH));
+  }
+  const found = big.length ? big : small;
+  return found[Math.floor(pawRandom() * found.length)];
+}
+
+function startPaw() {
+  if (paw || isFading()) return;
+  pawRandom.reseed();
+  pawView ??= createPawView();
+  const { target, side = pawRandom() < 0.5 ? -1 : 1, length = 0 } = findPawTarget() ?? {};
+  const gap = pawRand(...PAW_REACH) * unit;
+  paw = { n: 0, target, side, length, at: { x: side > 0 ? W - gap : gap, y: pawRand(0.35, 0.65) * H }, spin: pawRandom() < 0.5 ? -1 : 1 };   // 魚がいなければ、何もない所をつつく
+  pawWait = randomInterval(PAW_INTERVAL, pawRandom);
+}
+
+// 演出をやめる（シーンや画面の大きさが変わったとき）
+function stopPaw() {
+  if (!paw) return;
+  hidePaw();
+  paw = null;
+}
+
+// 1 コマ進める。魚を動かす前に呼び、つついたコマのうちに魚をずらす
+function updatePaw() {
+  buildPawShape(PAW_BUILD_ROWS);
+  if (!paw) {
+    pawWait -= 1 / FPS;
+    if (pawWait <= 0 && findPawTarget()) startPaw();   // ねらえる魚が来るまで待つ
+    return;
+  }
+  const { target, side, length, spin } = paw, n = paw.n++, end = PAW_KEYS.at(-1).at;
+  // 引っ込んだあと: ひと呼吸おいて魚を置き直し、終える
+  if (n >= end) {
+    if (n === end) hidePaw();
+    const fix = n - end - PAW_FIX_WAIT;
+    if (target) target.held.back = PAW_FIX[fix] ?? 0;
+    if (fix < PAW_FIX.length) return;
+    if (target) target.held = null;
+    paw = null;
+    return;
+  }
+  const next = PAW_KEYS.findIndex((k) => k.at > n), a = PAW_KEYS[next - 1], b = PAW_KEYS[next], u = (n - a.at) / (b.at - a.at);
+  const mix = (name) => a[name] + (b[name] - a[name]) * u * u * (3 - 2 * u);
+  if (target) paw.at = target.held ?? target.at;
+  if (target && n === a.at && a.push) {
+    const { x, y, angle } = paw.at, push = a.push * length * unit;   // 腕から足先への向きに押す
+    paw.at = target.held = { x: x - side * Math.cos(PAW_TURN) * push, y: y - Math.sin(PAW_TURN) * push, angle: angle + spin * a.push * 0.9, back: 0 };
+  }
+  // inset は甲が画面の端から入る長さ。つつく所を通る、腕の傾きの線に沿ってまっすぐ動かす
+  const edge = side > 0 ? W : 0, gap = Math.abs(edge - paw.at.x) / unit, reach = mix('reach');
+  const touch = gap - (PAW_TIP * PAW_SCALE + PAW_CONTACT * length) * Math.cos(PAW_TURN);   // 指先が、魚の端に近い側へ触れるときの inset
+  const inset = PAW_WRIST + reach * (reach < 0 ? PAW_WRIST + 0.4 : touch - PAW_WRIST);
+  const y = paw.at.y + (gap - inset) * Math.tan(PAW_TURN) * unit;
+  drawPaw(edge - side * inset * unit, y, side > 0 ? -PAW_TURN : Math.PI + PAW_TURN, mix('lift'), mix('flex'));
+}
+
 // ---- シーン切替 ----
 const sceneNameEl = document.getElementById('scene-name');
 
@@ -1628,6 +1959,7 @@ function setScene(index) {
   sceneIndex = index % SCENES.length;
   const s = SCENES[sceneIndex];
   chased = things.some((t) => t instanceof Whale && t.present);
+  stopPaw();
   for (const t of things) t.dispose();
   things = [makeBacking(s.paper), ...s.build()];
   sceneNameEl.textContent = s.name;
@@ -1657,6 +1989,7 @@ function tick(now) {
   if (now < nextDraw - 2) return;
   nextDraw = Math.max(nextDraw + 1000 / FPS, now);
   frame = (frame + 1) % FRAME_WRAP;
+  updatePaw();
   for (const t of things) t.update();
   renderer.render(scene, camera);
 }
@@ -1669,6 +2002,7 @@ setupControls({
     down: () => setLevel(level - 1),
     level: () => level / (LEVELS - 1),
   },
+  keys: { KeyC: startPaw },   // 隠し要素の猫の前足（操作ガイドには表示しない）
   onResize: layout,
 });
 
