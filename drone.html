@@ -109,7 +109,8 @@ const BLOOM = { strength: 0.7, radius: 0.45, threshold: 0.1 };
 // - points: 閉じたコースの制御点 [x, 高さ, z]（コースはこれを通る曲線をならしたもので、制御点の上を正確には通らない）
 // - rings: 輪を置くコース上の位置 0..1 の配列（省略すると RING_INTERVAL ごと）
 // - hue: 街の色相、ringHue: 輪の虹色の始まりの色相
-// - city: 街のパラメータ。waterZ（海）、bridge（吊り橋）、landmark（電波塔）は任意
+// - city: 街のパラメータ。density: ビルの密度、maxHeight: 最も高いビルの高さ、center: ビルが高くなる中心 [x, z]、
+//   spread: 高さが落ちていく広がり。waterZ（海）、bridge（吊り橋）、landmark（電波塔）は任意
 const SCENES = [
   {
     name: 'Downtown',             // 大通りを低空で抜け、超高層ビルの谷間を急上昇して急降下

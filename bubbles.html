@@ -263,6 +263,9 @@ const HEART_R0 = 0.2;                // ハートの、正面から見た反射�
 // - motion: 動く部分の種類（MOTIONS のキー）
 // - lights: 膜に映る光源 { dir, color, power, size } の並び（MAX_LIGHTS まで）。dir はカメラから見た向き（x 右, y 上, z 手前。z が負なら奥＝逆光）、
 //   size は映る光の広がり
+// - clouds は静止した部分より後に描くので、夕日などにかかる
+// - shore: 波打ち際の波を描くか、envGain: 膜に映る景色の強さ（明るい景色では下げ、膜が濃く見えすぎないようにする）、
+//   exposure: 背景の明るさ（逆光の景色で下げる）
 const SCENES = [
   {
     name: 'Meadow',

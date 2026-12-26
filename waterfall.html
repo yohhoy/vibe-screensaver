@@ -275,11 +275,11 @@ const MSAA_OFF_PIXEL_RATIO = 1.25;   // 解像度の倍率がこれ以上なら 
 // 景色。色はすべて画面に出る値（0..1）。
 //   zenith / horizon: 天頂 / 低い空の色、fog: 遠くを霞ませる色と濃さ [r, g, b, 濃さ]
 //   cloud: 雲の色と濃さ [r, g, b, 濃さ]
-//   ambient: 空の光 { sky, ground, intensity }、light: 太陽・月の光 { color, intensity, dir }
-//   disc: 空に見える月 { dir, color, size, glow } または null。無ければ何も描かない。glow はまわりの光の色（線形の値）
+//   ambient: 空の光 { sky, ground, intensity }、light: 太陽・月の光 { color, intensity, dir }（dir は虹の向きにも使う）
+//   disc: 空に見える月 { dir, color, size, glow } または null。無ければ何も描かない。size は半径 rad、glow はまわりの光の色。color と glow は線形の値で、color は 1 を超えてよい
 //   foliage: 木、草木、倒木、ツタの色に掛ける色、fireflies: 蛍を出すか、shafts: 光の筋を出すか
 //   lit / shade / glass: 滝の白い所 / 影の所 / 滝口のなめらかな水の色
-//   mist: 霧の色と不透明度 [r, g, b, a]、spray: しぶきの色
+//   mist: 霧の色と不透明度 [r, g, b, a]、spray: しぶきと水滴の色
 //   deep / foam: 滝壺の水そのものの色 / 泡の色
 //   carp / dragon: 鯉 / 龍のシルエットの色と、後ろの光の色 { color, glow }（glow は線形の値で、加算する。0 なら光を描かない）
 //   rainbow: 虹の濃さ（0 で無し）、exposure: 全体の明るさ
