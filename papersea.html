@@ -94,8 +94,9 @@ const SEA_LEVEL = 0.12;            // 海面の高さ（画面の高さに対す
 const WAVE_AMP = [0.013, 0.006];   // 波の高さ（大きなうねりと細かいうねり）
 const WAVE_FREQ = [9, 21];         // 波の細かさ（短い辺の長さあたりの rad）
 const WAVE_STEP = 0.6;             // 1 回の差し替えで波が進む位相 (rad)
-const CREASE_HOLD = 10;            // しわを替えるコマの間隔（区画ごとに時機をずらす）
-const FRAME_WRAP = CREASE_HOLD * 900;   // コマの番号を戻す数（CREASE_HOLD と SEA_STEP の公倍数）
+const SHEEN_HOLD = 10;             // 照り返しを動かすコマの間隔
+const SHEEN_PERIOD = 600;          // 照り返しが 1 周するコマ数
+const FRAME_WRAP = SHEEN_PERIOD * 15;   // コマの番号を戻す数（SHEEN_PERIOD と SEA_STEP の公倍数）
 
 // 薄紙（Twilight の海）。奥から手前の順。top は上の端の高さ（画面の高さに対する割合）
 // 手前の紙ほど広く覆うので、奥にいる物はどこにいてもかすむ
@@ -280,19 +281,11 @@ float smoothNoise(vec2 p) {
 }
 `;
 
-// セロハン。TINT は下の絵に掛ける色、それ以外は足す光（しわの折れ目・縁・日差し）
-const CELLO_FRAG = /* glsl */`
-const float seaLevel = ${SEA_LEVEL}, creaseHold = ${CREASE_HOLD.toFixed(1)}, frameWrap = ${FRAME_WRAP.toFixed(1)};
+// セロハンのしわ。重い計算なので、シーンの始めに 1 回だけ描いておき、CELLO_FRAG で使い回す
+const CREASE_FRAG = /* glsl */`
 uniform vec2 res;
-uniform float unit, px, frame;
-uniform float wave[3];
+uniform float unit, px;
 ${NOISE_GLSL}
-// 上の縁（ゆるい波）からの深さ（画素。負は外）
-float depthBelow(vec2 p, float level, float phase, float k) {
-  float x = p.x / unit;
-  return p.y - level * res.y - unit * (${WAVE_AMP[0]} * sin(x * ${WAVE_FREQ[0].toFixed(1)} * k + phase) + ${WAVE_AMP[1]} * sin(x * ${WAVE_FREQ[1].toFixed(1)} * k - 2.0 * phase + 1.0));
-}
-
 // しわ: 平らな面が折れ目で接する様子。x = 折れ目の光、y = 面ごとの明暗（-1〜1）
 vec2 creases(vec2 p, float scale, float turn, float seed) {
   float c = cos(turn), s = sin(turn);
@@ -304,10 +297,7 @@ vec2 creases(vec2 p, float scale, float turn, float seed) {
   vec2 r1, r2, c1, c2;
   for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
     vec2 g = cell + vec2(i, j);
-    vec2 region = floor(g / 3.0);    // 区画ごとに時機をずらして、折れ目を少し動かす
-    float epoch = floor(mod(frame + hash1(region + seed) * creaseHold * 7.0, frameWrap) / creaseHold);
-    vec2 site = g + 0.12 + 0.6 * hash2(g + seed) + 0.16 * hash2(g + seed + epoch * 0.37);
-    vec2 r = site - q;
+    vec2 r = g + 0.12 + 0.76 * hash2(g + seed) - q;
     float d = dot(r, r);
     if (d < d1) { d2 = d1; r2 = r1; c2 = c1; d1 = d; r1 = r; c1 = g; }
     else if (d < d2) { d2 = d; r2 = r; c2 = g; }
@@ -323,12 +313,31 @@ vec2 creases(vec2 p, float scale, float turn, float seed) {
   return vec2(line * bend * shine, 0.6 * n1 + 1.3 * fold);
 }
 
-// 広い照り返し（0〜1）。ゆるい形の明るい所が、しわを替える間隔で少しずつ動く
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+  vec2 a = creases(p, 5.5, 0.5, 3.0), b = creases(p, 10.0, -0.9, 40.0);
+  gl_FragColor = vec4(a.x, a.y * 0.2 + 0.5, b.x, b.y * 0.2 + 0.5);   // 明暗は 0〜1 に収める
+}`;
+
+// セロハン。TINT は下の絵に掛ける色、それ以外は足す光（しわの折れ目・縁・日差し）
+const CELLO_FRAG = /* glsl */`
+const float seaLevel = ${SEA_LEVEL};
+uniform sampler2D creases;
+uniform vec2 res;
+uniform float unit, px, drift;
+uniform float wave[3];
+${NOISE_GLSL}
+// 上の縁（ゆるい波）からの深さ（画素。負は外）
+float depthBelow(vec2 p, float level, float phase, float k) {
+  float x = p.x / unit;
+  return p.y - level * res.y - unit * (${WAVE_AMP[0]} * sin(x * ${WAVE_FREQ[0].toFixed(1)} * k + phase) + ${WAVE_AMP[1]} * sin(x * ${WAVE_FREQ[1].toFixed(1)} * k - 2.0 * phase + 1.0));
+}
+
+// 広い照り返し（0〜1）。ゆるい形の明るい所が、少しずつ動く
 float sheen(vec2 p) {
-  float t = floor(frame / creaseHold) * creaseHold / frameWrap * 6.2831853 * 15.0;   // 1 周 60 秒
   vec2 q = p / unit * vec2(2.2, 3.4);
   q.x -= q.y * 0.45;                 // 日差しと同じ向きに傾ける
-  return smoothstep(0.5, 1.0, smoothNoise(q + 0.5 * vec2(cos(t), sin(t))));
+  return smoothstep(0.5, 1.0, smoothNoise(q + 0.5 * vec2(cos(drift), sin(drift))));
 }
 
 void main() {
@@ -337,7 +346,8 @@ void main() {
   float d1 = depthBelow(p, seaLevel + 0.17, wave[1], 0.8);
   float d2 = depthBelow(p, seaLevel + 0.43, wave[2], 0.65);
   vec3 on = clamp(vec3(d0, d1, d2) / px + 0.5, 0.0, 1.0);
-  vec2 a = creases(p, 5.5, 0.5, 3.0), b = creases(p, 10.0, -0.9, 40.0);
+  vec4 fold = texture2D(creases, gl_FragCoord.xy / res);
+  vec2 a = vec2(fold.x, fold.y * 5.0 - 2.5), b = vec2(fold.z, fold.w * 5.0 - 2.5);   // 大きいしわと、細かいしわ
 #ifdef TINT
   vec3 c = mix(vec3(1.0), vec3(0.72, 0.89, 0.94), on.x);
   c *= mix(vec3(1.0), vec3(0.84, 0.94, 0.94), on.y);
@@ -599,16 +609,25 @@ class Sheets extends Thing {
 const hiddenSheet = (...args) => Object.assign(spriteMesh(null, ...args), { visible: false });
 
 // セロハン（Sunlight の海）: 下の絵に色を掛ける板と、光を足す板
-const celloUniforms = { ...screen, frame: { value: 0 }, wave: { value: [0, 0, 0] } };
+const creaseTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+const creaseScene = new THREE.Scene().add(spriteMesh(null, CREASE_FRAG, screen, 0, { blending: THREE.NoBlending }));
+const celloUniforms = { ...screen, creases: { value: creaseTarget.texture }, drift: { value: 0 }, wave: { value: [0, 0, 0] } };
 const celloMeshes = [
   { defines: { TINT: 1 }, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor },
   { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor },
 ].map((material, i) => hiddenSheet(CELLO_FRAG, celloUniforms, Z.cello + i, material));
 
 class Cellophane extends Sheets {
-  constructor() { super(celloMeshes); }
+  constructor() {
+    super(celloMeshes);
+    coverScreen(creaseScene.children[0]);
+    creaseTarget.setSize(W, H);
+    renderer.setRenderTarget(creaseTarget);
+    renderer.render(creaseScene, camera);
+    renderer.setRenderTarget(null);
+  }
   step() {
-    celloUniforms.frame.value = frame;
+    celloUniforms.drift.value = (frame - frame % SHEEN_HOLD) % SHEEN_PERIOD / SHEEN_PERIOD * TAU;
     // 海面（0 枚目）は船と同じコマで替え、下の 2 枚は時機をずらす
     celloUniforms.wave.value.forEach((phase, i, wave) => {
       if (frame % SEA_STEP === i * 3) wave[i] = (phase + WAVE_STEP * (i % 2 ? -1 : 1)) % TAU;
