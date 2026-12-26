@@ -69,7 +69,7 @@ const SCHOOL_AVOID = 0.24;         // 小魚が大きな魚をよける距離
 const SCHOOL_DODGE = 0.05;         // 小魚がよける・戻る速さの上限（1 秒に進む長さ）
 
 // 海の底
-const BACK_SAND = 0.885;           // 奥の砂の高さ（画面の高さに対する割合。上から）
+const BACK_SAND = { wide: 0.885, tall: 0.855 };   // 奥の砂の高さ（画面の高さに対する割合。上から）。縦長の画面では上げて、奥と手前の株を上下に離す
 const FRONT_SAND = 0.92;           // 手前の砂の高さ
 const PORTRAIT_SCALE = 1.35;       // 縦長の画面で、珊瑚と海藻を大きくする倍率
 const WEED_HOLD = 18;              // 海藻 1 枚を見せるコマ数（SLOW_STEP の倍数）
@@ -1527,10 +1527,10 @@ class PeekingPot extends Thing {
 }
 // ---- Sunlight ----
 function buildSunlight() {
-  const k = H > W ? PORTRAIT_SCALE : 1;
+  const tall = H > W, k = tall ? PORTRAIT_SCALE : 1;   // 縦長の画面では幅が狭いので、奥のテーブル珊瑚と手前の朱の珊瑚を省き、残りの間を空ける
   // 根元の高さ（砂に埋める）。奥の株は背が低いので、砂の起伏に合わせてごく浅く埋め、柄や根元まで見せる
   const front = FRONT_SAND * H + 0.04 * unit;
-  const backSand = makeSand(-0.05, 1.05, BACK_SAND, [240, 226, 194], Z.backSand);
+  const backSand = makeSand(-0.05, 1.05, tall ? BACK_SAND.tall : BACK_SAND.wide, [240, 226, 194], Z.backSand);
   const planted = (make, u, ...args) => make(u * W, backSand.topAt(u * W) + 0.012 * unit, ...args);
   const pink = [PAPER.pink, PAPER.rose, [245, 188, 184]];
   const yellow = [[250, 212, 104], [232, 158, 40], [206, 132, 44]], purple = [[176, 158, 204], [146, 126, 190], [198, 182, 220]];
@@ -1544,15 +1544,15 @@ function buildSunlight() {
     // セロハンの下
     new FarWhale(),
     new Ship(),
-    planted(makeBranchCoral, 0.50, 0.125 * k, purple, Z.backReef),
-    planted(makeTableCoral, 0.36, 0.18 * k, [[250, 206, 206], [226, 130, 150], [200, 110, 136]], Z.backReef + 1),
-    planted((...args) => new Weed(...args), 0.60, 0.125 * k, [PAPER.leaf, [170, 204, 120], [156, 194, 112]], Z.backReef, true),
+    planted(makeBranchCoral, tall ? 0.46 : 0.50, 0.125 * k, purple, Z.backReef),
+    ...(tall ? [] : [planted(makeTableCoral, 0.36, 0.18, [[250, 206, 206], [226, 130, 150], [200, 110, 136]], Z.backReef + 1)]),
+    planted((...args) => new Weed(...args), tall ? 0.62 : 0.60, 0.125 * k, [PAPER.leaf, [170, 204, 120], [156, 194, 112]], Z.backReef, true),
     backSand,
     // セロハンの上
-    makeBranchCoral(0.13 * W, front, 0.195 * k, pink, Z.reef),
+    makeBranchCoral((tall ? 0.1 : 0.13) * W, front, 0.195 * k, pink, Z.reef),
     new Weed(0.27 * W, front, 0.195 * k, green, Z.reef + 1),
-    makeTableCoral(0.70 * W, front, 0.26 * k, yellow, Z.reef + 1),
-    makeBranchCoral(0.88 * W, front, 0.18 * k, CORAL_RED, Z.reef),
+    makeTableCoral((tall ? 0.8 : 0.70) * W, front, 0.26 * k, yellow, Z.reef + 1),
+    ...(tall ? [] : [makeBranchCoral(0.88 * W, front, 0.18, CORAL_RED, Z.reef)]),
     makeSand(0.38, 1.06, FRONT_SAND + 0.01, [238, 224, 194], Z.sand),
     makeSand(-0.06, 0.62, FRONT_SAND, [248, 240, 220], Z.sand + 1),
     makeCrab(0.50 * W, 0.955 * H, Z.crab),
@@ -1579,32 +1579,33 @@ function buildTwilight() {
 function buildMidnight() {
   const groups = (count) => (count > 1 ? schoolCount(count) : 0), big = (count) => count - groups(count);   // 小魚の群れと、大きな魚の数。大きな魚は 2 種類へ半分ずつ分け、2 匹からは必ず両方が出る
   const hill = { rim: 0.7, fall: 0.17, shade: [32, 42, 106] }, far = { rim: 0.6, fall: 0.17, shade: [38, 50, 120] };   // 端は手前の丘に隠れるまで下げる
-  const wreck = [0.27 * W, 0.885 * H], chest = [0.72 * W, 0.965 * H], pot = [(H > W ? 0.55 : 0.485) * W, 0.955 * H], coral = [0.9 * W, 0.95 * H];
+  const tall = H > W, lift = tall ? 0.025 : 0;   // 縦長の画面では、砂と沈んだ船と珊瑚を上げて、手前の壺・宝箱と上下に離す
+  const wreck = [0.27 * W, (0.885 - lift) * H], chest = [0.72 * W, 0.965 * H], pot = [(tall ? 0.39 : 0.485) * W, 0.955 * H], coral = [0.9 * W, (0.95 - lift) * H];
   const head = new WhaleHead(8);
   const sub = head.sub = new Submarine({
     z: 40, speed: SUB_SPEED * 2, beam: true,
-    lanes: H > W ? [0.6, 0.64] : [0.38, 0.5],   // 縦長の画面では、光が海の底へ届くよう低く通す
+    lanes: tall ? [0.6, 0.64] : [0.38, 0.5],   // 縦長の画面では、光が海の底へ届くよう低く通す
     spots: [head.spot, ...[wreck, chest, coral].map(([x, y]) => [x, y - 0.05 * unit])],
   });
   if (chased) sub.dir = -1;   // 付いてきたクジラを、来たときと同じ左上から降ろす
   const start = head.tip[0] + 1.3 * unit;   // 初めは、クジラが降り始める少し手前に置く。艦は画面の外でも、光は画面に入っている
   sub.x = sub.dir < 0 ? start : W - start;
   const angler = new Anglerfish({ z: 36, lanes: [0.42, 0.52] });
-  const lanes = H > W ? [0.74, 0.2, 0.3, 0.4] : [0.63, 0.2, 0.27, 0.7];
+  const lanes = tall ? [0.74, 0.2, 0.3, 0.4] : [0.63, 0.2, 0.27, 0.7];
   const [alfonsinos, coelacanths] = DEEP_KINDS.map((kind, i) => [0, 1].map((k) => new Fish(kind, lanes[i * 2 + k], 30 + i * 2 + k))), fish = [...alfonsinos, ...coelacanths];   // 潜水艦の陰に入らない高さにする
   const small = { pickZ: () => 28, colors: [PAPER.orange, [226, 84, 84], [238, 134, 48]], speed: SCHOOL_SPEED * 0.5, shade: [26, 28, 80] };   // 光の淡い黄に紛れない色にする
   const schools = [[0.46, 0.56], [0.6, 0.7]].map((lanes) => new School([sub, angler, ...fish], lanes, small));
   return [
     makeBeam(5),
     new Scraps(9),
-    makeSand(0.35, 1.06, 0.80, [206, 186, 168], 10, far),
-    makeSand(-0.06, 0.58, 0.84, [222, 204, 178], 12, hill),
-    makeSand(-0.06, 1.06, 0.91, [236, 222, 196], 14, { rim: 0.7, shade: [26, 34, 90] }),
+    makeSand(0.35, 1.06, 0.80 - lift, [206, 186, 168], 10, far),
+    makeSand(-0.06, 0.58, 0.84 - lift, [222, 204, 178], 12, hill),
+    makeSand(-0.06, 1.06, 0.91 - lift, [236, 222, 196], 14, { rim: 0.7, shade: [26, 34, 90] }),
     makeWreck(...wreck, 13),
     makeChest(...chest, 16),
-    // 縦長の画面では船と宝箱の間が狭いので、壺を小さくし、倒れた壺を省く
-    ...(H > W ? [] : [makeStill(potParts(0.12), 0.54 * W, 0.945 * H, 15, 1.35)]),
-    new PeekingPot(...pot, 15.5, H > W ? 0.14 : 0.16),
+    // 縦長の画面では幅が狭いので、壺を 2 つとも小さくする
+    makeStill(potParts(tall ? 0.105 : 0.12), (tall ? 0.48 : 0.54) * W, 0.945 * H, 15, 1.35),
+    new PeekingPot(...pot, 15.5, tall ? 0.14 : 0.16),
     makeBranchCoral(...coral, 0.2, CORAL_RED, 13, [38, 30, 86]),
     ...fish, ...schools, sub, angler, new Relay(chased || randInt(2) ? [sub, angler] : [angler, sub], RELAY_WAIT), head,
     new Population([[alfonsinos, (count) => Math.ceil(big(count) / 2)], [coelacanths, (count) => Math.floor(big(count) / 2)], [schools, groups]]),
