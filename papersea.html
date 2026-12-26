@@ -134,6 +134,7 @@ const GAP_WAIT = [5, 20];          // クジラが去ってから、マンタか
 // 潜水艦（Twilight・Midnight）
 const SUB_LENGTH = 0.3;            // 艦の長さ
 const SUB_SPEED = 0.012;           // 1 秒に進む長さ
+const SUB_DIVE = 0.14;             // 斜めに潜る角度 (rad。Twilight だけ)
 const SUB_WAIT = [20, 60];         // 画面の外へ出てから、また入ってくるまでの秒数
 
 // 明かり（Midnight）
@@ -1258,7 +1259,7 @@ const SUB_WINDOWS = [-0.17, 0.03, 0.23];   // 丸窓の横の位置
 
 class Submarine extends Swimmer {
   // beam なら艦首から光を伸ばす。spots は近づいたら光を向ける所、silhouette なら遠くのかすんだ影にする
-  constructor({ z, lanes = [0.2, 0.4], speed = SUB_SPEED, beam = false, spots = [], silhouette = false }) {
+  constructor({ z, lanes = [0.06, 0.16], speed = SUB_SPEED, beam = false, spots = [], silhouette = false }) {
     const margin = (silhouette ? 2.1 : 0.6) * SUB_LENGTH + (beam ? BEAM_LENGTH + 0.1 : 0);   // 光だけが急に現れないよう、光ごと画面の外へ出す
     super({ margin, exit: 0.6 * SUB_LENGTH, waits: SUB_WAIT, lanes, speed, steady: 0.5, z, reach: 0.3 * SUB_LENGTH, avoid: 0.26, clear: 0.13, beam, spots });
     this.every = SLOW_STEP;
@@ -1278,7 +1279,10 @@ class Submarine extends Swimmer {
       ...(silhouette ? [[SUB_GLOW, [255, 250, 206], 0, { cast: false, rim: 0, fuzz: 0.3, opacity: 0.6 }]] : []),
     ].map(([shape, color, ...rest]) => [shape, tone(color), ...rest]));
     this.enter();
-    this.x = rand(0.62, 0.8) * W;   // 初めは画面の中の、クジラの通り道から離れた右上に置く（Midnight では buildMidnight で置き直す）
+    this.dive = silhouette ? SUB_DIVE : 0;
+    // 初めは画面の中の、クジラの通り道から離れた右上に置き、左下へ潜らせる（Midnight では buildMidnight で置き直す）
+    if (silhouette) this.dir = -1;
+    this.x = rand(0.62, 0.8) * W;
   }
   step() {
     if (!super.step()) return;
@@ -1289,7 +1293,10 @@ class Submarine extends Swimmer {
     this.aim += clamp((target - this.aim) * 0.05, -BEAM_TURN, BEAM_TURN);
   }
   place() {
-    const [x, y, at] = this.pose(0.01, 0.03, 0.03);
+    const [x, level, at] = this.pose(0.01, 0.03, 0.03);
+    // 入ってきた所から進んだ分だけ深くし、艦首も同じ角度に下げる
+    const y = level + (this.margin + (this.dir > 0 ? x : W - x)) * Math.tan(this.dive);
+    at.angle += this.dive;
     for (const p of this.parts) p.place(x, y, at);
     // 光の元は艦首の明かり
     if (this.beam) lightUniforms.light.value.set(...pointOn(x, y, SUB_LAMP.map((v) => v * SUB_LENGTH), at), this.dir > 0 ? this.aim : Math.PI - this.aim, 1);
