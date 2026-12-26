@@ -1,0 +1,1683 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paper Sea</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: シーン切替 / F・ダブルクリック: 全画面 / ↑↓: 魚の数</span>
+  <span class="touch-only">左右スワイプ: シーン切替 / 上下スワイプ: 魚の数</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+const { TAU, clamp, rand, randIn, randInt, randIntIn, randSign, IS_TOUCH, fadeAndRun, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さは画面の短い辺に対する割合。座標は描画先の画素で、左上が原点、y は下向き（canvas と同じ）
+const FPS = 10;                    // 1 秒のコマ数。コマの間は補間しない
+const SLOW_STEP = 3;               // 海藻・潜水艦・紙くずを置き直すコマの間隔（約 3 回/秒）。間は止めておく
+const SEA_STEP = 10;               // 波の形と船を替えるコマの間隔（1 回/秒）
+const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };
+const SWING = { 1: [0], 3: [0, 1, 2, 1], 4: [0, 1, 2, 3, 2, 1] };   // 行って戻るように差し替える紙の順。キーは枚数
+const FUZZ = 0.6;                  // 縁から飛び出す毛羽の量（1 が標準。本数と長さが変わる）
+const JITTER_POS = 0.0015;         // 置き直しのぶれ（位置）
+const JITTER_ANGLE = 0.0095;       // 置き直しのぶれ（向き rad）
+
+// シーン。paper は台紙の色と凹凸の濃さ（1 が標準）、build は物を並べて一覧を返す関数
+// fish は強度の段階ごとの魚の数。段階の数は全シーンで揃える。小魚の群れは、群れ 1 つを 1 と数える
+const SCENES = [
+  { name: 'Sunlight', paper: { color: [246, 236, 212], grain: 0.5 }, fish: [2, 4, 5, 6, 7], build: buildSunlight },   // 凹凸が強いと、海がなめらかな膜に見えない
+  { name: 'Twilight', paper: { color: [126, 186, 208], grain: 0.4 }, fish: [1, 2, 3, 4, 5], build: buildTwilight },
+  { name: 'Midnight', paper: { color: [48, 64, 142], grain: 0.6 }, fish: [1, 3, 4, 5, 6], build: buildMidnight },
+];
+
+// 和紙の色 [r, g, b]（0〜255）
+const PAPER = {
+  red: [214, 66, 46], orange: [232, 106, 58], apricot: [240, 150, 60], yellow: [248, 205, 92], amber: [244, 184, 48],
+  pink: [236, 146, 160], rose: [214, 92, 116], leaf: [142, 182, 104], green: [88, 150, 92], white: [250, 245, 230], black: [44, 42, 48],
+};
+
+// Sunlight の描く順（大きいほど手前）。Twilight は behindTissues、Midnight は buildMidnight で決める。1 つの物の中の重なりは、小数で足す（Piece の order）
+const Z = { whale: 1, ship: 2, backReef: 4, backSand: 6, backFish: 8, cello: 20, fish: 25, reef: 28, frontFish: 31, sand: 40, crab: 43, shipShadow: 60 };
+
+// 強度
+const LEVELS = SCENES[0].fish.length, BASE_LEVEL = 1;   // 強度の段階の数と、最初の段階（0 から数える）
+const schoolCount = (count) => (count < 6 ? 1 : 2);   // Sunlight と Midnight の魚の数のうちの、群れの数。残りは大きな魚
+
+// 魚
+const FISH_LENGTH = 0.216;         // 体の長さ
+const FISH_SPEED = 0.08;           // 1 秒に進む長さ（尾の振りに合わせて増減する）
+const TAIL_HOLD = 3;               // 尾 1 枚を見せるコマ数
+const FISH_WAIT = [1, 6];          // 画面の外へ出てから、また入ってくるまでの秒数
+
+const SMALL_LENGTH = 0.09;         // 小魚の長さ
+const SCHOOL_SIZE = [3, 8];        // 群れ 1 つの小魚の数。画面に入るたびに選び直す
+const SCHOOL_SPEED = 0.045;        // 群れが 1 秒に進む長さ
+const SCHOOL_WAIT = [3, 10];       // 画面の外へ出てから、また入ってくるまでの秒数
+const SCHOOL_AVOID = 0.24;         // 小魚が大きな魚をよける距離
+
+// 海の底
+const BACK_SAND = 0.885;           // 奥の砂の高さ（画面の高さに対する割合。上から）
+const FRONT_SAND = 0.92;           // 手前の砂の高さ
+const PORTRAIT_SCALE = 1.35;       // 縦長の画面で、珊瑚と海藻を大きくする倍率
+const WEED_HOLD = 18;              // 海藻 1 枚を見せるコマ数（SLOW_STEP の倍数）
+const WEED_SWAY = 0.025;           // 根元からの揺れ幅 (rad)
+
+// クジラ（全シーン）
+const CHASE_WAIT = [4, 8];         // クジラがいる間にシーンを替えたとき、次のシーンで現れるまでの秒数
+
+// 遠くで沈んでいくクジラの影（Sunlight）
+const WHALE_LENGTH = 0.36;
+const WHALE_FIRST = [15, 30];      // シーンの初めから、最初に現れるまでの秒数
+const WHALE_INTERVAL = [180, 420]; // 次に現れるまでの秒数
+const WHALE_TIME = 45;             // 現れてから沈みきるまでの秒数
+
+// 船
+const SHIP_LENGTH = 0.28;          // 船の長さ
+const SHIP_SPEED = 0.012;          // 1 秒に進む長さ
+const SHIP_WAIT = [60, 180];       // 画面の外へ出てから、折り返して現れるまでの秒数
+const SMOKE_HOLD = 20;             // 煙 1 枚を見せるコマ数（SEA_STEP の倍数）
+
+// セロハン
+const SEA_LEVEL = 0.12;            // 海面の高さ（画面の高さに対する割合。上から）
+const WAVE_AMP = [0.013, 0.006];   // 波の高さ（大きなうねりと細かいうねり）
+const WAVE_FREQ = [9, 21];         // 波の細かさ（短い辺の長さあたりの rad）
+const WAVE_STEP = 0.6;             // 1 回の差し替えで波が進む位相 (rad)
+const CREASE_HOLD = 10;            // しわを替えるコマの間隔（区画ごとに時機をずらす）
+const FRAME_WRAP = CREASE_HOLD * 900;   // コマの番号を戻す数（CREASE_HOLD と SEA_STEP の公倍数）
+
+// 薄紙（Twilight の海）。奥から手前の順。top は上の端の高さ（画面の高さに対する割合）
+// 手前の紙ほど広く覆うので、奥にいる物はどこにいてもかすむ
+const TISSUES = [
+  { top: 0.72, color: [8, 26, 84] },
+  { top: 0.47, color: [12, 46, 112] },
+  { top: 0.21, color: [28, 84, 144] },
+  { top: -0.2, color: [64, 136, 178] },
+];
+const TISSUE_ALPHA = 0.42;         // 薄紙 1 枚の濃さ
+const TISSUE_HOLD = 12;            // 薄紙を 1 枚だけずらすコマの間隔
+const TISSUE_STEP = 0.1;           // 1 回にずらす、縁の波の位相 (rad)
+
+// マッコウクジラ（Twilight）
+const DIVE_LENGTH = { wide: 0.68, tall: 0.55 };   // 体の長さ。横長の画面では幅、縦長の画面では高さに対する割合
+const DIVE_FIRST = [15, 30];       // シーンの初めから、最初に現れるまでの秒数
+const DIVE_INTERVAL = [110, 240];  // 次に現れるまでの秒数。間にマンタかマンボウが通りきる長さにする
+const DIVE_TIME = 85;              // 画面に入ってから出るまでの秒数
+const DIVE_NEAR = [0.4, 0.6];      // いちばん手前にいる間（通る時間に対する割合）
+const STROKE_FRAMES = 70;          // 尾を 1 回あおぐコマ数
+
+// マンタ（Twilight）
+const MANTA_SPAN = 0.46;           // ひれの端から端までの長さ
+const MANTA_SPEED = 0.035;         // 1 秒に進む長さ
+const MANTA_HOLD = 7;              // ひれ 1 枚を見せるコマ数
+
+// マンボウ（Twilight）
+const MOLA_LENGTH = 0.27;          // 体の長さ
+const MOLA_SPEED = 0.028;          // 1 秒に進む長さ
+const MOLA_STROKE = 60;            // 上下のひれを 1 回振るコマ数
+
+const GAP_WAIT = [5, 20];          // クジラが去ってから、マンタかマンボウが入ってくるまでの秒数
+
+// 潜水艦（Twilight・Midnight）
+const SUB_LENGTH = 0.3;            // 艦の長さ
+const SUB_SPEED = 0.012;           // 1 秒に進む長さ
+const SUB_WAIT = [20, 60];         // 画面の外へ出てから、また入ってくるまでの秒数
+
+// 明かり（Midnight）
+const BEAM_LENGTH = 0.72;          // 前へ伸びる光の長さ
+const BEAM_SWING = 0.38;           // 光を上下に振る幅 (rad)
+const BEAM_TURN = 0.016;           // 光の向きが 1 コマに変わる最大の角度 (rad)
+const BEAM_PERIOD = 40;            // 光を上下に 1 往復振る秒数
+const ORB_RADIUS = 0.17;           // チョウチンアンコウの丸い明かりの半径
+
+// チョウチンアンコウ（Midnight）
+const ANGLER_LENGTH = 0.3;         // 体の長さ
+const ANGLER_SPEED = 0.02;         // 1 秒に進む長さ
+const RELAY_WAIT = [5, 15];        // 潜水艦とチョウチンアンコウの、一方が去ってから次が入ってくるまでの秒数
+const MEET_CHANCE = 0.25;          // 両方が同時に入ってきて、すれ違う確率
+
+// 降りてくるクジラの頭（Midnight）
+const HEAD_LENGTH = 1.5;           // 体の長さ。画面に入るのは頭のまわりだけ
+const HEAD_TIME = 26;              // 降りきるまで（引くときも同じ）の秒数
+const HEAD_FIRST = [20, 60];       // シーンの初めから、降りる機会を待ち始めるまでの秒数
+const HEAD_WAIT = [20, 90];        // 引いてから、次の機会を待ち始めるまでの秒数
+
+// 目がのぞく壺（Midnight）
+const PEEK_WAIT = [8, 25];         // 引っ込んでから、またのぞくまでの秒数
+const PEEK_STAY = [6, 14];         // のぞいている秒数
+const PEEK_TIME = 3;               // 出るとき・引っ込むときにかける秒数
+
+// 降る紙くず（Midnight）
+const SCRAP_FALL = 0.012;          // 1 秒に降る長さ
+
+// ---- 和紙 ----
+// ちぎり絵の素材のコード（詰めた書き方のまま使う）。px は基準画素で、短い辺が 820 画素のとき 1。
+// rough・rim・fuzz・grain・fibre は 1 が標準の倍率、tear は白い芯を広く見せる向き (rad)
+const mk=(w,h)=>{const c=document.createElement('canvas');c.width=Math.max(1,Math.ceil(w));c.height=Math.max(1,Math.ceil(h));return c};
+const rng=a=>()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const hash=(x,y)=>{let h=Math.imul(x,374761393)+Math.imul(y,668265263)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/2147483648-1};
+// -1〜1 の値ノイズ。per を渡すと、その周期で継ぎ目なくつながる
+function noise(x,y,per){
+  const X=Math.floor(x),Y=Math.floor(y);let u=x-X,v=y-Y;u=u*u*(3-2*u);v=v*v*(3-2*v);
+  const w=n=>per?((n%per)+per)%per:n,a=hash(w(X),w(Y)),b=hash(w(X+1),w(Y)),c=hash(w(X),w(Y+1)),d=hash(w(X+1),w(Y+1));
+  return a+(b-a)*u+(c-a+(a-b-c+d)*u)*v;
+}
+
+// 紙肌: 繊維と凹凸に斜めの光を当てた明暗。白か黒の半透明なので、どの色の紙にも重ねられる
+// q=きめの細かさ。模様の 1 周は q によらず 512 単位で、q が大きいほど拡大に耐える
+function makeWashi(q=2){
+  const T=512*q,r=rng(77),g=mk(T,T).getContext('2d',{willReadFrequently:true});
+  g.fillStyle='#000';g.fillRect(0,0,T,T);g.lineCap='round';
+  for(let i=0;i<520;i++){
+    const x=r()*T,y=r()*T,a=r()*TAU,l=(12+r()*r()*110)*q,t=r()-.5,b=(Math.sign(t)*.13+t*.7)*l,dx=Math.cos(a),dy=Math.sin(a);
+    g.strokeStyle=`rgba(255,255,255,${.15+r()*.5})`;g.lineWidth=(.6+r()*1.5)*q;
+    for(const ox of[-T,0,T])for(const oy of[-T,0,T]){g.beginPath();g.moveTo(x+ox,y+oy);
+      g.quadraticCurveTo(x+ox+dx*l/2-dy*b,y+oy+dy*l/2+dx*b,x+ox+dx*l,y+oy+dy*l);g.stroke()}
+  }
+  const p=g.getImageData(0,0,T,T).data,h=new Float32Array(T*T),mot=new Float32Array(T*T);
+  for(let y=0;y<T;y++)for(let x=0;x<T;x++){const i=y*T+x,u=x/T,v=y/T;
+    mot[i]=noise(u*7,v*7,7)*.6+noise(u*19,v*19,19)*.4; // 広い濃淡のむら
+    h[i]=p[i*4]/255+noise(u*34,v*34,34)*.8+noise(u*90,v*90,90)*.42+noise(u*230,v*230,230)*.2+(q>1?noise(u*520,v*520,520)*.12:0);}
+  const c=mk(T,T),w=c.getContext('2d'),im=w.createImageData(T,T),o=im.data;
+  for(let y=0;y<T;y++)for(let x=0;x<T;x++){
+    const i=y*T+x,j=((y+1)%T)*T+(x+1)%T,k=i*4,s=(h[i]-h[j])*-.30*q+mot[i]*.10+p[k]/255*.10,l=s>0;
+    o[k]=l?255:20;o[k+1]=l?250:12;o[k+2]=l?235:10;o[k+3]=clamp(Math.abs(s),0,.42)*255;}
+  w.putImageData(im,0,0);c.q=q;return c;
+}
+
+function resample(poly,step){const out=[];
+  poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],n=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[1]-a[1])/step));
+    for(let k=0;k<n;k++)out.push([a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n])});return out}
+function smooth(p,w){const n=p.length;return p.map((_,i)=>{let x=0,y=0;for(let k=-w;k<=w;k++){const q=p[(i+k+n*9)%n];x+=q[0];y+=q[1]}return[x/(2*w+1),y/(2*w+1)]})}
+function normals(p){const n=p.length;return p.map((_,i)=>{const a=p[(i-3+n)%n],b=p[(i+3)%n],dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy)||1;return[dy/l,-dx/l]})}
+function trace(g,p){g.beginPath();p.forEach((q,i)=>i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1]));g.closePath()}
+
+// 紙肌を重ねる。grain は 1 を超えた分を 2 度塗りする
+function grainOver(g,washi,grain,scale,x,y,w,h){g.fillStyle=g.createPattern(washi,'repeat');g.scale(scale/washi.q,scale/washi.q);
+  for(let k=grain;k>.001;k--){g.globalAlpha=Math.min(1,k);g.fillRect(x,y,w,h)}}
+// ちぎった紙 1 枚。戻り値の (ox,oy) が、canvas の中での多角形の原点
+function tornPaper(washi,poly,color,{seed=1,px=1,rough=1,rim=1,fuzz=1,grain=1,fibre=1,tear=null}={}){
+  const R=rng(seed),rr=(a,b)=>a+(b-a)*R();
+  const area=Math.abs(poly.reduce((s,a,i)=>{const b=poly[(i+1)%poly.length];return s+a[0]*b[1]-b[0]*a[1]},0))/2;
+  const r=Math.sqrt(area/Math.PI),big=r>90*px,amp=rough*px*(big?1:clamp(r/px/34,.35,1));
+  const X=rr(0,900),Y=rr(0,900),N=(q,d,k)=>noise((q[0]/px+X)/d+k*31,(q[1]/px+Y)/d+k*17);
+  let p=smooth(resample(poly,Math.max(.8,1.6*px)),big?4:2),n=normals(p);
+  // 縁の乱れ: 法線方向でなく、場所ごとの向きへずらす。角でも輪郭が交差しにくい
+  const D=(q,k)=>((big?N(q,70,k+1)*8:0)+N(q,22,k+2)*4+N(q,8,k+3)*2+N(q,3,k+4)*.9)*amp;
+  p=p.map(q=>[q[0]+D(q,0),q[1]+D(q,10)]);n=normals(p);
+  // 白い芯が見える幅 w。ちぎった向き (tx,ty) の側で広い
+  const t0=rr(0,TAU),ta=tear??t0,tx=Math.cos(ta),ty=Math.sin(ta),cap=r*.26;
+  let wd=p.map((q,i)=>{const side=Math.max(0,n[i][0]*tx+n[i][1]*ty);
+    return clamp(rim*px*(1.1+side*(big?9:5)*(.65+.5*N(q,26,5))+Math.max(0,N(q,34,6))*(big?9:4)),0,cap)});
+  // 幅の変化をなだらかにする。急だと、円の跡がうろこ状に見える
+  {const L=p.length,k=Math.round(3+5*rim);wd=wd.map((_,i)=>{let s=0;for(let j=-k;j<=k;j++)s+=wd[(i+j+L*9)%L];return Math.max(0,s/(2*k+1)+N(p[i],4,7)*rim*px*.9)})}
+  const xs=p.map(q=>q[0]),ys=p.map(q=>q[1]),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const m=(8+24*Math.max(1,fuzz))*px,c=mk(x1-x0+m*2,y1-y0+m*2),g=c.getContext('2d');g.translate(m-x0,m-y0);g.lineCap=g.lineJoin='round';
+  const col=(a,k=1)=>`rgba(${color.map(v=>clamp(v*k,0,255)|0)},${a})`;
+  const hair=(q,nx,ny,len,style,lw)=>{const a=Math.atan2(ny,nx)+rr(-1.15,1.15),b=a+rr(-1,1),mx=q[0]+Math.cos(a)*len*.5,my=q[1]+Math.sin(a)*len*.5;
+    g.strokeStyle=style;g.lineWidth=lw;g.beginPath();g.moveTo(q[0]-nx*2*px,q[1]-ny*2*px);
+    g.quadraticCurveTo(mx,my,mx+Math.cos(b)*len*.5,my+Math.sin(b)*len*.5);g.stroke()};
+  // 毛羽（芯より先に描き、根元を隠す）
+  for(let i=0;i<p.length*.62*fuzz;i++){const k=R()*p.length|0,e=-Math.log(1-R()*.985);
+    hair(p[k],n[k][0],n[k][1],Math.min(22,2+e*4.6)*px*Math.min(1.3,.5+fuzz*.5),`rgba(255,252,242,${rr(.3,.8)})`,rr(.45,1.05)*px)}
+  trace(g,p);g.fillStyle=col(1);g.fill();              // 染めた面
+  g.globalCompositeOperation='source-atop';            // ここから先は、紙の上にだけ描く
+  const core=(e,a)=>{g.beginPath();p.forEach((q,i)=>{const w=wd[i]+e;if(wd[i]>.3*px){g.moveTo(q[0]+w,q[1]);g.arc(q[0],q[1],w,0,TAU)}});g.fillStyle=`rgba(251,246,233,${a})`;g.fill()};
+  core(1.3*px,.35);core(0,1);                          // 白い芯: 縁に沿って円を並べ、1 度に塗る。境は薄くぼかす
+  for(let i=0;i<p.length*.45;i++){const k=R()*p.length|0,w=wd[k]; // 白縁に残る色の繊維
+    if(w>1.5*px)hair([p[k][0]-n[k][0]*w,p[k][1]-n[k][1]*w],n[k][0],n[k][1],w*rr(.4,1),col(rr(.25,.7)),rr(.4,1)*px)}
+  g.save();g.translate(rr(0,512),rr(0,512));g.rotate(rr(0,TAU));grainOver(g,washi,grain,px*.8,-9000,-9000,18000,18000);g.restore();
+  for(let i=0;i<Math.min(160,(x1-x0)*(y1-y0)/px/px/1500)*fibre;i++){const a=rr(0,TAU); // 漉き込まれた長い繊維
+    hair([rr(x0,x1),rr(y0,y1)],Math.cos(a),Math.sin(a),rr(14,60)*px,R()<.7?`rgba(255,250,235,${rr(.12,.4)})`:col(.5,.6),rr(.5,1.2)*px)}
+  return{c,ox:m-x0,oy:m-y0};
+}
+// 台紙。(x,y) は模様の原点
+function paperSheet(g,washi,W,H,color,{px=1,grain=1,x=0,y=0}={}){
+  g.fillStyle=`rgb(${color})`;g.fillRect(0,0,W,H);
+  g.save();g.translate(x,y);const k=px*1.15/washi.q;grainOver(g,washi,grain,px*1.15,-x/k,-y/k,W/k,H/k);g.restore();
+}
+
+// ---- シェーダー ----
+const SPRITE_VERT = /* glsl */`
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+// canvas の色をそのまま出す（光は描き込み済み。不透明度は掛け済み）
+const SPRITE_FRAG = /* glsl */`
+uniform sampler2D map;
+uniform float opacity;
+varying vec2 vUv;
+void main() { gl_FragColor = texture2D(map, vUv) * opacity; }`;
+
+// 影: 紙片の形を、粗いミップマップの段から引いてぼかす
+const SHADOW_FRAG = /* glsl */`
+uniform sampler2D map;
+uniform float blur, opacity;
+varying vec2 vUv;
+void main() {
+  float a = texture2D(map, vUv, blur).a * opacity;
+  gl_FragColor = vec4(vec3(0.125, 0.078, 0.047) * a, a);
+}`;
+
+const NOISE_GLSL = /* glsl */`
+float hash1(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec2 hash2(vec2 p) { return vec2(hash1(p + 17.3), hash1(p + 71.9)); }
+float smoothNoise(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash1(i), hash1(i + vec2(1, 0)), f.x), mix(hash1(i + vec2(0, 1)), hash1(i + vec2(1, 1)), f.x), f.y);
+}
+`;
+
+// セロハン。TINT は下の絵に掛ける色、それ以外は足す光（しわの折れ目・縁・日差し）
+const CELLO_FRAG = /* glsl */`
+const float seaLevel = ${SEA_LEVEL}, creaseHold = ${CREASE_HOLD.toFixed(1)}, frameWrap = ${FRAME_WRAP.toFixed(1)};
+uniform vec2 res;
+uniform float unit, px, frame;
+uniform float wave[3];
+${NOISE_GLSL}
+// 上の縁（ゆるい波）からの深さ（画素。負は外）
+float depthBelow(vec2 p, float level, float phase, float k) {
+  float x = p.x / unit;
+  return p.y - level * res.y - unit * (${WAVE_AMP[0]} * sin(x * ${WAVE_FREQ[0].toFixed(1)} * k + phase) + ${WAVE_AMP[1]} * sin(x * ${WAVE_FREQ[1].toFixed(1)} * k - 2.0 * phase + 1.0));
+}
+
+// しわ: 平らな面が折れ目で接する様子。x = 折れ目の光、y = 面ごとの明暗（-1〜1）
+vec2 creases(vec2 p, float scale, float turn, float seed) {
+  float c = cos(turn), s = sin(turn);
+  vec2 q = mat2(c, s, -s, c) * p / unit * scale;
+  q.x *= 0.55;                       // 面を細長くする
+  q += 0.45 * vec2(smoothNoise(q + seed), smoothNoise(q + seed + 9.0)) - 0.225;   // 折れ目を曲げる
+  vec2 cell = floor(q);
+  float d1 = 1e3, d2 = 1e3;
+  vec2 r1, r2, c1, c2;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = cell + vec2(i, j);
+    vec2 region = floor(g / 3.0);    // 区画ごとに時機をずらして、折れ目を少し動かす
+    float epoch = floor(mod(frame + hash1(region + seed) * creaseHold * 7.0, frameWrap) / creaseHold);
+    vec2 site = g + 0.12 + 0.6 * hash2(g + seed) + 0.16 * hash2(g + seed + epoch * 0.37);
+    vec2 r = site - q;
+    float d = dot(r, r);
+    if (d < d1) { d2 = d1; r2 = r1; c2 = c1; d1 = d; r1 = r; c1 = g; }
+    else if (d < d2) { d2 = d; r2 = r; c2 = g; }
+  }
+  float edge = dot(0.5 * (r1 + r2), normalize(r2 - r1)) * unit / scale;
+  vec2 light = vec2(-0.6, -0.8);
+  float n1 = dot(hash2(c1 + seed + 5.0) * 2.0 - 1.0, light), n2 = dot(hash2(c2 + seed + 5.0) * 2.0 - 1.0, light);
+  float bend = smoothstep(0.45, 1.3, abs(n1 - n2));   // 折れの深い所だけが光る
+  // 光は折れ目の途中で細って消える。一様に光らせると、ガラスのひび割れに見える
+  float shine = smoothstep(0.5, 0.82, smoothNoise(q * 2.8 + seed));
+  float line = 1.0 - smoothstep(0.0, (0.5 + 1.5 * bend * shine) * px, edge);
+  float fold = exp(-edge / (0.018 * unit)) * sign(n1 - n2) * bend;   // 折れ目の片側だけがわずかに明るい
+  return vec2(line * bend * shine, 0.6 * n1 + 1.3 * fold);
+}
+
+// 広い照り返し（0〜1）。ゆるい形の明るい所が、しわを替える間隔で少しずつ動く
+float sheen(vec2 p) {
+  float t = floor(frame / creaseHold) * creaseHold / frameWrap * 6.2831853 * 15.0;   // 1 周 60 秒
+  vec2 q = p / unit * vec2(2.2, 3.4);
+  q.x -= q.y * 0.45;                 // 日差しと同じ向きに傾ける
+  return smoothstep(0.5, 1.0, smoothNoise(q + 0.5 * vec2(cos(t), sin(t))));
+}
+
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+  float d0 = depthBelow(p, seaLevel, wave[0], 1.0);
+  float d1 = depthBelow(p, seaLevel + 0.17, wave[1], 0.8);
+  float d2 = depthBelow(p, seaLevel + 0.43, wave[2], 0.65);
+  vec3 on = clamp(vec3(d0, d1, d2) / px + 0.5, 0.0, 1.0);
+  vec2 a = creases(p, 5.5, 0.5, 3.0), b = creases(p, 10.0, -0.9, 40.0);
+#ifdef TINT
+  vec3 c = mix(vec3(1.0), vec3(0.72, 0.89, 0.94), on.x);
+  c *= mix(vec3(1.0), vec3(0.84, 0.94, 0.94), on.y);
+  c *= mix(vec3(1.0), vec3(0.82, 0.91, 0.97), on.z);
+  c *= 1.0 + on.x * 0.05 * a.y + on.y * 0.04 * b.y;
+  gl_FragColor = vec4(c, 1.0);
+#else
+  float wide = sheen(p);
+  // 折れ目は照り返しの中で強く光らせる。照り返しは面の傾きで濃さを変える
+  float glint = (on.x * a.x * 0.55 + on.y * b.x * 0.40) * (0.25 + 0.95 * wide);
+  glint += on.x * wide * 0.11 * clamp(0.9 + 0.15 * a.y, 0.7, 1.1);
+  vec3 c = vec3(0.95, 1.0, 1.0) * glint;
+  vec3 rim = vec3(1.0) - smoothstep(vec3(0.8 * px), vec3(2.4 * px), abs(vec3(d0, d1, d2) - 1.2 * px));
+  c += dot(rim, vec3(0.5, 0.22, 0.18));
+  c += (on.x + on.y + on.z) * vec3(0.0, 0.018, 0.038);   // 膜のかすかな青み。奥の魚の暗い色が、茶色に濁らず青へ寄る
+  // 日差し: 斜めに差す黄色いセロハンの帯
+  float s = (p.x - (p.y - seaLevel * res.y) * 0.42) / res.x;
+  vec2 bands = (vec2(0.045, 0.028) * res.x - abs(vec2(s - 0.20, s - 0.46)) * res.x) / px;
+  bands = clamp(bands + 0.5, 0.0, 1.0) * clamp((vec2(0.86, 0.70) * res.y - p.y - p.x * 0.08) / px, 0.0, 1.0);
+  float reach = 1.15 - 0.4 * on.y - 0.4 * on.z;   // セロハンを 1 枚くぐるごとに薄くする
+  c += on.x * reach * dot(bands, vec2(1.0)) * vec3(0.15, 0.11, 0.0);
+  gl_FragColor = vec4(c, 1.0);
+#endif
+}`;
+
+// 薄紙 1 枚。ゆるい縁より下を、不織布のような半透明の紙で覆う。からんだ繊維が透け、縁は細かくほつれる
+const TISSUE_FRAG = /* glsl */`
+uniform sampler2D fibres;
+uniform vec2 res;
+uniform vec3 color;
+uniform float unit, px, top, phase, seed;
+${NOISE_GLSL}
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y), q = p / unit;
+  float d = p.y - top * res.y - unit * (0.030 * sin(q.x * 2.3 + seed * 2.1 + phase) + 0.012 * sin(q.x * 5.1 + seed * 4.7 - phase));
+  vec2 s = p / (560.0 * px) + vec2(0.012 * sin(phase), 0.0);
+  float c1 = cos(seed * 1.9), s1 = sin(seed * 1.9);
+  float f = texture2D(fibres, mat2(c1, s1, -s1, c1) * s + seed * 0.37).r;
+  float f2 = texture2D(fibres, mat2(s1, -c1, c1, s1) * s * 0.62 + seed * 0.71).r;
+  float web = f * 0.65 + f2 * 0.5;   // 向きと大きさの違う 2 枚を重ね、繰り返しを目立たせない
+  float on = clamp((d + (web - 0.25) * 9.0 * px) / (1.5 * px) + 0.5, 0.0, 1.0);   // 端に繊維がほつれる
+  float cloud = smoothNoise(q * vec2(3.0, 4.0) + seed * 7.0) - 0.5;
+  float a = on * ${TISSUE_ALPHA} * (0.93 + 0.42 * cloud + 0.42 * web);
+  float edge = on * (1.0 - smoothstep(1.0 * px, 7.0 * px, d));
+  vec3 c = mix(color, vec3(0.80, 0.91, 0.96), min(0.5, 0.24 * web * web + 0.04 * web + edge * 0.18));
+  gl_FragColor = vec4(c * a, a);
+}`;
+
+// 明かりの届く範囲（Midnight）。x = 内側（本来の色）、y = 外側（中間の色）。境目は紙を切ったように区切る
+const LIGHT_GLSL = /* glsl */`
+uniform vec2 res;
+uniform vec4 light;        // 前へ伸びる光の元の位置、向き (rad)、点いていれば 1
+uniform vec3 orb;          // 丸い明かりの位置、点いていれば 1
+uniform float unit, px;
+${NOISE_GLSL}
+float beamEdge(vec2 q, float spread, float reach, float halo) {
+  float cone = max(max(abs(q.y) - 0.012 - q.x * spread, q.x - reach), -q.x);
+  return min(cone, length(q) - halo);
+}
+float torn(vec2 q) { return 0.014 * (smoothNoise(q * 28.0 + 9.0) - 0.5) + 0.006 * (smoothNoise(q * 110.0) - 0.5); }   // ちぎった縁
+vec2 lit() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y), d = (p - light.xy) / unit, o = (p - orb.xy) / unit;
+  float c = cos(light.z), s = sin(light.z);
+  vec2 q = mat2(c, -s, s, c) * d;
+  vec2 e = vec2(beamEdge(q, 0.21, ${BEAM_LENGTH.toFixed(3)}, 0.05), beamEdge(q, 0.30, ${(BEAM_LENGTH + 0.07).toFixed(3)}, 0.085)) + torn(q);
+  vec2 r = length(o) - vec2(${ORB_RADIUS.toFixed(3)}, ${(ORB_RADIUS + 0.06).toFixed(3)}) + torn(o);
+  return max(light.w * clamp(0.5 - e * unit / px, 0.0, 1.0), orb.z * clamp(0.5 - r * unit / px, 0.0, 1.0));
+}
+`;
+
+// 明かりに照らされる紙片。外では shade の影の色にし、白い縁だけを青白く残す
+const LIT_FRAG = /* glsl */`
+uniform sampler2D map;
+uniform vec3 shade;
+uniform float opacity;
+varying vec2 vUv;
+${LIGHT_GLSL}
+void main() {
+  vec4 t = texture2D(map, vUv);
+  vec3 c = t.rgb / max(t.a, 0.001);
+  float white = smoothstep(0.80, 0.95, min(c.r, min(c.g, c.b)));
+  vec3 dark = mix(shade * (0.8 + 0.4 * dot(c, vec3(0.3, 0.59, 0.11))), vec3(0.42, 0.50, 0.76), white * 0.8);
+  vec2 l = lit();
+  c = mix(dark, c, 0.38 * l.y + 0.62 * l.x);
+  gl_FragColor = vec4(c * t.a, t.a) * opacity;
+}`;
+
+// 光そのもの: 黄の紙を三角と丸にちぎった形。内側を濃く、外側を薄くする
+const BEAM_FRAG = /* glsl */`
+${LIGHT_GLSL}
+void main() {
+  vec2 l = lit();
+  float a = 0.25 * l.y + 0.54 * l.x;
+  gl_FragColor = vec4(mix(vec3(0.72, 0.80, 0.92), vec3(1.0, 0.94, 0.65), l.x) * a, a);   // 外側は青に寄せる。黄を薄く重ねると灰色に濁る
+}`;
+
+// ---- three.js 初期化 ----
+// 色は canvas の値のまま重ねる（光と影は紙に描き込んであるので、色空間の変換を通さない）
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, 1, 0, 1, -1, 1);
+const plane = new THREE.PlaneGeometry(1, 1);
+const screen = { res: { value: new THREE.Vector2() }, unit: { value: 1 }, px: { value: 1 } };   // 画面を覆うシェーダーで共有する大きさ。layout で決める
+
+function canvasTexture(canvas) {
+  const t = new THREE.CanvasTexture(canvas);
+  t.flipY = false;              // y を下向きに使うので、裏返さない
+  t.premultiplyAlpha = true;    // 毛羽の縁に黒が混ざらないようにする
+  return t;
+}
+
+// 板 1 枚。material は素材への追加の設定
+function spriteMesh(texture, fragmentShader, uniforms, order, material = {}) {
+  const mesh = new THREE.Mesh(plane, new THREE.ShaderMaterial({
+    vertexShader: SPRITE_VERT, fragmentShader, uniforms: { map: { value: texture }, ...uniforms },
+    transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...material,
+  }));
+  mesh.renderOrder = order;
+  scene.add(mesh);
+  return mesh;
+}
+
+// ---- 状態 ----
+let W = 1, H = 1, unit = 1, px = 1;   // 描画先の幅・高さ、短い辺、基準画素
+let frame = 0;
+let level = BASE_LEVEL;               // 強度の段階。シーンを替えても引き継ぐ
+let sceneIndex = randInt(SCENES.length);   // 起動時はランダム
+let chased = false;                   // 前のシーンのクジラが付いてくるか
+let things = [];                      // 画面に置いた物。step と place を毎コマ、dispose を作り直すときに呼ぶ
+const washi = makeWashi();
+
+// ---- 紙片 ----
+// 形は、渡した長さ length を 1 とする。y は下向き、点は画面で見て時計回り
+const UP = -Math.PI / 2;   // 上を向いた縁の白を広く残す（日差し）
+const flipped = (shape) => shape.map(([x, y]) => [x, -y]).reverse();   // 上下に返した形
+const ellipse = (rx, ry, x = 0, y = 0, n = 48) => Array.from({ length: n }, (_, i) => [x + Math.cos(i / n * TAU) * rx, y + Math.sin(i / n * TAU) * ry]);
+
+// 置く場所の種類。lift は下の紙からの浮き（影のずれ）、blur は影のぼけ、opacity は影の濃さ
+const PRESSED = { lift: 1.6, blur: 1.5, opacity: 0.42 };   // 紙に貼り付いた物（奥の物、海の底の物）
+const FLOATING = { lift: 5, blur: 3, opacity: 0.3 };       // セロハンの上に浮いた物
+
+// 紙片 1 枚。(x, y) は物の中心から見た位置。order は物の中での重なりの順（0〜99）
+// outer は海や砂に影を落とす外側の紙、そうでなければ同じ物の下の紙に細い影を落とす
+// cast を false にすると影を落とさない（光を表す紙）。shade を渡すと、明かりの外ではその色の影になる（Midnight）
+class Piece {
+  constructor(shape, color, { x = 0, y = 0, length = 1, order = 1, outer = true, opacity = 1, fuzz = 1, shade = null, cast = true, ...opts } = {}) {
+    const size = length * unit;
+    const { c, ox, oy } = tornPaper(washi, shape.map((q) => q.map((v) => v * size)), color, { px, tear: UP + rand(-0.4, 0.4), seed: randInt(1e9), fuzz: FUZZ * fuzz, ...opts });
+    this.texture = canvasTexture(c);
+    this.w = c.width; this.h = c.height;
+    this.cx = c.width / 2 - ox; this.cy = c.height / 2 - oy;   // 板の中心の、多角形の原点からのずれ
+    this.x = x * size; this.y = y * size;
+    this.outer = outer;
+    this.cast = cast;
+    this.order = order / 100;
+    this.opacity = opacity;
+    const uniforms = { opacity: { value: opacity } };
+    if (shade) Object.assign(uniforms, lightUniforms, { shade: { value: new THREE.Vector3(...shade).divideScalar(255) } });
+    this.mesh = spriteMesh(this.texture, shade ? LIT_FRAG : SPRITE_FRAG, uniforms, 0);
+    this.shadow = spriteMesh(this.texture, SHADOW_FRAG, { blur: { value: 0 }, opacity: { value: 0 } }, 0);
+  }
+  // 物の中心 (fx, fy)・向き angle・左右 dir（1 か -1）・描く順 z に合わせて置く。local は紙片だけの回転（原点が中心）
+  place(fx, fy, { angle = 0, dir = 1, local = 0, z = 0, mount = PRESSED, fade = 1, visible = true } = {}) {
+    const rot = (x, y, a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)];
+    const [lx, ly] = rot(this.cx, this.cy, local);
+    const [x, y] = rot(this.x + lx, this.y + ly, angle);
+    const { lift, blur, opacity } = this.outer ? mount : { lift: 1, blur: 1.5, opacity: 0.42 };
+    for (const m of [this.mesh, this.shadow]) {
+      m.visible = visible && (m === this.mesh || this.cast);
+      m.scale.set(this.w * dir, this.h, 1);
+      m.rotation.z = (angle + local) * dir;
+    }
+    // 影の向きは、紙を回しても裏返しても変えない
+    this.mesh.position.set(fx + x * dir, fy + y, 0);
+    this.shadow.position.set(fx + x * dir + 1.1 * px * lift, fy + y + 1.7 * px * lift, 0);
+    this.mesh.renderOrder = z + this.order;
+    this.shadow.renderOrder = this.outer && mount === FLOATING ? z : z + this.order - 0.005;
+    this.mesh.material.uniforms.opacity.value = this.opacity * fade;
+    this.shadow.material.uniforms.blur.value = blur;
+    this.shadow.material.uniforms.opacity.value = opacity * this.opacity * fade;
+  }
+  dispose() {
+    for (const m of [this.mesh, this.shadow]) { scene.remove(m); m.material.dispose(); }
+    this.texture.dispose();
+  }
+}
+
+// 紙片の一覧 [形, 色, 重なりの順, 設定] を、共通の設定 base を付けて作る
+const pieces = (base, specs) => specs.map(([shape, color, order, opts]) => new Piece(shape, color, { ...base, order, ...opts }));
+const DETAIL = { outer: false, rim: 0.4, fuzz: 0.6 };   // 体に貼る小さな紙の設定
+// 白目と黒目。r は白目の半径、pupil は黒目の大きさの割合
+const eye = (x, y, r, order = 4, pupil = 0.56) => [
+  [ellipse(r, r, x, y), PAPER.white, order, DETAIL],
+  [ellipse(r * pupil, r * pupil, x + r * 0.2, y + r * 0.06), PAPER.black, order + 1, { outer: false, rim: 0, fuzz: 0.4 }],
+];
+
+// 画面に置く物。step で 1 コマ進め、place で紙片を置き直す。every は置き直すコマの間隔（0 なら初めに一度だけ）
+class Thing {
+  constructor(parts = []) { Object.assign(this, { parts, every: 1, placed: false }); }
+  update() {
+    this.step();
+    if (this.placed && frame % this.every !== 0) return;
+    this.placed = true;
+    this.place();
+  }
+  step() {}
+  place() {}
+  dispose() { for (const p of this.parts) p.dispose(); }
+}
+
+// 動かない物は、作るときに一度だけ置く
+function makeStill(parts, x, y, z, angle = 0) {
+  for (const p of parts) p.place(x, y, { z, angle });
+  return new Thing(parts);
+}
+
+// 物の中の点 (lx, ly) が、画面でどこに来るか。at は place に渡す置き方
+const pointOn = (x, y, [lx, ly], { angle, dir }) => [x + dir * (lx - ly * angle) * unit, y + (ly + lx * angle) * unit];
+// 差し替える紙を置く: SWING の順に、1 枚を hold コマずつ見せる
+function placeSheets(sheets, hold, t, x, y, at) {
+  const order = SWING[sheets.length], current = order[Math.floor(t / hold) % order.length];
+  sheets.forEach((p, i) => p.place(x, y, { ...at, visible: i === current }));
+}
+// 差し替える紙に渡す設定。ちぎれ方を揃え、差し替えで白い縁がちらつかないようにする
+const sameTear = (tear = UP) => ({ seed: randInt(1e9), tear });
+const wobble = (s) => rand(-s, s);   // 置き直しのぶれ
+
+// ---- 海の紙 ----
+// 台紙: 画面いっぱいの紙。いちばん奥に敷く
+function makeBacking({ color, grain }) {
+  const c = mk(W, H);
+  paperSheet(c.getContext('2d'), washi, W, H, color, { px, grain });
+  const texture = canvasTexture(c), mesh = spriteMesh(texture, SPRITE_FRAG, { opacity: { value: 1 } }, 0);
+  return makeCover(mesh, texture);
+}
+// 画面を覆う板を、シーンごとに捨てる物にする
+function makeCover(mesh, texture) {
+  coverScreen(mesh);
+  const cover = new Thing();
+  cover.dispose = () => { scene.remove(mesh); mesh.material.dispose(); texture?.dispose(); };
+  return cover;
+}
+function coverScreen(mesh) {
+  mesh.scale.set(W, H, 1);
+  mesh.position.set(W / 2, H / 2, 0);
+}
+
+// 捨てずに使い回す板（セロハンと薄紙）。コンパイルし直さないよう、シーンを替えても隠すだけにする
+class Sheets extends Thing {
+  constructor(meshes) {
+    super();
+    this.meshes = meshes;
+    for (const m of meshes) { coverScreen(m); m.visible = true; }
+  }
+  dispose() { for (const m of this.meshes) m.visible = false; }
+}
+const hiddenSheet = (...args) => Object.assign(spriteMesh(null, ...args), { visible: false });
+
+// セロハン（Sunlight の海）: 下の絵に色を掛ける板と、光を足す板
+const celloUniforms = { ...screen, frame: { value: 0 }, wave: { value: [0, 0, 0] } };
+const celloMeshes = [
+  { defines: { TINT: 1 }, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor },
+  { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor },
+].map((material, i) => hiddenSheet(CELLO_FRAG, celloUniforms, Z.cello + i, material));
+
+class Cellophane extends Sheets {
+  constructor() { super(celloMeshes); }
+  step() {
+    celloUniforms.frame.value = frame;
+    // 海面（0 枚目）は船と同じコマで替え、下の 2 枚は時機をずらす
+    celloUniforms.wave.value.forEach((phase, i, wave) => {
+      if (frame % SEA_STEP === i * 3) wave[i] = (phase + WAVE_STEP * (i % 2 ? -1 : 1)) % TAU;
+    });
+  }
+}
+
+// 海面の高さ（セロハンの上の縁。シェーダーの depthBelow と同じ波）
+function surfaceY(x) {
+  const u = x / unit, phase = celloUniforms.wave.value[0];
+  return SEA_LEVEL * H + unit * (WAVE_AMP[0] * Math.sin(u * WAVE_FREQ[0] + phase) + WAVE_AMP[1] * Math.sin(u * WAVE_FREQ[1] - 2 * phase + 1));
+}
+
+// 不織布の繊維の模様（継ぎ目なくつながる）。明るい所ほど繊維が重なっている
+function makeFibres() {
+  const T = 1024, r = rng(41), c = mk(T, T), g = c.getContext('2d'), pick = (a, b) => a + (b - a) * r();
+  g.fillStyle = '#000'; g.fillRect(0, 0, T, T); g.lineCap = 'round';
+  for (let i = 0; i < 1100; i++) {
+    const x = pick(0, T), y = pick(0, T), a = pick(0, TAU), l = pick(160, 620), b = pick(-0.14, 0.14) * l, dx = Math.cos(a), dy = Math.sin(a);
+    const at = (t, side) => [dx * l * t - dy * b * side, dy * l * t + dx * b * side];   // 繊維の上の点。side は曲がる側
+    g.strokeStyle = `rgba(255,255,255,${pick(0.16, 0.6)})`; g.lineWidth = pick(0.9, 2);
+    for (const ox of [-T, 0, T]) for (const oy of [-T, 0, T]) {
+      g.setTransform(1, 0, 0, 1, x + ox, y + oy);
+      g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(...at(1 / 3, 1), ...at(2 / 3, -1), ...at(1, 0)); g.stroke();
+    }
+  }
+  const t = canvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+const fibreMap = makeFibres();
+
+// 薄紙（Twilight の海）。物を紙の間に挟めるよう、1 枚ずつ別の板にする
+// tissueZ(i) は i 枚目の薄紙の描く順。behindTissues(n) は、手前に n 枚の薄紙がある所の描く順
+const tissueZ = (i) => 10 + i * 2, behindTissues = (n) => tissueZ(TISSUES.length - n) - 1;
+const tissueMeshes = TISSUES.map(({ top, color }, i) => hiddenSheet(TISSUE_FRAG, {
+  ...screen, top: { value: top }, color: { value: new THREE.Vector3(...color).divideScalar(255) }, phase: { value: 0 }, seed: { value: i + 1 }, fibres: { value: fibreMap },
+}, tissueZ(i)));
+
+class Tissues extends Sheets {
+  constructor() { super(tissueMeshes); }
+  // 一度に 1 枚だけ、少しずらす
+  step() {
+    if (frame % TISSUE_HOLD !== 0) return;
+    const i = frame / TISSUE_HOLD % TISSUES.length, { phase } = tissueMeshes[i].material.uniforms;
+    phase.value = (phase.value + (i % 2 ? -1 : 1) * TISSUE_STEP) % TAU;
+  }
+}
+
+// 明かり（Midnight）。照らされる紙片と、光の板で共有する
+const lightUniforms = { ...screen, light: { value: new THREE.Vector4(0, 0, 0, 0) }, orb: { value: new THREE.Vector3() } };
+
+// 光の板。向きと位置は、明かりを持つ物が lightUniforms の light と orb に書く
+function makeBeam(z) {
+  lightUniforms.light.value.w = lightUniforms.orb.value.z = 0;
+  return makeCover(spriteMesh(null, BEAM_FRAG, lightUniforms, z));
+}
+
+// ---- 海の底 ----
+// 砂: 横長にちぎった紙。上の縁だけが見えるよう、画面の下と左右へはみ出させる。fall は両端の下がり
+function makeSand(x0, x1, top, color, z, { fall = 0.05, ...opts } = {}) {
+  const n = 12, w = (x1 - x0) * W / unit, h = (1.06 - top) * H / unit, k = rand(0, TAU);
+  const dip = (i) => 0.018 * Math.sin(i * 0.9 + k) + fall * (2 * i / n - 1) ** 2;
+  const edge = Array.from({ length: n + 1 }, (_, i) => [w * i / n, dip(i)]);
+  const sand = makeStill([new Piece([...edge, [w, h], [0, h]], color, opts)], x0 * W, top * H, z);
+  sand.topAt = (x) => top * H + dip(n * (x / W - x0) / (x1 - x0)) * unit;   // 横の位置 x での砂の高さ
+  return sand;
+}
+
+// 枝分かれした枝 1 枚の輪郭: 根元 (x, y) から向き a へ伸び、先で forks 回まで二股に分かれる。左側を上り、先を回って右側を下りる
+function branchOutline(x, y, a, length, width, forks, root = true) {
+  const bend = rand(-0.12, 0.12), dx = Math.sin(a), dy = -Math.cos(a);
+  const mx = x + dx * length * 0.5 + dy * bend * length, my = y + dy * length * 0.5 - dx * bend * length;
+  const tx = x + dx * length, ty = y + dy * length, w = width / 2;
+  // 分かれた枝の根元の角は入れない。親の紙の内側に入り、そこにも白い縁が付くため
+  const side = (s) => [...(root ? [[x + s * dy * w, y - s * dx * w]] : []), [mx + s * dy * w * 0.92, my - s * dx * w * 0.92], [tx + s * dy * w * 0.88, ty - s * dx * w * 0.88]];
+  const left = side(1), right = side(-1).reverse();
+  let tip;
+  if (forks > 0) {
+    const open = rand(0.36, 0.5), k = rand(0.62, 0.8);
+    tip = [
+      ...branchOutline(tx, ty, a - open, length * k, width * 0.84, forks - 1, false),
+      [tx + dx * width * 0.75, ty + dy * width * 0.75],   // 又
+      ...branchOutline(tx, ty, a + open * rand(0.7, 1), length * (1.42 - k), width * 0.84, forks - 1, false),
+    ];
+  } else {
+    tip = [-0.6, 0, 0.6].map((t) => [tx + Math.sin(a + t) * w, ty - Math.cos(a + t) * w]);   // 先は丸める
+  }
+  return [...left, ...tip, ...right];
+}
+
+const CORAL_RED = [PAPER.red, PAPER.orange, [226, 86, 60]];
+// 枝の珊瑚（size は高さ）: 細く枝分かれした枝を扇に開いて重ねる。奥の外側から手前の内側へ重ねる
+function makeBranchCoral(x, y, size, colors, z, shade) {
+  const shapes = [-0.72, 0.7, -0.34, 0.38, 0.02].map((lean) => branchOutline(lean * 0.16, 0, lean + rand(-0.06, 0.06), 0.42 - 0.08 * Math.abs(lean), 0.15, 2));
+  const height = -Math.min(...shapes.flat().map((q) => q[1]));   // 枝ぶりによらず、株の高さを size に揃える
+  // 細い紙に標準の白い縁を付けると、分かれ目が白く固まるので細くする
+  return makeStill(shapes.map((shape, i) => new Piece(shape, colors[i % colors.length], { length: size / height, order: i + 1, rim: 0.45, shade })), x, y, z);
+}
+
+// テーブル珊瑚: 太い柄の上に、平たく広い皿を 2 段重ねる。皿の上の面は明るい紙にする。colors は [上の面, 皿の裏, 柄]
+function makeTableCoral(x, y, size, [top, under, stalk], z) {
+  const dish = (w, u, v, foot) => [[u - w, v], [u + w, v], [u + w * 0.72, v + 0.09], [u + 0.09, v + 0.16], [u + 0.08, v + foot], [u - 0.08, v + foot], [u - 0.09, v + 0.16], [u - w * 0.72, v + 0.09]];
+  const parts = [
+    [[[-0.11, -0.3], [0.11, -0.3], [0.17, 0.03], [-0.17, 0.03]], stalk],
+    [dish(0.5, 0, -0.38, 0.17), under],
+    [ellipse(0.52, 0.065, 0, -0.39), top],
+    [dish(0.3, 0.1, -0.62, 0.24), under],
+    [ellipse(0.32, 0.055, 0.1, -0.63), top],
+  ];
+  return makeStill(parts.map(([shape, color], i) => new Piece(shape, color, { length: size, order: i + 1 })), x, y, z);
+}
+
+// 海藻: 幅の広い帯。曲がり方の違う 3 枚を差し替え、根元の角度を置き直す
+// still なら 1 枚だけ作り、置いたまま動かさない（セロハンの後ろの海藻）
+class Weed extends Thing {
+  constructor(x, y, size, colors, z, still = false) {
+    super();
+    if (still) this.every = 0;
+    this.x = x; this.y = y; this.z = z;
+    this.ribbons = [-0.13, 0.12, 0].map((dx, i) => {
+      const length = [0.8, 0.88, 1][i];
+      const torn = sameTear(UP + rand(-0.8, 0.8));
+      const sheets = (still ? [0.03] : [-0.02, 0.03, 0.08]).map((bend) => new Piece(this.ribbon(length, 0.17, bend), colors[i], { x: dx, length: size, order: i + 1, ...torn }));
+      return { sheets, lean: dx * 1.3, phase: randInt(SWING[3].length * WEED_HOLD), jitter: 0 };
+    });
+    this.parts = this.ribbons.flatMap((r) => r.sheets);
+    this.age = 0;
+  }
+  ribbon(length, width, bend) {
+    const left = [], right = [], n = 12;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = bend * t * t + 0.045 * Math.sin(t * 7), w = width * 0.5 * Math.sin(Math.PI * (0.22 + 0.7 * t)) ** 0.6;
+      left.push([x - w, -length * t]);
+      right.unshift([x + w, -length * t]);
+    }
+    return [...left, ...right];
+  }
+  step() { this.age++; }
+  place() {
+    for (const r of this.ribbons) {
+      // 帯ごとに時機がずれるので、1 株が一度に動かない
+      const t = this.age + r.phase, held = t - t % SLOW_STEP;
+      if (t === held) r.jitter = wobble(JITTER_ANGLE * 0.2);
+      const local = r.lean + WEED_SWAY * Math.sin(held / (SWING[3].length * WEED_HOLD) * TAU) + r.jitter;
+      placeSheets(r.sheets, WEED_HOLD, held, this.x, this.y, { local, z: this.z });
+    }
+  }
+}
+
+// カニ: 忘れた頃に、少しだけ横へ動く
+class Crab extends Thing {
+  constructor(parts, x, y, z, slide) {
+    super(parts);
+    this.x = this.home = x; this.y = y; this.z = z; this.slide = slide;
+    this.wait = rand(5, 15) * FPS; this.left = 0;
+  }
+  step() {
+    if (this.left > 0) {
+      this.left--;
+      this.x += this.vx;
+      if (this.left === 0) this.wait = rand(30, 90) * FPS;
+    } else if (--this.wait <= 0) {
+      this.left = 20;
+      this.vx = (this.x > this.home ? -1 : 1) * this.slide * unit / this.left;
+    }
+  }
+  place() {
+    const s = this.left > 0 ? 1 : 0;   // 止まっている間は、ぶれも付けない
+    for (const p of this.parts) p.place(this.x + s * wobble(JITTER_POS) * unit, this.y, { angle: s * wobble(JITTER_ANGLE), z: this.z });
+  }
+}
+
+function makeCrab(x, y, z) {
+  const { red, orange, black } = PAPER;
+  const claw = (s) => [[0, 0], [0.1, -0.1], [0.14, -0.26], [0.32, -0.36], [0.24, -0.2], [0.4, -0.22], [0.34, -0.04], [0.16, 0.06]].map(([u, v]) => [s * (u + 0.36), v - 0.06]);
+  const legs = [[-0.62, 0.28], [-0.5, 0], [0.5, 0], [0.62, 0.28], [0.44, 0.2], [0.36, 0.34], [0.2, 0.24], [-0.2, 0.24], [-0.36, 0.34], [-0.44, 0.2]];
+  const dot = (s) => [ellipse(0.055, 0.06, s * 0.13, -0.16), black, 5, { outer: false, rim: 0.5, fuzz: 0.4 }];   // 目
+  return new Crab(pieces({ length: 0.15 }, [
+    [legs, orange, 1], [claw(1), orange, 2], [claw(-1).reverse(), orange, 2], [ellipse(0.42, 0.27), red, 3], dot(1), dot(-1),
+  ]), x, y, z, 0.06);
+}
+
+function makeStarfish(x, y, z) {
+  const star = Array.from({ length: 40 }, (_, i) => { const a = i / 40 * TAU, r = 0.36 + 0.17 * Math.cos(5 * a + 0.6); return [Math.cos(a) * r, Math.sin(a) * r * 0.85]; });
+  return makeStill([new Piece(star, PAPER.apricot, { length: 0.12 })], x, y, z);
+}
+
+// ---- 魚 ----
+// 形は体の長さを 1 とし、右を向く
+const tapered = (rx, ry, thin) => ellipse(rx, ry).map(([x, y]) => [x, y * (x < 0 ? 1 - thin * (x / rx) ** 2 : 1)]);   // 頭が丸く、尾の付け根へ細くなる体
+const BODY = tapered(0.5, 0.31, 0.75), ROUND_BODY = tapered(0.47, 0.41, 0.7);
+// 帯: 頭のすぐ後ろ（エラの位置）に置く細い 1 枚
+const STRIPE = [[0.03, -0.255], [0.115, -0.255], [0.15, 0], [0.115, 0.25], [0.03, 0.25], [0.065, 0]];
+const ROUND_STRIPE = STRIPE.map(([x, y]) => [x, y * 1.3]);
+// 胸ビレ: 付け根（原点）が狭く、後ろが広い台形
+const FIN = [[0.03, -0.035], [0.03, 0.045], [-0.19, 0.14], [-0.2, -0.06]];
+// 尾: 振りの違う 4 枚。spread は開き、reach は長さ、bend は先の上下のずれ
+const TAILS = [[1, 1, -0.03], [0.93, 0.9, -0.01], [0.84, 0.74, 0.015], [0.74, 0.58, 0.035]].map(([spread, reach, bend]) => [
+  [0.05, -0.06], [0.05, 0.06], [-0.15 * reach, 0.17 * spread + bend], [-0.32 * reach, 0.25 * spread + bend],
+  [-0.24 * reach, bend], [-0.32 * reach, -0.25 * spread + bend], [-0.15 * reach, -0.17 * spread + bend],
+]);
+// 小魚: 体と尾で 1 枚
+const SMALL = [[-0.5, -0.17], [-0.3, -0.05], [-0.1, -0.17], [0.15, -0.21], [0.38, -0.14], [0.5, 0], [0.38, 0.14], [0.15, 0.2], [-0.1, 0.16], [-0.3, 0.05], [-0.5, 0.17], [-0.42, 0]];
+// 銀の小魚（Twilight）: イワシのように少し長い体と、二股の尾
+const SARDINE = [[-0.5, -0.13], [-0.36, -0.035], [-0.15, -0.105], [0.12, -0.14], [0.35, -0.105], [0.5, 0.005], [0.36, 0.1], [0.12, 0.135], [-0.15, 0.1], [-0.36, 0.035], [-0.5, 0.13], [-0.43, 0]];
+
+// Sunlight の魚の部品: 体、帯、胸ビレ、目
+const reefParts = (body, stripe, [bodyColor, stripeColor, finColor]) => [
+  [body, bodyColor, 2], [stripe, stripeColor, 3, DETAIL], [FIN, finColor, 4, { y: 0.06, outer: false, rim: 0.7 }], ...eye(0.3, -0.06, 0.075),
+];
+// 魚の種類。parts は尾を除く部品（pieces の一覧）、tailColor は尾の色。奥（セロハンの下）では赤が濁るので、under は明るい色の魚だけに付ける
+// 省ける項目: tails と tailX は尾の形と位置、pace は速さの倍率、shade は明かりの外での影の色（Midnight）
+const FISH_KINDS = [
+  { parts: reefParts(BODY, STRIPE, [PAPER.red, PAPER.yellow, [240, 130, 74]]), tailColor: PAPER.orange, length: FISH_LENGTH },
+  { parts: reefParts(ROUND_BODY, ROUND_STRIPE, [PAPER.pink, [252, 236, 214], PAPER.rose]), tailColor: PAPER.rose, length: FISH_LENGTH * 0.85, under: true },
+  { parts: reefParts(BODY, STRIPE, [PAPER.amber, [250, 244, 230], PAPER.apricot]), tailColor: PAPER.apricot, length: FISH_LENGTH * 0.9 },
+  { parts: reefParts(ROUND_BODY, ROUND_STRIPE, [PAPER.leaf, PAPER.yellow, PAPER.green]), tailColor: PAPER.green, length: FISH_LENGTH * 0.8 },
+  { parts: reefParts(BODY, STRIPE, [PAPER.pink, PAPER.yellow, PAPER.rose]), tailColor: PAPER.rose, length: FISH_LENGTH * 0.85, under: true },
+];
+// キンメダイ: 赤い体と、金色の大きな目
+const ALFONSINO = [
+  [[[-0.3, -0.18], [-0.2, -0.38], [0.02, -0.43], [0.14, -0.31], [0.1, -0.22]], [236, 96, 72], 1],   // 背びれ
+  [tapered(0.48, 0.32, 0.75), [212, 46, 50], 2],
+  [FIN, [236, 96, 72], 4, { x: -0.02, y: 0.06, outer: false, rim: 0.7 }],
+  [ellipse(0.13, 0.13, 0.26, -0.06), [248, 200, 72], 4, DETAIL],
+  [ellipse(0.072, 0.072, 0.275, -0.055), PAPER.black, 5, { outer: false, rim: 0, fuzz: 0.4 }],
+];
+// シーラカンス: 青い体に白い斑点。手足のような、柄のある丸いひれ
+const paddle = (x, y, a, size) => [[0, -0.17], [0.4, -0.2], [0.68, -0.36], [1, -0.2], [1, 0.2], [0.68, 0.36], [0.4, 0.2], [0, 0.17]]
+  .map(([u, v]) => [x + (u * Math.cos(a) - v * Math.sin(a)) * size, y + (u * Math.sin(a) + v * Math.cos(a)) * size]);
+const COELACANTH = [
+  ...[[0.12, -0.15, -1.95, 0.2], [-0.25, -0.12, -2.25, 0.19], [-0.03, 0.15, 1.95, 0.21], [-0.31, 0.1, 2.35, 0.18]].map((q) => [paddle(...q), [50, 92, 156], 1]),
+  [[[-0.49, -0.1], [-0.25, -0.17], [0.05, -0.2], [0.34, -0.17], [0.5, -0.09], [0.57, 0.01], [0.52, 0.09], [0.36, 0.16], [0.05, 0.2], [-0.25, 0.17], [-0.49, 0.1]], [70, 124, 190], 2],
+  ...[[0.13, -0.09, 0.042], [-0.07, -0.02, 0.05], [-0.27, -0.07, 0.036], [-0.25, 0.06, 0.042], [0.04, 0.1, 0.036]].map(([x, y, r]) => [ellipse(r * 1.15, r, x, y), [204, 220, 228], 3, DETAIL]),
+  [paddle(0.25, 0.07, 2.25, 0.23), [50, 92, 156], 4, { outer: false, rim: 0.7 }],
+  ...eye(0.41, -0.05, 0.052),
+];
+// シーラカンスとチョウチンアンコウの尾: 丸い扇。TAILS と同じく、振りの違う 4 枚
+const FAN_TAILS = [[1, 1, -0.02], [0.93, 0.92, -0.01], [0.85, 0.8, 0.01], [0.77, 0.68, 0.025]].map(([spread, reach, bend]) => [
+  [0.05, -0.09], [0.05, 0.09], [-0.08 * reach, 0.18 * spread + bend], [-0.2 * reach, 0.19 * spread + bend], [-0.27 * reach, 0.08 * spread + bend],
+  [-0.35 * reach, bend], [-0.27 * reach, -0.08 * spread + bend], [-0.2 * reach, -0.19 * spread + bend], [-0.08 * reach, -0.18 * spread + bend],
+]);
+const DEEP_KINDS = [
+  { parts: ALFONSINO, length: FISH_LENGTH, tailColor: [226, 72, 60], pace: 0.45, shade: [44, 32, 92] },
+  { parts: COELACANTH, length: FISH_LENGTH * 1.4, tailColor: [50, 92, 156], tails: FAN_TAILS, tailX: -0.47, pace: 0.35, shade: [24, 32, 88] },
+];
+
+// 画面を横切る物。画面を出たら、しばらくして左右どちらかから入り直す
+class Swimmer extends Thing {
+  // margin は画面の外に隠れる距離、waits は入り直すまでの秒数の範囲、lanes は進む高さの範囲（画面の高さに対する割合）、speed は 1 秒に進む長さ、steady はぶれの倍率
+  // reach・avoid・clear は小魚がよける範囲（体の軸の前後の長さ、よけ始める距離、よける幅）
+  constructor({ margin, waits = [0, 0], steady = 1, ...opts }) {
+    super();
+    Object.assign(this, { margin: margin * unit, waits, steady, ...opts, wait: 0, age: 0 });
+    this.parked = false;   // 画面の外で、呼ばれるまで休んでいる
+  }
+  enter() {
+    this.dir = randSign();
+    this.x = this.dir > 0 ? -this.margin : W + this.margin;
+    this.y = randIn(this.lanes) * H;
+  }
+  park() { this.parked = true; this.enter(); }
+  release() { this.parked = false; this.wait = 0; }
+  get present() { return !this.parked && this.wait <= 0; }   // 画面を通っている間だけ、小魚がよける
+  pace() { return 1; }   // 速さの倍率
+  // 1 コマ進める。画面の外で待っているなら false を返す
+  step() {
+    if (this.parked || (this.wait > 0 && this.wait-- > 0)) return false;
+    this.age++;
+    this.x += this.dir * this.speed / FPS * this.pace() * unit;
+    if (this.dir > 0 ? this.x > W + this.margin : this.x < -this.margin) {
+      this.wait = randIn(this.waits) * FPS;
+      this.parked = this.population?.hasExtra(this);
+      this.enter();
+    }
+    return true;
+  }
+  // 紙片を置く位置と置き方。bob は上下に揺れる幅、tilt は傾きの幅 (rad)、rate は 1 コマに進む揺れの位相 (rad)
+  pose(bob, tilt, rate) {
+    const sway = this.age * rate, j = (s) => wobble(s) * this.steady;
+    const x = this.x + j(JITTER_POS) * unit, y = this.y + (bob * Math.sin(sway) + j(JITTER_POS)) * unit;
+    return [x, y, { angle: tilt * Math.cos(sway) + j(JITTER_ANGLE), dir: this.dir, z: this.z }];
+  }
+}
+
+class Fish extends Swimmer {
+  // lane は泳ぐ高さ（画面の高さに対する割合）、z はセロハンの上にいるときの描く順（下では、小数の部分だけを使って魚どうしの順を分ける）
+  constructor({ parts, tailColor, length, under = false, tails = TAILS, tailX = -0.43, pace = 1, shade }, lane, z) {
+    super({ margin: length, waits: FISH_WAIT, lanes: [lane - 0.04, lane + 0.04], speed: FISH_SPEED * pace, z, canGoUnder: under });
+    this.tails = pieces({ length, shade, x: tailX }, tails.map((t) => [t, tailColor, 1]));
+    this.body = pieces({ length, shade }, parts);
+    this.parts = [...this.tails, ...this.body];
+    this.speed *= rand(0.75, 1);
+    this.age = randInt(200);
+    this.enter();
+    this.x = rand(0.1, 0.9) * W;   // 初めは画面の中に置く
+  }
+  enter() {
+    super.enter();
+    this.above = !this.canGoUnder || randInt(2) === 0;
+  }
+  get present() { return this.above; }   // セロハンの下にいる魚は、小魚がよけない
+  beat() { return this.age / (SWING[4].length * TAIL_HOLD) * TAU; }
+  pace() { return 1 + 0.45 * Math.sin(this.beat()); }   // 尾の振りに合わせて増減する
+  place() {
+    const [x, y, at] = this.pose(0.022, 0.05, 0.05);
+    at.angle += 0.02 * Math.sin(this.beat());
+    at.mount = this.above ? FLOATING : PRESSED;
+    if (!this.above) at.z = Z.backFish + this.z % 1;
+    placeSheets(this.tails, TAIL_HOLD, this.age, x, y, { ...at, local: wobble(JITTER_ANGLE * 2) });
+    for (const p of this.body) p.place(x, y, at);
+  }
+}
+
+// 小魚の群れ: ゆっくり同じ向きへ進み、大きな物が近づくと早めに道を空ける
+class School extends Swimmer {
+  // big はよける相手、pickZ は描く順を選ぶ関数（画面に入るたびに呼ぶ）、spread は小魚の間隔の倍率、shape と length は小魚の形と長さ
+  constructor(big, lanes, { pickZ, colors, speed = SCHOOL_SPEED, spread = 1, mount = FLOATING, shade, shape = SMALL, length = SMALL_LENGTH }) {
+    super({ margin: 0.3 * spread, waits: SCHOOL_WAIT, lanes, speed, big, pickZ, spread, mount });
+    this.members = Array.from({ length: SCHOOL_SIZE[1] }, (_, i) => ({
+      piece: new Piece(shape, colors[i % colors.length], { length: length * rand(0.9, 1.1), rim: 0.8, shade }),
+      phase: rand(0, TAU),
+    }));
+    this.parts = this.members.map((m) => m.piece);
+    this.enter();
+    this.x = rand(0.2, 0.8) * W;   // 初めは画面の中に置く
+  }
+  enter() {
+    super.enter();
+    this.z = this.pickZ();
+    this.size = randIntIn(SCHOOL_SIZE);
+    const rows = Math.ceil(this.size / 3);
+    this.members.forEach((m, i) => {
+      // 互いに重ならないよう、段をずらして並べる
+      const row = Math.floor(i / 3);
+      m.u = (((i % 3) - 1) * 0.125 + (row % 2) * 0.06 + rand(-0.015, 0.015)) * this.spread;
+      m.v = ((row - (rows - 1) / 2) * 0.075 + rand(-0.012, 0.012)) * this.spread;
+      m.away = [0, 0];   // 大きな物をよけているずれ
+    });
+  }
+  step() {
+    if (!super.step()) return;
+    for (const m of this.members) {
+      const x = this.x + m.u * unit, y = this.y + m.v * unit;
+      const push = [0, 0];
+      for (const f of this.big) {
+        if (!f.present) continue;
+        // 体の軸（向き heading、中心から前後に reach）からの距離で測り、軸と直角によける
+        const { heading = 0, reach = 0, avoid = SCHOOL_AVOID, clear = 0.13 } = f;
+        const c = Math.cos(heading), n = Math.sin(heading), dx = (x - f.x) / unit, dy = (y - f.y) / unit;
+        const along = dx * c + dy * n, side = dy * c - dx * n;
+        const d = Math.hypot(along - clamp(along, -reach, reach), side);
+        if (d >= avoid) continue;
+        const shift = (side < 0 ? -1 : 1) * clear * (1 - d / avoid);
+        push[0] -= shift * n; push[1] += shift * c;
+      }
+      m.away = m.away.map((v, i) => v + (push[i] - v) * 0.05);
+    }
+  }
+  place() {
+    this.members.forEach((m, i) => {
+      const sway = 0.014 * Math.sin(this.age * 0.07 + m.phase);
+      m.piece.place(this.x + (m.u + 0.4 * sway + m.away[0] + wobble(JITTER_POS)) * unit, this.y + (m.v + sway + m.away[1] + wobble(JITTER_POS)) * unit,
+        { angle: 0.12 * Math.cos(this.age * 0.07 + m.phase) + wobble(JITTER_ANGLE * 1.5), dir: this.dir, z: this.z, mount: this.mount, visible: i < this.size });
+    });
+  }
+}
+
+// いつもいる魚の数を決める。減らしたときは、画面を出ていったものから順に休ませ、増やしたときは、休んでいるものを画面の外から入れる
+class Population extends Thing {
+  // groups は [物の一覧, 魚の数からその中で出す数を求める関数] の一覧
+  constructor(groups) {
+    super();
+    this.groups = groups.map(([members, share]) => ({ share, members: members.map((m) => [Math.random(), m]).sort((a, b) => a[0] - b[0]).map(([, m]) => m) }));   // どれが出るかはランダム
+    for (const g of this.groups) for (const m of g.members) m.population = this;
+    this.setCount(SCENES[sceneIndex].fish[level]);
+    for (const { members, target } of this.groups) members.slice(target).forEach((m) => m.park());   // 初めの数は、画面の中に置いておく
+  }
+  setCount(count) {
+    for (const g of this.groups) {
+      const { members } = g, target = g.target = g.share(count);
+      for (const m of members) {
+        if (m.parked && members.filter((o) => !o.parked).length < target) m.release();
+      }
+    }
+  }
+  hasExtra(member) {
+    const { members, target } = this.groups.find((g) => g.members.includes(member));
+    return members.filter((m) => !m.parked).length > target;
+  }
+}
+
+// 画面に 1 つずつ通す物を、交代で呼ぶ。members の先頭は初めから画面にいる
+class Rota extends Thing {
+  constructor(members, waits) {
+    super();
+    Object.assign(this, { members, waits, next: 1 });
+    for (const m of members) m.population = this;
+    members.slice(1).forEach((m) => m.park());
+    this.wait = randIn(waits) * FPS;
+  }
+  hasExtra() { return true; }   // 画面を出たら、呼ばれるまで休む
+  ready() { return true; }      // 次を呼ぶまでの時間を数え始めてよいか
+  call() {
+    const m = this.members[this.next];
+    m.release();
+    this.next = (this.next + 1) % this.members.length;
+    return m;
+  }
+  step() {
+    if (this.members.some((m) => !m.parked) || !this.ready() || --this.wait > 0) return;
+    this.call();
+    this.wait = randIn(this.waits) * FPS;
+  }
+}
+
+// ---- マッコウクジラ ----
+// 形は体の長さを 1 とし、右を向く。胴は体の中心が原点、尾の付け根 2 節と尾びれは、それぞれの関節が原点
+const DIVER = {
+  head: [[0.14, -0.125], [0.3, -0.137], [0.44, -0.135], [0.49, -0.11], [0.5, -0.03], [0.49, 0.045], [0.45, 0.078], [0.3, 0.08], [0.16, 0.09], [0.12, 0]],
+  // 尾びれまで含めた全身の輪郭。遠くの影に使う
+  outline: [
+    [-0.42, -0.026], [-0.36, -0.03], [-0.3, -0.042], [-0.21, -0.064], [-0.13, -0.092], [-0.06, -0.126], [-0.01, -0.118], [0.1, -0.122], [0.2, -0.125], [0.3, -0.137],
+    [0.44, -0.135], [0.49, -0.11], [0.5, -0.03], [0.49, 0.045], [0.45, 0.085], [0.42, 0.112], [0.3, 0.12], [0.17, 0.128], [0.1, 0.185], [0.055, 0.175],
+    [0.06, 0.128], [-0.05, 0.116], [-0.17, 0.08], [-0.21, 0.055], [-0.3, 0.034], [-0.36, 0.024], [-0.42, 0.026],
+    [-0.45, 0.055], [-0.51, 0.11], [-0.55, 0.115], [-0.532, 0.082], [-0.508, 0.078], [-0.52, 0.05], [-0.495, 0], [-0.52, -0.05], [-0.555, -0.12], [-0.515, -0.115], [-0.45, -0.055],
+  ],
+  jaw: [[0.16, 0.06], [0.3, 0.068], [0.43, 0.082], [0.445, 0.098], [0.42, 0.112], [0.3, 0.12], [0.18, 0.124]],
+  torso: [[-0.17, -0.075], [-0.1, -0.1], [-0.06, -0.126], [-0.01, -0.118], [0.1, -0.122], [0.2, -0.125], [0.22, 0.1], [0.1, 0.115], [-0.06, 0.102], [-0.17, 0.065]],
+  belly: [[-0.18, 0.048], [-0.06, 0.054], [0.1, 0.054], [0.24, 0.066], [0.22, 0.115], [0.1, 0.13], [-0.05, 0.116], [-0.17, 0.08]],
+  flipper: [[0.11, 0.04], [0.19, 0.05], [0.165, 0.12], [0.1, 0.185], [0.055, 0.175], [0.08, 0.1]],
+  // 傷: 両端の細い、ゆるく曲がった 1 本
+  scar: [[0.29, -0.066], [0.33, -0.062], [0.37, -0.044], [0.4, -0.014], [0.418, 0.024], [0.392, -0.004], [0.36, -0.028], [0.325, -0.046]],
+  stem: [[0.05, -0.088], [0.05, 0.078], [-0.08, 0.052], [-0.17, 0.034], [-0.17, -0.042], [-0.08, -0.064]],
+  stalk: [[0.035, -0.044], [0.035, 0.038], [-0.08, 0.024], [-0.15, 0.019], [-0.15, -0.021], [-0.08, -0.03]],
+  // 尾びれ。下側の縁に欠けがある
+  fluke: [[0.025, -0.014], [0.025, 0.014], [-0.03, 0.055], [-0.09, 0.11], [-0.13, 0.115], [-0.112, 0.082], [-0.088, 0.078], [-0.1, 0.05], [-0.075, 0], [-0.1, -0.05], [-0.135, -0.12], [-0.095, -0.115], [-0.03, -0.055]],
+};
+// 隣り合う紙の色を近づけ、継ぎはぎに見せない
+const DIVER_COLORS = { navy: [36, 50, 92], indigo: [46, 66, 112], blue: [54, 74, 118], gray: [122, 134, 154], silver: [176, 184, 194] };
+// 頭から胸びれまでの部品。scar は傷の色と設定、pale は腹と下あごの、明かりの外での影の色
+const trunkParts = (scar, pale) => {
+  const { navy, indigo, blue, gray, silver } = DIVER_COLORS;
+  return [
+    [DIVER.torso, blue, 5], [DIVER.belly, gray, 6, { outer: false, ...pale }], [DIVER.jaw, silver, 7, pale], [DIVER.head, indigo, 8],
+    [DIVER.scar, scar.color, 9, { outer: false, ...scar.opts }], ...eye(0.19, 0.038, 0.018, 11), [DIVER.flipper, navy, 13],
+  ];
+};
+
+// ときどき現れて通り過ぎるクジラ（全シーンの元）。first は最初に現れるまで、time は通る時間、interval は次に現れるまでの秒数
+class Whale extends Thing {
+  constructor(first, time, interval) {
+    super();
+    Object.assign(this, { time, interval, age: 0 });
+    this.wait = randIn(chased ? CHASE_WAIT : first) * FPS;
+  }
+  get present() { return this.wait <= 0; }
+  get progress() { return this.age / (this.time * FPS); }   // 通る時間のうち、過ぎた割合
+  step() {
+    if (this.wait > 0) this.wait--;
+    else if (++this.age > this.time * FPS) { this.age = 0; this.wait = randIn(this.interval) * FPS; }
+  }
+}
+
+// 左上の薄紙の奥から、紙を 1 枚ずつくぐって近づきながら斜めに潜り、右下でまた奥へ薄れる
+class DivingWhale extends Whale {
+  constructor() {
+    super(DIVE_FIRST, DIVE_TIME, DIVE_INTERVAL);
+    const wide = W >= H, { navy, indigo, blue } = DIVER_COLORS;
+    this.size = wide ? DIVE_LENGTH.wide * W : DIVE_LENGTH.tall * H;
+    const length = this.size / unit;
+    this.parts = pieces({ length, rim: 0.55 }, [
+      ...trunkParts({ color: [232, 234, 230], opts: { rim: 0.3, fuzz: 0.6 } }),
+      [DIVER.stem, indigo, 4], [DIVER.stalk, blue, 3], [DIVER.fluke, navy, 1],
+    ]);
+    // 小魚がよける範囲。近づく前から道を空けさせる
+    this.reach = 0.4 * length; this.avoid = 0.6; this.clear = 0.4;
+    const r = 0.56 * this.size;
+    this.from = wide ? [-r, 0.12 * H] : [0.12 * W, -r];
+    this.to = wide ? [W + r, 0.9 * H] : [0.88 * W, H + r];
+    [this.x, this.y] = this.from;
+    this.heading = Math.atan2(this.to[1] - this.from[1], this.to[0] - this.from[0]);
+  }
+  place() {
+    const t = this.progress, [near, far] = DIVE_NEAR;
+    const depth = t < near ? 1 - t / near : t > far ? (t - far) / (1 - far) : 0;   // 0 = いちばん手前、1 = いちばん奥
+    const at = { z: behindTissues(Math.ceil(depth * TISSUES.length)), visible: this.present };
+    const beat = this.age / STROKE_FRAMES * TAU, j = (s) => wobble(s) * 0.4;
+    const x = this.x = this.from[0] + (this.to[0] - this.from[0]) * t + j(JITTER_POS) * unit;
+    const y = this.y = this.from[1] + (this.to[1] - this.from[1]) * t + (0.008 * Math.sin(beat) + j(JITTER_POS)) * unit;
+    let jx = x, jy = y, angle = this.heading + 0.018 * Math.sin(beat + 0.8) + j(JITTER_ANGLE);
+    const trunk = this.parts.slice(0, -3), tail = this.parts.slice(-3);
+    for (const p of trunk) p.place(x, y, { ...at, angle });
+    // 尾: 付け根から先へ、少しずつ遅れて曲がる。[前の関節からの距離, 振れ幅 (rad), 遅れ (rad)]
+    [[-0.13, 0.05, 0.5], [-0.15, 0.09, 1.1], [-0.135, 0.16, 1.8]].forEach(([dx, swing, lag], i) => {
+      jx += Math.cos(angle) * dx * this.size; jy += Math.sin(angle) * dx * this.size;
+      angle += swing * Math.sin(beat - lag);
+      tail[i].place(jx, jy, { ...at, angle });
+    });
+  }
+}
+
+// ---- クジラの影 ----
+// 珊瑚の向こうの遠くで、尾を上げてゆっくり沈み、奥の砂の陰に消える
+// 半透明なので、部品を重ねるとつなぎ目が透ける。全身の輪郭をなぞった 1 枚にし、尾も動かさない
+class FarWhale extends Whale {
+  constructor() {
+    super(WHALE_FIRST, WHALE_TIME, WHALE_INTERVAL);
+    this.x0 = 0;
+    this.parts = pieces({ length: WHALE_LENGTH, opacity: 0.6 }, [
+      [DIVER.outline, [58, 86, 128], 1, { rim: 0.4 }],
+      // 傷。縮めたままでは細くて見えないので、太らせる
+      [DIVER.scar.map(([x, y]) => [0.37 + (x - 0.37) * 1.4, -0.032 + (y + 0.032) * 1.8]), [206, 222, 232], 2, { outer: false, rim: 0, fuzz: 0.3 }],
+    ]);
+  }
+  step() {
+    super.step();
+    if (this.age === 1) this.x0 = rand(0.3, 0.6) * W;   // 現れる場所は毎回変える
+  }
+  place() {
+    const t = this.progress;
+    const fade = Math.min(1, Math.ceil(t * 24) / 4);   // 数段に区切って濃くする
+    const at = { angle: 0.2 + 0.75 * t + wobble(JITTER_ANGLE * 0.3), z: Z.whale, fade, visible: this.present };
+    for (const p of this.parts) p.place(this.x0 + 0.3 * t * unit, (0.56 + 0.50 * t * t) * H, at);
+  }
+}
+
+// ---- マンタ ----
+// 斜め上から見た形。ひれの端から端までを 1 とし、右を向く。k は差し替える紙の番号で、大きいほどひれを下げて縮める
+function mantaShape(k) {
+  const half = [[0.255, 0], [0.24, 0.07], [0.2, 0.1], [0.12, 0.22], [0, 0.4], [-0.1, 0.5], [-0.12, 0.42], [-0.1, 0.28], [-0.13, 0.14], [-0.21, 0.05]];
+  const wing = (span) => ([x, y]) => {
+    const out = Math.max(0, y - 0.1);   // 胴から外へ出ている長さ
+    return [x - 0.5 * k * out * out, y - out * (1 - span)];
+  };
+  const near = half.map(wing(1 - 0.12 * k)), far = half.slice(1).map(wing(0.84 - 0.12 * k)).map(([x, y]) => [x, -y]);
+  return [...near, ...far.reverse()];
+}
+const MANTA_HORN = [[0.2, 0.045], [0.29, 0.04], [0.345, 0.062], [0.34, 0.085], [0.28, 0.088], [0.2, 0.1]];   // 頭の先の、角のようなひれ
+const MANTA_MARK = [[0.15, 0.03], [0.165, 0.075], [0.1, 0.17], [0.05, 0.2], [0.07, 0.11], [0.11, 0.05]];     // 肩の白い模様
+const MANTA_TAIL = [[-0.17, -0.016], [-0.17, 0.016], [-0.4, 0.012], [-0.56, 0.022], [-0.4, -0.004]];
+
+// 薄紙の間を、ひれをゆっくりあおいで横切る
+class Manta extends Swimmer {
+  constructor() {
+    super({ margin: 0.65 * MANTA_SPAN, lanes: [0.5, 0.7], speed: MANTA_SPEED, steady: 0.6, z: behindTissues(1) + 0.2, reach: 0.2 * MANTA_SPAN, avoid: 0.4, clear: 0.2 });
+    const base = { length: MANTA_SPAN, rim: 0.6 }, back = [48, 70, 108], white = [214, 224, 228], mark = { outer: false, rim: 0.3, fuzz: 0.5 };
+    this.wings = pieces({ ...base, ...sameTear() }, [0, 1, 2, 3].map((k) => [mantaShape(k), back, 3]));
+    this.body = pieces(base, [
+      [MANTA_TAIL, back, 1, { rim: 0.3, fuzz: 0.4 }], [MANTA_HORN, back, 2], [flipped(MANTA_HORN), back, 2],
+      [MANTA_MARK, white, 4, mark], [flipped(MANTA_MARK), white, 4, mark],
+    ]);
+    this.parts = [...this.wings, ...this.body];
+    this.enter();
+  }
+  enter() {
+    super.enter();
+    this.y0 = this.y;
+    this.slope = rand(-0.1, 0.1);
+  }
+  step() {
+    super.step();
+    this.y = this.y0 + this.dir * (this.x - W / 2) * this.slope;
+  }
+  place() {
+    const [x, y, at] = this.pose(0.012, 0, TAU / (SWING[4].length * MANTA_HOLD));   // 上下の揺れは、ひれの動きに合わせる
+    at.angle += this.slope;
+    placeSheets(this.wings, MANTA_HOLD, this.age, x, y, at);
+    for (const p of this.body) p.place(x, y, at);
+  }
+}
+
+// ---- マンボウ ----
+// 形は体の長さを 1 とし、右を向く。丸い体の後ろに、上下の長いひれが付く。ひれは付け根が原点
+const MOLA_BODY = [[-0.36, -0.24], [-0.2, -0.36], [0.02, -0.4], [0.24, -0.33], [0.4, -0.18], [0.47, 0.0], [0.41, 0.17], [0.25, 0.32], [0.02, 0.39], [-0.2, 0.35], [-0.36, 0.24], [-0.4, 0]];
+const MOLA_FIN = [[-0.12, 0.06], [-0.15, -0.17], [-0.13, -0.29], [-0.07, -0.34], [0.01, -0.29], [0.08, -0.15], [0.13, 0.06]];
+const MOLA_FRILL = [[-0.3, -0.28], [-0.3, 0.28], [-0.44, 0.24], [-0.47, 0.13], [-0.52, 0.06], [-0.49, 0], [-0.52, -0.06], [-0.47, -0.13], [-0.44, -0.24]];   // 尾の代わりの、波打つ縁
+
+// ほとんど漂うように横切る。上下のひれだけを、そろえてゆっくり振る
+class Mola extends Swimmer {
+  constructor() {
+    // 潜水艦と重ならない高さを通す
+    super({ margin: 0.7 * MOLA_LENGTH, lanes: [0.58, 0.68], speed: MOLA_SPEED, steady: 0.6, z: behindTissues(1) + 0.2, reach: 0.2 * MOLA_LENGTH, avoid: 0.36, clear: 0.18 });
+    const fin = [104, 124, 158];
+    this.parts = pieces({ length: MOLA_LENGTH, rim: 0.7 }, [
+      [MOLA_FIN, fin, 1, { x: -0.2, y: -0.3 }], [flipped(MOLA_FIN), fin, 1, { x: -0.2, y: 0.3 }],
+      [MOLA_FRILL, fin, 2], [MOLA_BODY, [206, 212, 214], 3],
+      [ellipse(0.075, 0.095, -0.02, 0.03), fin, 4, DETAIL],   // 小さく丸い胸びれ
+      ...eye(0.27, -0.08, 0.06),
+      [ellipse(0.035, 0.045, 0.455, 0), PAPER.pink, 4, DETAIL],   // 小さな口
+    ]);
+    this.enter();
+  }
+  place() {
+    const [x, y, at] = this.pose(0.02, 0.06, 0.025), swing = 0.17 * Math.sin(this.age / MOLA_STROKE * TAU);
+    this.parts.forEach((p, i) => p.place(x, y, { ...at, local: [swing, -swing][i] ?? 0 }));   // 先頭の 2 枚が上下のひれ
+  }
+}
+
+// クジラのいない間をつなぐ。クジラと重ならないよう、クジラが去るたびに、マンタとマンボウを交代で 1 匹だけ通す
+class Interlude extends Rota {
+  constructor(whale, members) {
+    super(members, GAP_WAIT);
+    this.whale = whale;
+    this.whaleCame = false;
+    // 初めの 1 匹は画面の中に置き、クジラが来る前に右へ去らせる
+    members[0].dir = 1;
+    members[0].x = rand(0.5, 0.65) * W;
+  }
+  ready() {
+    this.whaleCame ||= this.whale.present;
+    return this.whaleCame && !this.whale.present;
+  }
+  call() {
+    this.whaleCame = false;
+    return super.call();
+  }
+}
+
+// ---- 潜水艦 ----
+// 丸みのある、ずんぐりした艦。形は艦の長さを 1 とし、右を向く
+const SUB_HULL = [
+  [-0.4, -0.085], [-0.34, -0.135], [-0.22, -0.185], [-0.06, -0.205], [0.16, -0.205], [0.31, -0.185], [0.42, -0.125], [0.48, -0.035],
+  [0.48, 0.05], [0.42, 0.135], [0.31, 0.19], [0.16, 0.205], [-0.06, 0.205], [-0.22, 0.18], [-0.34, 0.125], [-0.4, 0.075],
+];
+const SUB_KEEL = [[-0.39, 0.085], [-0.2, 0.1], [0.2, 0.1], [0.455, 0.088], [0.42, 0.135], [0.31, 0.19], [0.16, 0.205], [-0.06, 0.205], [-0.22, 0.18], [-0.34, 0.125]];   // 艦の腹の、色の違う帯
+const SUB_TOWER = [[-0.07, -0.32], [0.12, -0.32], [0.15, -0.3], [0.18, -0.175], [-0.12, -0.175], [-0.095, -0.3]];
+const SUB_SCOPE = [[0.03, -0.42], [0.115, -0.42], [0.115, -0.385], [0.062, -0.385], [0.062, -0.29], [0.03, -0.29]];   // 潜望鏡
+const SUB_RUDDER = [[-0.48, -0.2], [-0.38, -0.185], [-0.31, -0.04], [-0.31, 0.04], [-0.38, 0.18], [-0.48, 0.19], [-0.44, 0]];   // 艦尾の舵
+const SUB_LAMP = [0.415, -0.02];   // 艦首の明かり
+const SUB_GLOW = [[0.4, -0.05], [1.95, -0.22], [1.88, 0.62], [0.4, 0.02]];   // 遠くの影から伸びる、淡いサーチライト（Twilight）
+const SUB_WINDOWS = [-0.17, 0.03, 0.23];   // 丸窓の横の位置
+
+class Submarine extends Swimmer {
+  // beam なら艦首から光を伸ばす。spots は近づいたら光を向ける所、silhouette なら遠くのかすんだ影にする
+  constructor({ z, lanes = [0.2, 0.4], speed = SUB_SPEED, beam = false, spots = [], silhouette = false }) {
+    const margin = (silhouette ? 2.1 : 0.6) * SUB_LENGTH + (beam ? BEAM_LENGTH + 0.1 : 0);   // 光だけが急に現れないよう、光ごと画面の外へ出す
+    super({ margin, waits: SUB_WAIT, lanes, speed, steady: 0.5, z, reach: 0.3 * SUB_LENGTH, avoid: 0.26, clear: 0.13, beam, spots });
+    this.every = SLOW_STEP;
+    this.aim = 0.2;   // 光の向き (rad。下が正)
+    // 遠くの影では、同じ部品の色をかすんだ青へ寄せ、縁を細くする
+    const tone = (color) => (silhouette ? [128, 164, 190].map((v, i) => v + (color[i] - v) * 0.55) : color);
+    const rim = silhouette ? 0.25 : 0.6, inner = { ...DETAIL, rim: silhouette ? 0.2 : 0.4 }, cream = [248, 238, 214];
+    this.parts = pieces({ length: SUB_LENGTH, rim }, [
+      [SUB_SCOPE, [70, 84, 110], 2, { rim: 0.4, fuzz: 0.6 }],
+      [SUB_TOWER, PAPER.red, 4],
+      [SUB_HULL, PAPER.amber, 5],
+      [SUB_KEEL, cream, 6, { ...inner, rim }],
+      [SUB_RUDDER, PAPER.red, 7],   // 船体の手前に貼り、1 枚の紙だと分かるようにする
+      // 丸窓: 縁と、中の明かり
+      ...SUB_WINDOWS.flatMap((x) => [[ellipse(0.078, 0.078, x, -0.045), cream, 7, inner], [ellipse(0.054, 0.054, x, -0.045), [84, 132, 160], 8, { ...inner, rim: 0 }]]),
+      [ellipse(0.032, 0.036, ...SUB_LAMP), [255, 248, 222], 7, inner],
+      ...(silhouette ? [[SUB_GLOW, [255, 250, 206], 0, { cast: false, rim: 0, fuzz: 0.3, opacity: 0.6 }]] : []),
+    ].map(([shape, color, ...rest]) => [shape, tone(color), ...rest]));
+    this.enter();
+    if (beam) this.dir = 1;
+    this.x = (beam ? rand(0.1, 0.2) : rand(0.62, 0.8)) * W;   // 初めは画面の中に置く。Twilight ではクジラの通り道から離れた右上、光を伸ばすときは行く手を広く空ける
+  }
+  step() {
+    if (!super.step()) return;
+    // ふだんはゆっくり上下に振り、行く手の近くに spots があれば、そこへ向ける
+    const ahead = this.spots.map(([x, y]) => [(x - this.x) * this.dir / unit - 0.42 * SUB_LENGTH, (y - this.y) / unit])
+      .find(([dx, dy]) => dx > 0.06 && Math.hypot(dx, dy) < BEAM_LENGTH);
+    const target = ahead ? Math.atan2(ahead[1], ahead[0]) : 0.2 + BEAM_SWING * Math.sin(this.age / (BEAM_PERIOD * FPS) * TAU);
+    this.aim += clamp((target - this.aim) * 0.05, -BEAM_TURN, BEAM_TURN);
+  }
+  place() {
+    const [x, y, at] = this.pose(0.01, 0.03, 0.03);
+    for (const p of this.parts) p.place(x, y, at);
+    // 光の元は艦首の明かり
+    if (this.beam) lightUniforms.light.value.set(...pointOn(x, y, SUB_LAMP.map((v) => v * SUB_LENGTH), at), this.dir > 0 ? this.aim : Math.PI - this.aim, 1);
+  }
+}
+
+// ---- チョウチンアンコウ ----
+// 形は体の長さを 1 とし、右を向く。閉じた厚い唇と、頭から下げた明かり
+// 両端の丸いソーセージ形。rx・ry は半分の長さと太さ、bend は両端の下がり
+const sausage = (rx, ry, x, y, bend) => ellipse(1, 1).map(([u, v]) => { const dx = u * ry + Math.sign(u) * (rx - ry); return [x + dx, y + v * ry + bend * (dx / rx) ** 2]; });
+const ANGLER = {
+  body: [
+    [-0.42, -0.07], [-0.27, -0.24], [-0.06, -0.35], [0.14, -0.35], [0.31, -0.27], [0.42, -0.14],
+    [0.46, 0.02], [0.45, 0.17], [0.38, 0.29], [0.18, 0.37], [-0.06, 0.34], [-0.28, 0.2], [-0.42, 0.07],
+  ],
+  upperLip: sausage(0.175, 0.054, 0.37, 0.03, 0.025),
+  lowerLip: sausage(0.16, 0.05, 0.36, 0.147, -0.015),
+  // 背びれは尾のすぐ前に付ける。尻びれは、これを上下に返して向かい合わせる
+  backFin: [[-0.4, -0.1], [-0.45, -0.21], [-0.4, -0.3], [-0.3, -0.33], [-0.2, -0.29], [-0.19, -0.2]],
+  sideFin: [[-0.11, 0.03], [-0.11, 0.12], [-0.19, 0.19], [-0.29, 0.17], [-0.32, 0.08], [-0.28, 0], [-0.19, -0.03]],   // 小さく丸い胸びれ
+  // 明かりを下げる竿
+  rod: [[0.06, -0.32], [0.09, -0.46], [0.2, -0.57], [0.36, -0.59], [0.51, -0.52], [0.59, -0.35], [0.565, -0.34], [0.485, -0.495], [0.36, -0.555], [0.22, -0.535], [0.125, -0.445], [0.105, -0.32]],
+  bulb: [0.585, -0.3],
+};
+
+// 丸い明かりで自分の顔だけを照らしながら、暗がりをゆっくり横切る。体に対して動くのは尾だけ
+class Anglerfish extends Swimmer {
+  constructor({ z, lanes }) {
+    // 明かりごと画面の外へ出す
+    super({ margin: 0.6 * ANGLER_LENGTH + ORB_RADIUS + 0.1, lanes, speed: ANGLER_SPEED, steady: 0.7, z, reach: 0.25 * ANGLER_LENGTH, avoid: 0.32, clear: 0.16 });
+    const base = { length: ANGLER_LENGTH, shade: [38, 30, 84], rim: 0.8 }, skin = [150, 58, 86], fin = [214, 104, 74], lip = [236, 112, 108];
+    const soft = { ...DETAIL, rough: 0.6 };   // 唇は縁の乱れを少し抑え、両端を丸く見せる
+    this.tails = pieces({ ...base, x: -0.4 }, FAN_TAILS.map((t) => [t, fin, 1]));
+    this.body = pieces(base, [
+      [ANGLER.backFin, fin, 2], [flipped(ANGLER.backFin), fin, 2], [ANGLER.rod, skin, 2, { rim: 0.3, fuzz: 0.4 }],
+      [ANGLER.body, skin, 3],
+      [ANGLER.lowerLip, lip, 5, soft], [ANGLER.upperLip, lip, 5, soft],
+      [ANGLER.sideFin, fin, 6, { outer: false, rim: 0.7 }],
+      ...eye(0.17, -0.17, 0.075, 6, 0.48),
+      [ellipse(0.06, 0.06, ...ANGLER.bulb), [255, 250, 226], 8, { ...DETAIL, shade: null }],   // 明かりの芯はいつも白く光る
+    ]);
+    this.parts = [...this.tails, ...this.body];
+    this.enter();
+    this.x = (this.dir > 0 ? 0.3 : 0.7) * W;   // 初めは画面の中に置く
+  }
+  place() {
+    const [x, y, at] = this.pose(0.014, 0.04, 0.035);
+    placeSheets(this.tails, 2 * TAIL_HOLD, this.age, x, y, at);
+    for (const p of this.body) p.place(x, y, at);
+    lightUniforms.orb.value.set(...pointOn(x, y, ANGLER.bulb.map((v) => v * ANGLER_LENGTH), at), 1);
+  }
+}
+
+// 明かりを持つ 2 つを交代で通す。たまに両側から同時に入れて、すれ違わせる
+class Relay extends Rota {
+  call() {
+    const a = super.call(), b = this.members[this.next];
+    if (Math.random() >= MEET_CHANCE) return;
+    b.release();
+    while (b.dir === a.dir) b.enter();
+  }
+}
+
+// ---- クジラの頭（Midnight） ----
+// 潜水艦が右から来るのに合わせて、左上から頭だけを降ろす。照らされると傷が見え、潜水艦が近づくと左上へ引く
+class WhaleHead extends Whale {
+  constructor(z) {
+    super(HEAD_FIRST);
+    this.z = z;
+    // 傷は、照らされるまで見えないよう、白い縁を付けない
+    this.parts = pieces({ length: HEAD_LENGTH, rim: 0.55, shade: [24, 28, 76] }, trunkParts({ color: [200, 202, 198], opts: { rim: 0, fuzz: 0.4 } }, { shade: [38, 46, 104] }));
+    this.heading = 0.65;
+    this.tip = W >= H ? [0.34 * W, 0.46 * H] : [0.56 * W, 0.54 * H];   // 降りきったときの鼻先。潜水艦の光が届く高さにする
+    this.reach = 0.3; this.avoid = 0.5; this.clear = 0.35;   // 小魚がよける範囲
+    this.depth = 0;       // 0 = 画面の外、1 = 降りきった所
+    this.down = false;
+    this.spot = [0, 0];   // 潜水艦が光を向ける所
+    this.locate();
+  }
+  get present() { return this.depth > 0; }
+  locate() {
+    const back = 0.95 * (1 - this.depth * this.depth * (3 - 2 * this.depth)) * unit, c = Math.cos(this.heading), n = Math.sin(this.heading);
+    const nose = [this.tip[0] - c * back, this.tip[1] - n * back];
+    this.origin = nose.map((v, i) => v - [c, n][i] * 0.5 * HEAD_LENGTH * unit);
+    this.x = nose[0] - c * 0.28 * unit; this.y = nose[1] - n * 0.28 * unit;
+    this.spot[0] = this.depth > 0.4 ? this.x : -100 * unit; this.spot[1] = this.y;
+  }
+  step() {
+    const sub = this.sub;
+    if (this.depth === 0 && !this.down) {
+      if (this.wait > 0) { this.wait--; return; }
+      if (sub.parked) while (sub.dir > 0) sub.enter();   // 次は右から来させる
+      const gap = (sub.x - this.tip[0]) / unit;   // 潜水艦が着くまでに降りきれる距離で始める
+      const alone = sub.population.members.every((m) => m === sub || m.parked);   // 大きな物が 3 つ重ならないようにする
+      this.down = alone && !sub.parked && sub.dir < 0 && gap < 1.25 && gap > 1;
+      return;
+    }
+    if (this.down && sub.x < this.tip[0] + 0.3 * unit) this.down = false;
+    this.depth = clamp(this.depth + (this.down ? 1 : -1) / (HEAD_TIME * FPS), 0, 1);
+    if (this.depth === 0) this.wait = randIn(HEAD_WAIT) * FPS;
+    this.locate();
+  }
+  place() {
+    const j = (s) => wobble(s) * 0.4;
+    const at = { angle: this.heading + j(JITTER_ANGLE), z: this.z, visible: this.present }, x = this.origin[0] + j(JITTER_POS) * unit, y = this.origin[1] + j(JITTER_POS) * unit;
+    for (const p of this.parts) p.place(x, y, at);
+  }
+}
+
+// ---- 降る紙くず ----
+// 白い小さな紙が、ゆれながらゆっくり降り、丘の向こうへ消える
+class Scraps extends Thing {
+  constructor(z) {
+    super();
+    this.z = z;
+    this.items = Array.from({ length: Math.round(9 * W * H / unit ** 2) }, () => {
+      const shape = Array.from({ length: 5 }, (_, i) => { const a = (i + rand(-0.25, 0.25)) / 5 * TAU, r = rand(0.35, 0.55); return [Math.cos(a) * r, Math.sin(a) * r]; });
+      return {
+        piece: new Piece(shape, [236, 238, 240], { length: rand(0.012, 0.021), rim: 0.3, fuzz: 0.4, shade: [104, 118, 182] }),
+        x: rand(0, W), y: rand(0, H), phase: randInt(600), speed: SCRAP_FALL * rand(0.7, 1.2), turn: rand(0, TAU),
+      };
+    });
+    this.parts = this.items.map((m) => m.piece);
+    this.age = 0;
+  }
+  step() {
+    this.age++;
+    for (const m of this.items) {
+      m.y += m.speed / FPS * unit;
+      if (m.y > H) { m.y = -0.03 * unit; m.x = rand(0, W); }
+    }
+  }
+  place() {
+    // 1 枚ずつ時機をずらして置き直す
+    for (const m of this.items) {
+      const t = this.age + m.phase;
+      if (t % SLOW_STEP === 0 || this.age <= 1) m.piece.place(m.x + 0.012 * Math.sin(t * 0.03) * unit, m.y, { angle: m.turn + 0.5 * Math.sin(t * 0.022), z: this.z });
+    }
+  }
+}
+
+// ---- 船 ----
+// 形は船の長さを 1 とし、右を向く。原点は水面の高さ。上に出るのは画面の高さの 1 割弱に収める（空が狭いため）
+const HULL = [[-0.46, -0.12], [0.5, -0.15], [0.40, 0.06], [0.32, 0.11], [-0.34, 0.11], [-0.42, 0.05]];
+const BAND = [[-0.45, -0.115], [0.49, -0.145], [0.46, -0.05], [-0.44, -0.03]];
+const CABIN = [[-0.24, -0.24], [0.14, -0.24], [0.17, -0.10], [-0.26, -0.10]];
+const FUNNEL = [[-0.12, -0.34], [0.0, -0.34], [0.01, -0.21], [-0.12, -0.21]];
+
+// 煙: 煙突の口から後ろへ、丸を 3 つ重ねてつなげた 1 枚。差し替える 3 枚は、ふくらみ方が少し違う
+const SMOKES = [
+  [[-0.239, -0.303], [-0.283, -0.279], [-0.332, -0.283], [-0.37, -0.315], [-0.383, -0.363], [-0.366, -0.41], [-0.326, -0.439], [-0.276, -0.44], [-0.235, -0.412], [-0.192, -0.433], [-0.144, -0.425], [-0.11, -0.391], [-0.073, -0.393], [-0.047, -0.366], [-0.049, -0.329], [-0.078, -0.306], [-0.115, -0.311], [-0.152, -0.282], [-0.199, -0.279]],
+  [[-0.236, -0.305], [-0.282, -0.274], [-0.339, -0.275], [-0.383, -0.31], [-0.398, -0.364], [-0.378, -0.416], [-0.331, -0.447], [-0.275, -0.444], [-0.232, -0.408], [-0.196, -0.424], [-0.157, -0.417], [-0.128, -0.389], [-0.085, -0.398], [-0.052, -0.369], [-0.055, -0.326], [-0.091, -0.301], [-0.132, -0.314], [-0.163, -0.291], [-0.202, -0.287]],
+  [[-0.241, -0.299], [-0.291, -0.266], [-0.351, -0.27], [-0.397, -0.307], [-0.413, -0.364], [-0.392, -0.42], [-0.343, -0.453], [-0.284, -0.451], [-0.236, -0.415], [-0.197, -0.427], [-0.158, -0.417], [-0.131, -0.386], [-0.093, -0.392], [-0.066, -0.367], [-0.068, -0.329], [-0.098, -0.307], [-0.135, -0.317], [-0.164, -0.29], [-0.204, -0.283]],
+];
+
+// セロハンの下に置く。水面より下の船底だけが青く染まる
+class Ship extends Swimmer {
+  constructor() {
+    super({ margin: SHIP_LENGTH, waits: SHIP_WAIT, speed: SHIP_SPEED, steady: 0.5, z: Z.ship, x: W * 0.68, dir: -1 });
+    this.every = SEA_STEP;
+    this.body = pieces({ length: SHIP_LENGTH }, [
+      [FUNNEL, PAPER.red, 2], [CABIN, [240, 168, 160], 3], [HULL, [46, 84, 136], 4, { rim: 0.7 }], [BAND, PAPER.yellow, 5, { rim: 0.7 }],
+    ]);
+    this.smoke = pieces({ length: SHIP_LENGTH, rim: 0.6, ...sameTear() }, SMOKES.map((shape) => [shape, [176, 178, 180], 1]));
+    this.parts = [...this.body, ...this.smoke];
+    // 海の底に落ちる影（船体の形）。珊瑚と魚の上を通る
+    const hull = this.body[2];
+    this.floorShadow = spriteMesh(hull.texture, SHADOW_FRAG, { blur: { value: 4 }, opacity: { value: 0.22 } }, Z.shipShadow);
+    this.floorShadow.scale.set(hull.w * 1.25, hull.h * 0.8, 1);
+  }
+  enter() { this.dir *= -1; }   // 画面を出たら、向きを変えて戻る
+  place() {
+    // 船首と船尾の海面の高さに合わせて、浮かべて傾ける
+    const half = 0.4 * SHIP_LENGTH * unit;
+    const bow = surfaceY(this.x + half * this.dir), stern = surfaceY(this.x - half * this.dir);
+    this.y = (bow + stern) / 2;
+    const [x, y, at] = this.pose(0, 0, 0);
+    at.angle += Math.atan2(bow - stern, 2 * half) * 0.7;
+    for (const p of this.body) p.place(x, y, at);
+    this.floorShadow.position.set(x, 0.91 * H, 0);
+    placeSheets(this.smoke, SMOKE_HOLD, this.age, x, y, at);
+  }
+  dispose() {
+    super.dispose();
+    scene.remove(this.floorShadow);
+    this.floorShadow.material.dispose();
+  }
+}
+
+// ---- 沈んだ船と宝箱 ----
+// 沈んだ船: Sunlight の船と同じ形を傾け、丘に半分埋める。窓の 1 つにだけ、消えない明かりが残る
+function makeWreck(x, y, z) {
+  const pane = [70, 60, 84], port = (u, v) => ellipse(0.034, 0.034, u, v);
+  return makeStill(pieces({ length: 0.46, shade: [22, 24, 70] }, [
+    [FUNNEL, [204, 82, 66], 1],
+    [CABIN, [236, 172, 160], 2],
+    [port(-0.13, -0.175), pane, 3, DETAIL], [port(0.04, -0.175), pane, 3, DETAIL],
+    [HULL, [70, 116, 158], 4, { rim: 0.8 }],
+    [BAND, [236, 190, 92], 5, { rim: 0.7 }],
+    [[[0.12, -0.03], [0.2, -0.05], [0.27, -0.01], [0.24, 0.05], [0.16, 0.06], [0.1, 0.02]], [40, 34, 62], 6, { ...DETAIL, shade: [12, 12, 46] }],   // 船腹の破れた穴
+    [port(-0.29, 0), pane, 6, DETAIL],
+    [port(-0.12, 0), [255, 226, 130], 6, { ...DETAIL, shade: null }],   // 消えない明かり
+  ]), x, y, z, -0.2);
+}
+
+// ふたの開いた宝箱。形は箱の幅を 1 とし、原点は箱の底
+function makeChest(x, y, z) {
+  const wood = [150, 88, 54], gold = [248, 204, 78], metal = { ...DETAIL, shade: [66, 58, 112] };
+  const band = (u) => [[u - 0.05, -0.43], [u + 0.05, -0.43], [u + 0.045, 0], [u - 0.045, 0]];
+  return makeStill(pieces({ length: 0.17, shade: [40, 30, 80], rim: 0.6 }, [
+    [[[-0.5, -0.45], [-0.52, -0.74], [-0.38, -0.88], [0.38, -0.88], [0.52, -0.74], [0.5, -0.45]], wood, 1],   // 開いたふた
+    [[[-0.41, -0.45], [-0.42, -0.7], [-0.32, -0.79], [0.32, -0.79], [0.42, -0.7], [0.41, -0.45]], [92, 50, 44], 2, { ...DETAIL, shade: [22, 18, 58] }],
+    [[[-0.43, -0.38], [-0.37, -0.5], [-0.2, -0.57], [-0.02, -0.63], [0.18, -0.59], [0.35, -0.5], [0.43, -0.38]], gold, 3, metal],   // 金貨の山
+    ...[[-0.21, -0.52], [0.02, -0.59], [0.23, -0.52]].map(([u, v]) => [ellipse(0.085, 0.075, u, v), [255, 226, 120], 4, metal]),
+    [[[-0.52, -0.43], [0.52, -0.43], [0.47, 0], [-0.47, 0]], wood, 5],
+    [band(-0.32), gold, 6, metal], [band(0.32), gold, 6, metal],
+    [ellipse(0.085, 0.1, 0, -0.32), gold, 6, metal],   // 錠
+  ]), x, y, z, 0.07);
+}
+
+// ---- 壺 ----
+// 素焼きの壺。形は高さを 1 とし、原点は底の真ん中
+const POT = [[-0.26, -0.92], [0.26, -0.92], [0.22, -0.78], [0.38, -0.6], [0.44, -0.38], [0.36, -0.14], [0.22, 0], [-0.22, 0], [-0.36, -0.14], [-0.44, -0.38], [-0.38, -0.6], [-0.22, -0.78]];
+const POT_BAND = [[-0.41, -0.49], [0.41, -0.49], [0.43, -0.35], [-0.43, -0.35]];
+
+const potParts = (length) => pieces({ length, rim: 0.7, shade: [44, 34, 88] }, [
+  [ellipse(0.24, 0.06, 0, -0.92), [74, 44, 48], 1, { ...DETAIL, shade: [16, 14, 50] }],   // 口の中
+  [POT, [212, 120, 74], 6], [POT_BAND, [244, 216, 164], 7, { ...DETAIL, shade: [60, 52, 108] }],
+]);
+
+// 中にすむタコが、ときどき壺の口からゆっくり目を出す
+class PeekingPot extends Thing {
+  constructor(x, y, z, length) {
+    super();
+    Object.assign(this, { x, y, z, length });
+    const pot = potParts(length);
+    for (const p of pot) p.place(x, y, { z });
+    this.head = pieces({ length, ...DETAIL }, [
+      [ellipse(0.2, 0.2), [208, 54, 80], 2, { shade: [58, 34, 96] }],
+      ...[-0.09, 0.09].flatMap((u) => [
+        [ellipse(0.08, 0.08, u, -0.07), PAPER.white, 3, { shade: [60, 66, 120] }],
+        [ellipse(0.04, 0.04, u, -0.07), PAPER.black, 4, { rim: 0, shade: [14, 14, 44] }],
+      ]),
+    ]);
+    this.parts = [...pot, ...this.head];
+    this.up = 0;          // 0 = 壺の中、1 = 目が出ている
+    this.out = false;
+    this.wait = randIn(PEEK_WAIT) * FPS;
+  }
+  step() {
+    this.up = clamp(this.up + (this.out ? 1 : -1) / (PEEK_TIME * FPS), 0, 1);
+    if (--this.wait > 0) return;
+    this.out = !this.out;
+    this.wait = randIn(this.out ? PEEK_STAY : PEEK_WAIT) * FPS;
+  }
+  place() {
+    const y = this.y - (0.62 + 0.36 * this.up) * this.length * unit;
+    for (const p of this.head) p.place(this.x, y, { z: this.z, visible: this.up > 0 });
+  }
+}
+// ---- Sunlight ----
+function buildSunlight() {
+  const k = H > W ? PORTRAIT_SCALE : 1;
+  // 根元の高さ（砂に埋める）。奥の株は背が低いので、砂の起伏に合わせてごく浅く埋め、柄や根元まで見せる
+  const front = FRONT_SAND * H + 0.04 * unit;
+  const backSand = makeSand(-0.05, 1.05, BACK_SAND, [240, 226, 194], Z.backSand);
+  const planted = (make, u, ...args) => make(u * W, backSand.topAt(u * W) + 0.012 * unit, ...args);
+  const pink = [PAPER.pink, PAPER.rose, [245, 188, 184]];
+  const yellow = [[250, 212, 104], [232, 158, 40], [206, 132, 44]], purple = [[176, 158, 204], [146, 126, 190], [198, 182, 220]];
+  const green = [PAPER.green, PAPER.leaf, [112, 168, 98]];
+  const bigFish = FISH_KINDS.map((kind, i) => new Fish(kind, [0.68, 0.52, 0.36, 0.60, 0.44][i], [Z.fish + 2, Z.frontFish, Z.fish + 1, Z.fish + 2.5, Z.fish + 1.5][i]));   // 描く順は 1 匹ずつ変える。同じだと、重なったときに奥の魚の目や帯が手前に出る
+  const small = { pickZ: () => Z.fish, colors: [[250, 244, 226], [250, 222, 130], [246, 236, 200]] };
+  const schools = [new School(bigFish, [0.27, 0.42], small), new School(bigFish, [0.48, 0.6], small)];
+  // 珊瑚と海藻は、画面の下 25% に収まる大きさにする
+  return [
+    new Cellophane(),   // 船が波に乗るので、先に進める
+    // セロハンの下
+    new FarWhale(),
+    new Ship(),
+    planted(makeBranchCoral, 0.50, 0.125 * k, purple, Z.backReef),
+    planted(makeTableCoral, 0.36, 0.18 * k, [[250, 206, 206], [226, 130, 150], [200, 110, 136]], Z.backReef + 1),
+    planted((...args) => new Weed(...args), 0.60, 0.125 * k, [PAPER.leaf, [170, 204, 120], [156, 194, 112]], Z.backReef, true),
+    backSand,
+    // セロハンの上
+    makeBranchCoral(0.13 * W, front, 0.195 * k, pink, Z.reef),
+    new Weed(0.27 * W, front, 0.195 * k, green, Z.reef + 1),
+    makeTableCoral(0.70 * W, front, 0.26 * k, yellow, Z.reef + 1),
+    makeBranchCoral(0.88 * W, front, 0.18 * k, CORAL_RED, Z.reef),
+    makeSand(0.38, 1.06, FRONT_SAND + 0.01, [238, 224, 194], Z.sand),
+    makeSand(-0.06, 0.62, FRONT_SAND, [248, 240, 220], Z.sand + 1),
+    makeCrab(0.50 * W, 0.955 * H, Z.crab),
+    makeStarfish(0.24 * W, 0.965 * H, Z.crab),
+    ...bigFish,
+    ...schools, new Population([[bigFish, (count) => count - schoolCount(count)], [schools, schoolCount]]),
+  ];
+}
+
+// ---- Twilight ----
+function buildTwilight() {
+  const whale = new DivingWhale(), manta = new Manta(), mola = new Mola();
+  const big = [whale, manta, mola, new Submarine({ z: behindTissues(TISSUES.length) - 0.3, silhouette: true })];   // 潜水艦は、クジラがいちばん奥にいるときよりも奥に置く。間に挟むと、クジラが紙をくぐる途中で前後が入れ替わる
+  // 銀の小魚。いつもクジラより手前を泳ぐ。紙の間に挟むと、近づくクジラと前後が入れ替わるので、奥行きは紙の色の青み（haze）で見せる
+  const silver = (haze) => ({
+    pickZ: () => behindTissues(0) + 0.6, shape: SARDINE, length: SMALL_LENGTH * 1.2, speed: SCHOOL_SPEED * 0.6, spread: 1.5, mount: PRESSED,
+    colors: [[222, 230, 234], [190, 206, 218], [206, 218, 226]].map((c) => c.map((v, i) => v + (TISSUES[3].color[i] - v) * haze)),
+  });
+  const schools = [[[0.12, 0.22], 0.35], [[0.3, 0.4], 0.2], [[0.47, 0.57], 0], [[0.64, 0.74], 0.2], [[0.8, 0.88], 0.35]].map(([lanes, haze]) => new School(big, lanes, silver(haze)));
+  return [new Tissues(), ...big, new Interlude(whale, randInt(2) ? [mola, manta] : [manta, mola]), ...schools, new Population([[schools, (count) => count]])];
+}
+
+// ---- Midnight ----
+function buildMidnight() {
+  const groups = (count) => (count > 1 ? schoolCount(count) : 0), big = (count) => count - groups(count);   // 小魚の群れと、大きな魚の数。大きな魚は 2 種類へ半分ずつ分け、2 匹からは必ず両方が出る
+  const hill = { rim: 0.7, fall: 0.17, shade: [32, 42, 106] }, far = { rim: 0.6, fall: 0.17, shade: [38, 50, 120] };   // 端は手前の丘に隠れるまで下げる
+  const wreck = [0.27 * W, 0.885 * H], chest = [0.72 * W, 0.965 * H], pot = [(H > W ? 0.55 : 0.485) * W, 0.955 * H], coral = [0.9 * W, 0.95 * H];
+  const head = new WhaleHead(8);
+  const sub = head.sub = new Submarine({
+    z: 40, speed: SUB_SPEED * 2, beam: true,
+    lanes: H > W ? [0.6, 0.64] : [0.38, 0.5],   // 縦長の画面では、光が海の底へ届くよう低く通す
+    spots: [head.spot, ...[wreck, chest, coral].map(([x, y]) => [x, y - 0.05 * unit])],
+  });
+  if (chased) { sub.dir = -1; sub.x = head.tip[0] + 1.3 * unit; }   // 付いてきたクジラをすぐ照らせるよう、右から来させる
+  const angler = new Anglerfish({ z: 36, lanes: [0.42, 0.52] });
+  const lanes = H > W ? [0.74, 0.2, 0.3, 0.4] : [0.63, 0.2, 0.27, 0.7];
+  const [alfonsinos, coelacanths] = DEEP_KINDS.map((kind, i) => [0, 1].map((k) => new Fish(kind, lanes[i * 2 + k], 30 + i * 2 + k))), fish = [...alfonsinos, ...coelacanths];   // 潜水艦の陰に入らない高さにする
+  const small = { pickZ: () => 28, colors: [PAPER.orange, [226, 84, 84], [238, 134, 48]], speed: SCHOOL_SPEED * 0.5, shade: [26, 28, 80] };   // 光の淡い黄に紛れない色にする
+  const schools = [[0.46, 0.56], [0.6, 0.7]].map((lanes) => new School([sub, angler, head, ...fish], lanes, small));
+  return [
+    makeBeam(5),
+    new Scraps(9),
+    makeSand(0.35, 1.06, 0.80, [206, 186, 168], 10, far),
+    makeSand(-0.06, 0.58, 0.84, [222, 204, 178], 12, hill),
+    makeSand(-0.06, 1.06, 0.91, [236, 222, 196], 14, { rim: 0.7, shade: [26, 34, 90] }),
+    makeWreck(...wreck, 13),
+    makeChest(...chest, 16),
+    // 縦長の画面では船と宝箱の間が狭いので、壺を小さくし、倒れた壺を省く
+    ...(H > W ? [] : [makeStill(potParts(0.12), 0.54 * W, 0.945 * H, 15, 1.35)]),
+    new PeekingPot(...pot, 15.5, H > W ? 0.14 : 0.16),
+    makeBranchCoral(...coral, 0.2, CORAL_RED, 13, [38, 30, 86]),
+    ...fish, ...schools, sub, angler, new Relay(chased || randInt(2) ? [sub, angler] : [angler, sub], RELAY_WAIT), head,
+    new Population([[alfonsinos, (count) => Math.ceil(big(count) / 2)], [coelacanths, (count) => Math.floor(big(count) / 2)], [schools, groups]]),
+  ];
+}
+
+// ---- シーン切替 ----
+const sceneNameEl = document.getElementById('scene-name');
+
+// シーンの物をすべて捨てて作り直す。乱数で決まる状態は物が持つので、前のシーンから持ち越さない
+// 例外はクジラだけで、画面にいる間に替えると、次のシーンにも少しあとで現れる
+function setScene(index) {
+  sceneIndex = index % SCENES.length;
+  const s = SCENES[sceneIndex];
+  chased = things.some((t) => t instanceof Whale && t.present);
+  for (const t of things) t.dispose();
+  things = [makeBacking(s.paper), ...s.build()];
+  sceneNameEl.textContent = s.name;
+}
+
+// 画面の大きさに合わせる。紙片は画素の大きさで描くので、シーンごと作り直す
+function layout() {
+  renderer.setSize(innerWidth, innerHeight);
+  W = renderer.domElement.width; H = renderer.domElement.height;
+  unit = Math.min(W, H);
+  px = clamp(unit / 820, 0.8, 2.2);
+  camera.right = W; camera.bottom = H;
+  camera.updateProjectionMatrix();
+  screen.res.value.set(W, H); screen.unit.value = unit; screen.px.value = px;
+  setScene(sceneIndex);
+}
+
+// ---- 強度 ----
+function setLevel(value) {
+  level = clamp(value, 0, LEVELS - 1);
+  things.find((t) => t instanceof Population).setCount(SCENES[sceneIndex].fish[level]);
+}
+
+// ---- メインループ ----
+let nextDraw = 0;          // 次に描いてよい時刻 (ms)
+function tick(now) {
+  if (now < nextDraw - 2) return;
+  nextDraw = Math.max(nextDraw + 1000 / FPS, now);
+  frame = (frame + 1) % FRAME_WRAP;
+  for (const t of things) t.update();
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+setupControls({
+  changeScene: () => fadeAndRun(() => setScene(sceneIndex + 1)),
+  intensity: {
+    up: () => setLevel(level + 1),
+    down: () => setLevel(level - 1),
+    level: () => level / (LEVELS - 1),
+  },
+  onResize: layout,
+});
+
+// ---- 開始 ----
+layout();
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
