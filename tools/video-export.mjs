@@ -60,6 +60,13 @@ ${SEEDED_RANDOM}
   let now = 0;
   performance.now = () => now;
 
+  // コマ数の少ない作品（papersea は 1 秒に 10 回）は、書き出しの 30fps のうち描かないコマがある。
+  // 描いた絵が残るようにする（残さないと、そのコマが黒く写る）
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, options) {
+    return getContext.call(this, type, type === 'webgl2' ? { ...options, preserveDrawingBuffer: true } : options);
+  };
+
   // 作品の暗転は DOM の #fade で canvas に写らないので、--at で切り替えてもすぐに切り替える
   Common.fadeAndRun = (change) => change();
 
