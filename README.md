@@ -385,6 +385,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [ちぎり絵の海](https://yohhoy.github.io/vibe-screensaver/papersea.html)
+
+[<img src="docs/images/papersea.jpg" width="480" alt="ちぎり絵の海">](https://yohhoy.github.io/vibe-screensaver/papersea.html)
+
+手でちぎった和紙の魚や船が、コマ撮りのアニメのように少しずつ動く海です。深く潜るたびに海の紙が替わり、ときどきクジラが姿を見せます。
+
+シーン切替: 次の深さ / 強度: 魚の数
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどき画面の端から猫の前足が伸びてきて、魚をつついてずらします。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
