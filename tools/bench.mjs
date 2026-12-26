@@ -178,16 +178,17 @@ ${SEEDED_RANDOM}
         const t0 = realNow();
         tick(virtualNow);
         const t1 = realNow();
+        const measured = frame >= settle && info.render.calls > 0;   // コマ数を抑えて何も描かなかったコマは、結果に入れない
         if (query) {
           gl.endQuery(timer.TIME_ELAPSED_EXT);
-          query.measured = frame >= settle;
+          query.measured = measured;
           pendingQueries.push(query);
         }
         readback();                       // GPU の完了を待つ
         const t2 = realNow();
         collectQueries();
         if (frame === settle + frames - 1) contentRatio = measureContent();
-        if (frame >= settle) {
+        if (measured) {
           if (referenceLoad) reference.push(r1 - r0);
           cpuReference.push(r2 - r1);
           js.push(t1 - t0);               // tick の中の時間（JS と、描画命令・テクスチャの転送を出す時間。GPU の完了は待たない）

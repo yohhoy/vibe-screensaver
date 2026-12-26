@@ -16,7 +16,7 @@
 | pixelcity・flume | 2026-11-28 | 158.0.8127.38 | 49be9bd |
 | dominoes・jellyfish・waterfall | 2026-12-09 | 158.0.8127.108 | d8b022c |
 | prismtower・hexnet・bolero・drone・trainplanet | 2026-12-13 | 159.0.8154.59 | 0b67c64 |
-| leakykit・cubicmondrian・minecart・postcard | 2026-12-25 | 159.0.8154.113 | 1b28b7b |
+| leakykit・cubicmondrian・minecart・postcard・papersea | 2026-12-26 | 159.0.8154.113 | 77f4877 |
 
 ## FHD（1920×1080、devicePixelRatio 1）
 
@@ -91,6 +91,9 @@
 | postcard | Chrome | 5.32（5.13〜5.45） | 6.1（5.9〜6.2） | 9.8 |
 | postcard | Watercolor | 4.61（4.60〜4.61） | 5.2（5.2〜5.3） | 10.3 |
 | postcard | Poster | 3.67（3.66〜3.67） | 4.4（4.3〜4.4） | 11.2 |
+| papersea | Sunlight | 1.39（1.39〜1.39） | 2.4（2.4〜2.4） | 12.4 |
+| papersea | Twilight | 1.85（1.85〜1.85） | 2.7（2.6〜2.7） | 11.4 |
+| papersea | Midnight | 2.65（2.31〜2.65） | 3.7（3.5〜3.7） | 11.4 |
 
 ## Retina（1280×832、devicePixelRatio 2）
 
@@ -165,6 +168,9 @@
 | postcard | Chrome | 5.42（5.37〜5.51） | 6.2（6.1〜6.3） | 9.6 |
 | postcard | Watercolor | 4.66（4.63〜4.84） | 5.4（5.3〜5.6） | 9.9 |
 | postcard | Poster | 3.99（3.98〜3.99） | 4.7（4.7〜4.7） | 10.9 |
+| papersea | Sunlight | 2.88（2.85〜2.88） | 3.9（3.9〜3.9） | 11.3 |
+| papersea | Twilight | 3.76（3.69〜3.76） | 4.6（4.5〜4.6） | 11.1 |
+| papersea | Midnight | 4.48（4.46〜4.95） | 5.6（5.6〜6.0） | 10.4 |
 
 ## JS の時間（CPU で描く作品）
 
@@ -239,3 +245,7 @@
   - 状態: シーンの始まり。最初の 3 秒は絵が止まっているが、止まっている間も毎コマ描く。
   - 未計測: 干潮と、画面の近くを飛ぶ海鳥、月に掛かる雲。
   - 補足: 景色は、画面に出るはがきの大きさの 8 割の解像度で描く（`PICTURE_SCALE`）。紙と印刷の癖は画面の解像度で描く。
+- papersea
+  - 状態: シーンの始まり。1 秒に 10 コマだけ描くので、値は描いた 150 コマの中央値で、1 秒あたりの負荷は毎コマ描く作品より小さい。
+  - 未計測: クジラ（どのシーンも、15 秒より後に現れる）と、強度の最大。
+  - 補足: Sunlight のセロハンのしわは、シーンの始めに 1 回だけ描く。その 1 回は値に入らない。
