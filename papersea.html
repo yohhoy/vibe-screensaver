@@ -49,7 +49,7 @@ const PAPER = {
 };
 
 // Sunlight の描く順（大きいほど手前）。Twilight は behindTissues、Midnight は buildMidnight で決める。1 つの物の中の重なりは、小数で足す（Piece の order）
-const Z = { whale: 1, ship: 2, backReef: 4, backSand: 6, backFish: 8, cello: 20, fish: 25, reef: 28, frontFish: 31, sand: 40, crab: 43, shipShadow: 60 };
+const Z = { whale: 1, ship: 2, backReef: 4, backSand: 6, backFish: 8, cello: 20, fish: 25, reef: 28, frontFish: 31, sand: 40, crab: 43 };
 
 // 強度
 const LEVELS = SCENES[0].fish.length, BASE_LEVEL = 1;   // 強度の段階の数と、最初の段階（0 から数える）
@@ -66,6 +66,7 @@ const SCHOOL_SIZE = [3, 8];        // 群れ 1 つの小魚の数。画面に入
 const SCHOOL_SPEED = 0.045;        // 群れが 1 秒に進む長さ
 const SCHOOL_WAIT = [3, 10];       // 画面の外へ出てから、また入ってくるまでの秒数
 const SCHOOL_AVOID = 0.24;         // 小魚が大きな魚をよける距離
+const SCHOOL_DODGE = 0.05;         // 小魚がよける・戻る速さの上限（1 秒に進む長さ）
 
 // 海の底
 const BACK_SAND = 0.885;           // 奥の砂の高さ（画面の高さに対する割合。上から）
@@ -80,7 +81,7 @@ const CHASE_WAIT = [4, 8];         // クジラがいる間にシーンを替え
 // 遠くで沈んでいくクジラの影（Sunlight）
 const WHALE_LENGTH = 0.36;
 const WHALE_FIRST = [15, 30];      // シーンの初めから、最初に現れるまでの秒数
-const WHALE_INTERVAL = [180, 420]; // 次に現れるまでの秒数
+const WHALE_INTERVAL = [120, 300]; // 次に現れるまでの秒数
 const WHALE_TIME = 45;             // 現れてから沈みきるまでの秒数
 
 // 船
@@ -113,7 +114,7 @@ const TISSUE_STEP = 0.1;           // 1 回にずらす、縁の波の位相 (ra
 // マッコウクジラ（Twilight）
 const DIVE_LENGTH = { wide: 0.68, tall: 0.55 };   // 体の長さ。横長の画面では幅、縦長の画面では高さに対する割合
 const DIVE_FIRST = [15, 30];       // シーンの初めから、最初に現れるまでの秒数
-const DIVE_INTERVAL = [110, 240];  // 次に現れるまでの秒数。間にマンタかマンボウが通りきる長さにする
+const DIVE_INTERVAL = [110, 180];  // 次に現れるまでの秒数。間にマンタかマンボウが通りきる長さにする
 const DIVE_TIME = 85;              // 画面に入ってから出るまでの秒数
 const DIVE_NEAR = [0.4, 0.6];      // いちばん手前にいる間（通る時間に対する割合）
 const STROKE_FRAMES = 70;          // 尾を 1 回あおぐコマ数
@@ -150,9 +151,8 @@ const MEET_CHANCE = 0.25;          // 両方が同時に入ってきて、すれ
 
 // 降りてくるクジラの頭（Midnight）
 const HEAD_LENGTH = 1.5;           // 体の長さ。画面に入るのは頭のまわりだけ
-const HEAD_TIME = 26;              // 降りきるまで（引くときも同じ）の秒数
-const HEAD_FIRST = [20, 60];       // シーンの初めから、降りる機会を待ち始めるまでの秒数
-const HEAD_WAIT = [20, 90];        // 引いてから、次の機会を待ち始めるまでの秒数
+const HEAD_STAY = [0.3, 0.63];     // 降りきっている間の、鼻先から潜水艦までの距離
+const HEAD_RAMP = 0.62;            // 降りる間（引くときも同じ）に潜水艦が進む距離。約 26 秒
 
 // 目がのぞく壺（Midnight）
 const PEEK_WAIT = [8, 25];         // 引っ込んでから、またのぞくまでの秒数
@@ -878,11 +878,11 @@ const DEEP_KINDS = [
 
 // 画面を横切る物。画面を出たら、しばらくして左右どちらかから入り直す
 class Swimmer extends Thing {
-  // margin は画面の外に隠れる距離、waits は入り直すまでの秒数の範囲、lanes は進む高さの範囲（画面の高さに対する割合）、speed は 1 秒に進む長さ、steady はぶれの倍率
+  // margin は画面の外に隠れる距離、exit は出ていくときに隠れる距離（前へ伸びる光は先に出るので、体の分だけでよい。省くと margin）、waits は入り直すまでの秒数の範囲、lanes は進む高さの範囲（画面の高さに対する割合）、speed は 1 秒に進む長さ、steady はぶれの倍率
   // reach・avoid・clear は小魚がよける範囲（体の軸の前後の長さ、よけ始める距離、よける幅）
-  constructor({ margin, waits = [0, 0], steady = 1, ...opts }) {
+  constructor({ margin, exit = margin, waits = [0, 0], steady = 1, ...opts }) {
     super();
-    Object.assign(this, { margin: margin * unit, waits, steady, ...opts, wait: 0, age: 0 });
+    Object.assign(this, { margin: margin * unit, exit: exit * unit, waits, steady, ...opts, wait: 0, age: 0 });
     this.parked = false;   // 画面の外で、呼ばれるまで休んでいる
   }
   enter() {
@@ -899,7 +899,7 @@ class Swimmer extends Thing {
     if (this.parked || (this.wait > 0 && this.wait-- > 0)) return false;
     this.age++;
     this.x += this.dir * this.speed / FPS * this.pace() * unit;
-    if (this.dir > 0 ? this.x > W + this.margin : this.x < -this.margin) {
+    if (this.dir > 0 ? this.x > W + this.exit : this.x < -this.exit) {
       this.wait = randIn(this.waits) * FPS;
       this.parked = this.population?.hasExtra(this);
       this.enter();
@@ -966,32 +966,29 @@ class School extends Swimmer {
       const row = Math.floor(i / 3);
       m.u = (((i % 3) - 1) * 0.125 + (row % 2) * 0.06 + rand(-0.015, 0.015)) * this.spread;
       m.v = ((row - (rows - 1) / 2) * 0.075 + rand(-0.012, 0.012)) * this.spread;
-      m.away = [0, 0];   // 大きな物をよけているずれ
+      m.away = 0;   // 大きな物をよけている、上下のずれ
     });
   }
   step() {
     if (!super.step()) return;
     for (const m of this.members) {
       const x = this.x + m.u * unit, y = this.y + m.v * unit;
-      const push = [0, 0];
+      let push = 0;
       for (const f of this.big) {
         if (!f.present) continue;
-        // 体の軸（向き heading、中心から前後に reach）からの距離で測り、軸と直角によける
-        const { heading = 0, reach = 0, avoid = SCHOOL_AVOID, clear = 0.13 } = f;
-        const c = Math.cos(heading), n = Math.sin(heading), dx = (x - f.x) / unit, dy = (y - f.y) / unit;
-        const along = dx * c + dy * n, side = dy * c - dx * n;
-        const d = Math.hypot(along - clamp(along, -reach, reach), side);
-        if (d >= avoid) continue;
-        const shift = (side < 0 ? -1 : 1) * clear * (1 - d / avoid);
-        push[0] -= shift * n; push[1] += shift * c;
+        // 体の軸（中心から前後に reach）からの距離で測り、上下によける。相手は水平に泳ぐので、よける側は途中で変わらない
+        const { reach = 0, avoid = SCHOOL_AVOID, clear = 0.13 } = f;
+        const dx = (x - f.x) / unit, dy = (y - f.y) / unit;
+        const d = Math.hypot(dx - clamp(dx, -reach, reach), dy);
+        if (d < avoid) push += (dy < 0 ? -1 : 1) * clear * (1 - d / avoid);
       }
-      m.away = m.away.map((v, i) => v + (push[i] - v) * 0.05);
+      m.away += clamp((push - m.away) * 0.05, -SCHOOL_DODGE / FPS, SCHOOL_DODGE / FPS);
     }
   }
   place() {
     this.members.forEach((m, i) => {
       const sway = 0.014 * Math.sin(this.age * 0.07 + m.phase);
-      m.piece.place(this.x + (m.u + 0.4 * sway + m.away[0] + wobble(JITTER_POS)) * unit, this.y + (m.v + sway + m.away[1] + wobble(JITTER_POS)) * unit,
+      m.piece.place(this.x + (m.u + 0.4 * sway + wobble(JITTER_POS)) * unit, this.y + (m.v + sway + m.away + wobble(JITTER_POS)) * unit,
         { angle: 0.12 * Math.cos(this.age * 0.07 + m.phase) + wobble(JITTER_ANGLE * 1.5), dir: this.dir, z: this.z, mount: this.mount, visible: i < this.size });
     });
   }
@@ -1104,12 +1101,9 @@ class DivingWhale extends Whale {
       ...trunkParts({ color: [232, 234, 230], opts: { rim: 0.3, fuzz: 0.6 } }),
       [DIVER.stem, indigo, 4], [DIVER.stalk, blue, 3], [DIVER.fluke, navy, 1],
     ]);
-    // 小魚がよける範囲。近づく前から道を空けさせる
-    this.reach = 0.4 * length; this.avoid = 0.6; this.clear = 0.4;
     const r = 0.56 * this.size;
     this.from = wide ? [-r, 0.12 * H] : [0.12 * W, -r];
     this.to = wide ? [W + r, 0.9 * H] : [0.88 * W, H + r];
-    [this.x, this.y] = this.from;
     this.heading = Math.atan2(this.to[1] - this.from[1], this.to[0] - this.from[0]);
   }
   place() {
@@ -1117,8 +1111,8 @@ class DivingWhale extends Whale {
     const depth = t < near ? 1 - t / near : t > far ? (t - far) / (1 - far) : 0;   // 0 = いちばん手前、1 = いちばん奥
     const at = { z: behindTissues(Math.ceil(depth * TISSUES.length)), visible: this.present };
     const beat = this.age / STROKE_FRAMES * TAU, j = (s) => wobble(s) * 0.4;
-    const x = this.x = this.from[0] + (this.to[0] - this.from[0]) * t + j(JITTER_POS) * unit;
-    const y = this.y = this.from[1] + (this.to[1] - this.from[1]) * t + (0.008 * Math.sin(beat) + j(JITTER_POS)) * unit;
+    const x = this.from[0] + (this.to[0] - this.from[0]) * t + j(JITTER_POS) * unit;
+    const y = this.from[1] + (this.to[1] - this.from[1]) * t + (0.008 * Math.sin(beat) + j(JITTER_POS)) * unit;
     let jx = x, jy = y, angle = this.heading + 0.018 * Math.sin(beat + 0.8) + j(JITTER_ANGLE);
     const trunk = this.parts.slice(0, -3), tail = this.parts.slice(-3);
     for (const p of trunk) p.place(x, y, { ...at, angle });
@@ -1266,7 +1260,7 @@ class Submarine extends Swimmer {
   // beam なら艦首から光を伸ばす。spots は近づいたら光を向ける所、silhouette なら遠くのかすんだ影にする
   constructor({ z, lanes = [0.2, 0.4], speed = SUB_SPEED, beam = false, spots = [], silhouette = false }) {
     const margin = (silhouette ? 2.1 : 0.6) * SUB_LENGTH + (beam ? BEAM_LENGTH + 0.1 : 0);   // 光だけが急に現れないよう、光ごと画面の外へ出す
-    super({ margin, waits: SUB_WAIT, lanes, speed, steady: 0.5, z, reach: 0.3 * SUB_LENGTH, avoid: 0.26, clear: 0.13, beam, spots });
+    super({ margin, exit: 0.6 * SUB_LENGTH, waits: SUB_WAIT, lanes, speed, steady: 0.5, z, reach: 0.3 * SUB_LENGTH, avoid: 0.26, clear: 0.13, beam, spots });
     this.every = SLOW_STEP;
     this.aim = 0.2;   // 光の向き (rad。下が正)
     // 遠くの影では、同じ部品の色をかすんだ青へ寄せ、縁を細くする
@@ -1284,8 +1278,7 @@ class Submarine extends Swimmer {
       ...(silhouette ? [[SUB_GLOW, [255, 250, 206], 0, { cast: false, rim: 0, fuzz: 0.3, opacity: 0.6 }]] : []),
     ].map(([shape, color, ...rest]) => [shape, tone(color), ...rest]));
     this.enter();
-    if (beam) this.dir = 1;
-    this.x = (beam ? rand(0.1, 0.2) : rand(0.62, 0.8)) * W;   // 初めは画面の中に置く。Twilight ではクジラの通り道から離れた右上、光を伸ばすときは行く手を広く空ける
+    this.x = rand(0.62, 0.8) * W;   // 初めは画面の中の、クジラの通り道から離れた右上に置く（Midnight では buildMidnight で置き直す）
   }
   step() {
     if (!super.step()) return;
@@ -1326,7 +1319,7 @@ const ANGLER = {
 class Anglerfish extends Swimmer {
   constructor({ z, lanes }) {
     // 明かりごと画面の外へ出す
-    super({ margin: 0.6 * ANGLER_LENGTH + ORB_RADIUS + 0.1, lanes, speed: ANGLER_SPEED, steady: 0.7, z, reach: 0.25 * ANGLER_LENGTH, avoid: 0.32, clear: 0.16 });
+    super({ margin: 0.6 * ANGLER_LENGTH + ORB_RADIUS + 0.1, exit: 0.85 * ANGLER_LENGTH, lanes, speed: ANGLER_SPEED, steady: 0.7, z, reach: 0.25 * ANGLER_LENGTH, avoid: 0.32, clear: 0.16 });
     const base = { length: ANGLER_LENGTH, shade: [38, 30, 84], rim: 0.8 }, skin = [150, 58, 86], fin = [214, 104, 74], lip = [236, 112, 108];
     const soft = { ...DETAIL, rough: 0.6 };   // 唇は縁の乱れを少し抑え、両端を丸く見せる
     this.tails = pieces({ ...base, x: -0.4 }, FAN_TAILS.map((t) => [t, fin, 1]));
@@ -1361,47 +1354,32 @@ class Relay extends Rota {
 }
 
 // ---- クジラの頭（Midnight） ----
-// 潜水艦が右から来るのに合わせて、左上から頭だけを降ろす。照らされると傷が見え、潜水艦が近づくと左上へ引く
+// 潜水艦が来るのに合わせて、反対側の上から頭だけを降ろす。照らされると傷が見え、潜水艦が近づくと引く
 class WhaleHead extends Whale {
   constructor(z) {
-    super(HEAD_FIRST);
+    super([0, 0]);   // 潜水艦の位置だけで動かすので、待ち時間は使わない
     this.z = z;
     // 傷は、照らされるまで見えないよう、白い縁を付けない
     this.parts = pieces({ length: HEAD_LENGTH, rim: 0.55, shade: [24, 28, 76] }, trunkParts({ color: [200, 202, 198], opts: { rim: 0, fuzz: 0.4 } }, { shade: [38, 46, 104] }));
     this.heading = 0.65;
-    this.tip = W >= H ? [0.34 * W, 0.46 * H] : [0.56 * W, 0.54 * H];   // 降りきったときの鼻先。潜水艦の光が届く高さにする
-    this.reach = 0.3; this.avoid = 0.5; this.clear = 0.35;   // 小魚がよける範囲
+    this.tip = W >= H ? [0.34 * W, 0.46 * H] : [0.56 * W, 0.54 * H];   // 左から降りきったときの鼻先（右からなら左右を返す）。潜水艦の光が届く高さにする
     this.depth = 0;       // 0 = 画面の外、1 = 降りきった所
-    this.down = false;
-    this.spot = [0, 0];   // 潜水艦が光を向ける所
-    this.locate();
+    this.spot = [-100 * unit, 0];   // 潜水艦が光を向ける所
   }
   get present() { return this.depth > 0; }
-  locate() {
-    const back = 0.95 * (1 - this.depth * this.depth * (3 - 2 * this.depth)) * unit, c = Math.cos(this.heading), n = Math.sin(this.heading);
-    const nose = [this.tip[0] - c * back, this.tip[1] - n * back];
-    this.origin = nose.map((v, i) => v - [c, n][i] * 0.5 * HEAD_LENGTH * unit);
-    this.x = nose[0] - c * 0.28 * unit; this.y = nose[1] - n * 0.28 * unit;
-    this.spot[0] = this.depth > 0.4 ? this.x : -100 * unit; this.spot[1] = this.y;
-  }
   step() {
-    const sub = this.sub;
-    if (this.depth === 0 && !this.down) {
-      if (this.wait > 0) { this.wait--; return; }
-      if (sub.parked) while (sub.dir > 0) sub.enter();   // 次は右から来させる
-      const gap = (sub.x - this.tip[0]) / unit;   // 潜水艦が着くまでに降りきれる距離で始める
-      const alone = sub.population.members.every((m) => m === sub || m.parked);   // 大きな物が 3 つ重ならないようにする
-      this.down = alone && !sub.parked && sub.dir < 0 && gap < 1.25 && gap > 1;
-      return;
-    }
-    if (this.down && sub.x < this.tip[0] + 0.3 * unit) this.down = false;
-    this.depth = clamp(this.depth + (this.down ? 1 : -1) / (HEAD_TIME * FPS), 0, 1);
-    if (this.depth === 0) this.wait = randIn(HEAD_WAIT) * FPS;
-    this.locate();
+    const { sub, tip } = this, flip = (x) => (sub.dir < 0 ? x : W - x);   // 位置は左から降りる形で求め、右からなら左右を返す
+    const alone = sub.present && sub.population.members.every((m) => m === sub || m.parked);   // 大きな物が 3 つ重ならないようにする
+    const gap = (flip(sub.x) - tip[0]) / unit;
+    this.depth = alone ? clamp(1 - Math.max(HEAD_STAY[0] - gap, gap - HEAD_STAY[1]) / HEAD_RAMP, 0, 1) : 0;
+    const back = 0.95 * (1 - this.depth * this.depth * (3 - 2 * this.depth)), c = Math.cos(this.heading), n = Math.sin(this.heading);
+    const behind = (d) => [flip(tip[0] - c * (back + d) * unit), tip[1] - n * (back + d) * unit];   // 鼻先から体の軸に沿って d だけ後ろの点
+    this.origin = behind(0.5 * HEAD_LENGTH);
+    [this.spot[0], this.spot[1]] = this.depth > 0.4 ? behind(0.28) : [-100 * unit, 0];
   }
   place() {
     const j = (s) => wobble(s) * 0.4;
-    const at = { angle: this.heading + j(JITTER_ANGLE), z: this.z, visible: this.present }, x = this.origin[0] + j(JITTER_POS) * unit, y = this.origin[1] + j(JITTER_POS) * unit;
+    const at = { angle: this.heading + j(JITTER_ANGLE), dir: -this.sub.dir, z: this.z, visible: this.present }, x = this.origin[0] + j(JITTER_POS) * unit, y = this.origin[1] + j(JITTER_POS) * unit;
     for (const p of this.parts) p.place(x, y, at);
   }
 }
@@ -1462,10 +1440,6 @@ class Ship extends Swimmer {
     ]);
     this.smoke = pieces({ length: SHIP_LENGTH, rim: 0.6, ...sameTear() }, SMOKES.map((shape) => [shape, [176, 178, 180], 1]));
     this.parts = [...this.body, ...this.smoke];
-    // 海の底に落ちる影（船体の形）。珊瑚と魚の上を通る
-    const hull = this.body[2];
-    this.floorShadow = spriteMesh(hull.texture, SHADOW_FRAG, { blur: { value: 4 }, opacity: { value: 0.22 } }, Z.shipShadow);
-    this.floorShadow.scale.set(hull.w * 1.25, hull.h * 0.8, 1);
   }
   enter() { this.dir *= -1; }   // 画面を出たら、向きを変えて戻る
   place() {
@@ -1476,13 +1450,7 @@ class Ship extends Swimmer {
     const [x, y, at] = this.pose(0, 0, 0);
     at.angle += Math.atan2(bow - stern, 2 * half) * 0.7;
     for (const p of this.body) p.place(x, y, at);
-    this.floorShadow.position.set(x, 0.91 * H, 0);
     placeSheets(this.smoke, SMOKE_HOLD, this.age, x, y, at);
-  }
-  dispose() {
-    super.dispose();
-    scene.remove(this.floorShadow);
-    this.floorShadow.material.dispose();
   }
 }
 
@@ -1598,12 +1566,12 @@ function buildSunlight() {
 function buildTwilight() {
   const whale = new DivingWhale(), manta = new Manta(), mola = new Mola();
   const big = [whale, manta, mola, new Submarine({ z: behindTissues(TISSUES.length) - 0.3, silhouette: true })];   // 潜水艦は、クジラがいちばん奥にいるときよりも奥に置く。間に挟むと、クジラが紙をくぐる途中で前後が入れ替わる
-  // 銀の小魚。いつもクジラより手前を泳ぐ。紙の間に挟むと、近づくクジラと前後が入れ替わるので、奥行きは紙の色の青み（haze）で見せる
+  // 銀の小魚。いつもクジラより手前を泳ぎ、マンタとマンボウだけをよける。紙の間に挟むと、近づくクジラと前後が入れ替わるので、奥行きは紙の色の青み（haze）で見せる
   const silver = (haze) => ({
     pickZ: () => behindTissues(0) + 0.6, shape: SARDINE, length: SMALL_LENGTH * 1.2, speed: SCHOOL_SPEED * 0.6, spread: 1.5, mount: PRESSED,
     colors: [[222, 230, 234], [190, 206, 218], [206, 218, 226]].map((c) => c.map((v, i) => v + (TISSUES[3].color[i] - v) * haze)),
   });
-  const schools = [[[0.12, 0.22], 0.35], [[0.3, 0.4], 0.2], [[0.47, 0.57], 0], [[0.64, 0.74], 0.2], [[0.8, 0.88], 0.35]].map(([lanes, haze]) => new School(big, lanes, silver(haze)));
+  const schools = [[[0.12, 0.22], 0.35], [[0.3, 0.4], 0.2], [[0.47, 0.57], 0], [[0.64, 0.74], 0.2], [[0.8, 0.88], 0.35]].map(([lanes, haze]) => new School([manta, mola], lanes, silver(haze)));
   return [new Tissues(), ...big, new Interlude(whale, randInt(2) ? [mola, manta] : [manta, mola]), ...schools, new Population([[schools, (count) => count]])];
 }
 
@@ -1618,12 +1586,14 @@ function buildMidnight() {
     lanes: H > W ? [0.6, 0.64] : [0.38, 0.5],   // 縦長の画面では、光が海の底へ届くよう低く通す
     spots: [head.spot, ...[wreck, chest, coral].map(([x, y]) => [x, y - 0.05 * unit])],
   });
-  if (chased) { sub.dir = -1; sub.x = head.tip[0] + 1.3 * unit; }   // 付いてきたクジラをすぐ照らせるよう、右から来させる
+  if (chased) sub.dir = -1;   // 付いてきたクジラを、来たときと同じ左上から降ろす
+  const start = head.tip[0] + 1.3 * unit;   // 初めは、クジラが降り始める少し手前に置く。艦は画面の外でも、光は画面に入っている
+  sub.x = sub.dir < 0 ? start : W - start;
   const angler = new Anglerfish({ z: 36, lanes: [0.42, 0.52] });
   const lanes = H > W ? [0.74, 0.2, 0.3, 0.4] : [0.63, 0.2, 0.27, 0.7];
   const [alfonsinos, coelacanths] = DEEP_KINDS.map((kind, i) => [0, 1].map((k) => new Fish(kind, lanes[i * 2 + k], 30 + i * 2 + k))), fish = [...alfonsinos, ...coelacanths];   // 潜水艦の陰に入らない高さにする
   const small = { pickZ: () => 28, colors: [PAPER.orange, [226, 84, 84], [238, 134, 48]], speed: SCHOOL_SPEED * 0.5, shade: [26, 28, 80] };   // 光の淡い黄に紛れない色にする
-  const schools = [[0.46, 0.56], [0.6, 0.7]].map((lanes) => new School([sub, angler, head, ...fish], lanes, small));
+  const schools = [[0.46, 0.56], [0.6, 0.7]].map((lanes) => new School([sub, angler, ...fish], lanes, small));
   return [
     makeBeam(5),
     new Scraps(9),
