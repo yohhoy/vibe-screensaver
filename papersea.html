@@ -29,6 +29,7 @@ const FPS = 10;                    // 1 秒のコマ数。コマの間は補間�
 const SLOW_STEP = 3;               // 海藻・潜水艦・紙くずを置き直すコマの間隔（約 3 回/秒）。間は止めておく
 const SEA_STEP = 10;               // 波の形と船を替えるコマの間隔（1 回/秒）
 const MAX_PIXEL_RATIO = { pc: 2, touch: 2 };
+const RESIZE_WAIT = 300;           // 画面の大きさが変わり終わったとみなすまでの時間 (ms)
 const SWING = { 1: [0], 3: [0, 1, 2, 1], 4: [0, 1, 2, 3, 2, 1] };   // 行って戻るように差し替える紙の順。キーは枚数
 const FUZZ = 0.6;                  // 縁から飛び出す毛羽の量（1 が標準。本数と長さが変わる）
 const JITTER_POS = 0.0015;         // 置き直しのぶれ（位置）
@@ -1965,8 +1966,27 @@ function setScene(index) {
   sceneNameEl.textContent = s.name;
 }
 
-// 画面の大きさに合わせる。紙片は画素の大きさで描くので、シーンごと作り直す
+// 画面の大きさが変わっても、そのまま写せる状態（長さを画素で持たないもの）
+const CARRIED = ['age', 'wait', 'parked', 'dir', 'speed', 'above', 'slope', 'aim', 'next', 'whaleCame'];
+// 作り直した物に、前の物 olds の動きと登場の順番を写す。同じシーンの物は同じ順に並ぶので、順に対応づける。w・h は前の画面の大きさ
+function carryOver(olds, w, h) {
+  const [from, to] = [olds, things].map((list) => list.filter((t) => [Swimmer, Whale, Rota].some((c) => t instanceof c)));
+  from.forEach((o, i) => {
+    const t = to[i];
+    for (const key of CARRIED) if (key in o) t[key] = o[key];
+    if (o instanceof Rota) t.members = o.members.map((m) => to[from.indexOf(m)]);
+    if (o instanceof FarWhale) t.x0 = o.x0 * W / w;
+    if (!(o instanceof Swimmer)) return;
+    // 画面の中では画面に対する割合を、外では端からの距離（短い辺に対する割合）を保つ。端にいる物が消えたり、外で待つ物が急に現れたりしないようにする
+    const inside = clamp(o.x, 0, w);
+    t.x = inside * W / w + (o.x - inside) * unit / Math.min(w, h);
+    for (const key of ['y', 'y0']) if (key in o) t[key] = o[key] * H / h;
+  });
+}
+
+// 画面の大きさに合わせる。紙片は画素の大きさで描くので、シーンごと作り直し、生き物の動きは引き継ぐ
 function layout() {
+  const olds = things, w = W, h = H;
   renderer.setSize(innerWidth, innerHeight);
   W = renderer.domElement.width; H = renderer.domElement.height;
   unit = Math.min(W, H);
@@ -1975,6 +1995,15 @@ function layout() {
   camera.updateProjectionMatrix();
   screen.res.value.set(W, H); screen.unit.value = unit; screen.px.value = px;
   setScene(sceneIndex);
+  carryOver(olds, w, h);
+  nextDraw = 0;   // 大きさを変えると描いた絵が消えるので、次のコマを待たずに描く
+}
+
+// 大きさが変わり続ける間は待ち、止まってから 1 回だけ作り直す
+let resizeTimer = 0;
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(layout, RESIZE_WAIT);
 }
 
 // ---- 強度 ----
@@ -2003,7 +2032,7 @@ setupControls({
     level: () => level / (LEVELS - 1),
   },
   keys: { KeyC: startPaw },   // 隠し要素の猫の前足（操作ガイドには表示しない）
-  onResize: layout,
+  onResize,
 });
 
 // ---- 開始 ----
