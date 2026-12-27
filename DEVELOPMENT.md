@@ -167,13 +167,13 @@ setupControls({
 
   | id | ボタン | 基準 |
   |---|---|---|
-  | `nature` | 自然 | 屋外の自然現象や生き物を眺める |
-  | `forward` | 前進 | 一人称で先へ進み続ける |
-  | `exhibit` | 鑑賞 | 室内で置物・演目を眺める |
-  | `mechanism` | 仕掛け | 装置の中を物が流れ続ける |
-  | `growth` | 成長 | 構造が積み上がり画面を埋めていく |
+  | `nature` | 自然 | 自然の景色や生き物を眺める |
+  | `forward` | 前進 | 視点が前へ進み続ける |
+  | `exhibit` | 鑑賞 | 置物や演目を眺める |
+  | `mechanism` | 仕掛け | 道筋をたどる動きを外から眺める |
+  | `growth` | 成長 | 構造や絵が出来上がっていく |
 
-  - 迷ったら主役で決める。主役が「環境」なら `nature`、「自分の移動」なら `forward`、「置かれた物」なら `exhibit`、「流れる物」なら `mechanism`、「増えていく構造」なら `growth`（例: クラゲ水槽は生き物が主役なので `nature`、光の塔は積み上がりが主役なので `growth`）。
+  - 迷ったら、画風やカメラの動きではなく主役で決める（例: papersea は和紙でも海の生き物が主役なので `nature`、dominoes は視点が動いても倒れる列が主役なので `mechanism`、orrery は装置でも置物なので `exhibit`、hexnet は物が流れても育つ過程が主役なので `growth`）。
   - タグを増やすときは、index.html の `#filter` にボタンを足す。
 - README.md の作品ごとの節（概要・操作）を更新する。説明の長さと書くことは new-work スキルの「仕上げる」に沿う。
 - 新作や見た目が大きく変わったときは、README.md のサムネイル（`docs/images/<作品名>.jpg`、640×360）を撮り直し、作品ごとの節の見出しの下に載せる。`node tools/video-export.mjs <作品名> --hidden off --out <作品名>.png` で撮り（HUD は写らない。起動直後に絵が揃わない作品は `--warmup` を長くする）、`node tools/img.mjs grid <作品名>.png --max 640 --out docs/images/<作品名>.jpg` で 640×360 にする。隠し要素は写さない。README で「隠し要素」として扱うものを、サムネイルで見せてしまわないため。
