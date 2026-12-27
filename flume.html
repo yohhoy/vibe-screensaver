@@ -1923,6 +1923,7 @@ setupControls({
     renderer.setSize(innerWidth, innerHeight);
     layoutScreen();
     castLayers();
+    nextDraw = 0;   // 大きさを変えると描いた絵が消えるので、次に描く時刻を待たずに描く
   },
 });
 
