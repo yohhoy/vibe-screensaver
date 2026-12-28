@@ -8,8 +8,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 </head>
@@ -656,6 +656,7 @@ function buildEnv() {
   envScene.add(sky.clone());
   scene.environment?.dispose();
   scene.environment = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
+  glassMat.envMap = scene.environment;   // envMapIntensity は scene.environment には効かないので、材質にも持たせる
   pmrem.dispose();
 }
 
@@ -1835,7 +1836,7 @@ function copyFrameForMirrors() {
   if (radio?.f != null) seen = (radio.inView = !!floors.get(radio.f)?.plan.blocks.some((b) => b.kind === 'sphere' && b.mesh && _frustum.intersectsObject(b.mesh))) || seen;
   if (!seen) sinceCopy = Infinity;
   else if (++sinceCopy >= MIRROR_COPY_EVERY) {
-    renderer.copyFramebufferToTexture(_frameAt, frameTex);
+    renderer.copyFramebufferToTexture(frameTex, _frameAt);
     sinceCopy = 0;
   }
   mirrorUniforms.reflOn.value = sinceCopy === Infinity ? 0 : 1;

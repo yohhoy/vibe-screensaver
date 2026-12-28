@@ -8,8 +8,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 </head>
@@ -476,7 +476,7 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), BL
 // composer が渡す大きさより粗く描く
 const setBloomSize = bloom.setSize.bind(bloom);
 bloom.setSize = (width, height) => setBloomSize(width * BLOOM.scale, height * BLOOM.scale);
-// three.js（r160）のブルームは、ぼかしの重みが端でも中心の 6 割あるところで打ち切られる（標準偏差がぼかしの半径と同じ）。
+// three.js（r180）のブルームは、ぼかしの重みが端でも中心の 6 割あるところで打ち切られる（標準偏差がぼかしの半径と同じ）。
 // 炎のように小さくてとても明るい点では、打ち切りの境目が四角い光の縁として見える。端でほぼ 0 になる重みに差し替える
 for (const material of bloom.separableBlurMaterials) {
   const radius = material.defines.KERNEL_RADIUS;
@@ -488,7 +488,7 @@ composer.addPass(new ShaderPass(VIGNETTE_SHADER));
 composer.addPass(new OutputPass());
 // TemporalAAPass は明るさがそのままの状態で縁をならすので、炎や照り返しのような明るい物と暗い背景の境目には段差が残り、
 // ゆっくり動くとちらつく。トーンマッピングのあとの絵で、もう一度縁をならす
-composer.addPass(new SMAAPass(innerWidth, innerHeight));
+composer.addPass(new SMAAPass());
 
 // 金属に映り込む部屋。暗い壁と天井、明かりに照らされた机だけの簡単な部屋を撮り、粗さに応じてぼかす（PMREM）。
 // 時代を替えるたびに、机の色を替えて撮り直す

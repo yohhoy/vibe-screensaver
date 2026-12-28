@@ -8,8 +8,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 <!-- 右上の再生位置は、操作ガイドと同時に出し、同じときに消す -->
@@ -1435,9 +1435,9 @@ function resize() {
   const { uStill } = backdrop.material.uniforms;
   uStill.value?.dispose();
   uStill.value = new THREE.FramebufferTexture(size.x, size.y);
-  renderer.copyFramebufferToTexture(new THREE.Vector2(), uStill.value);
+  renderer.copyFramebufferToTexture(uStill.value);
   renderer.render(frontBlur, camera);   // 手前をぼかして描き直し、もう一度写す
-  renderer.copyFramebufferToTexture(new THREE.Vector2(), uStill.value);
+  renderer.copyFramebufferToTexture(uStill.value);
   camera.layers.set(WATER_LAYER);
   camera.layers.enable(SHAKE_LAYER);
   shared.uResolution.set(size.x, size.y, vec(...VIEWS.wide.from).length() / camera.position.length());

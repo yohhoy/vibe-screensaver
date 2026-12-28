@@ -3,7 +3,7 @@
 ## 方針
 
 - 1 作品 = HTML 1 ファイル。全作品で共通の処理は [common.js](common.js)、共通の CSS は [common.css](common.css) にまとめ、各 HTML から読み込む。ビルド・npm は使わない。
-- Three.js（v0.160.0）は jsDelivr から importmap で読み込む。importmap は外部ファイルにできないので、各 HTML に書く。
+- Three.js（v0.180.0）は jsDelivr から importmap で読み込む。importmap は外部ファイルにできないので、各 HTML に書く。
 - 動作環境は WebGL2 に対応したブラウザ（最近の Chrome / Safari / Firefox / Edge）。Three.js を CDN から読み込むため、インターネット接続が必要。
 - 調整できる値はファイル冒頭の「設定」節に定数で置く（全作品で共通の値は common.js の「設定」）。名前だけで意味・単位が分からない定数には、その行のコメントに意味・単位・範囲を書く（`CAM_FOV` や `FISH_COLOR` のように名前で分かるものには書かなくてよい）。定数の一覧表はドキュメントに作らない（コメントと二重になり、食い違うため）。
 - 時間で進む位相（うねり・明滅など）は JS（倍精度）で 0〜2π に収めてからシェーダーに渡す。GPU の float に経過秒をそのまま渡すと、長時間動かしたときに動きが荒れる。
@@ -13,7 +13,7 @@
 - `UnrealBloomPass` は CSS ピクセルの大きさで描く（`bloom.setSize` を差し替えて `renderer.getPixelRatio()` で割る。手本は [hexnet.html](hexnet.html)、さらに粗くするなら [aurora.html](aurora.html) の `BLOOM_SCALE`）。倍率のまま描くと、負荷が倍率の 2 乗で増え（hexnet は Retina で GPU タイマーが約 3 割減った）、にじみの広がりも画面で変わる。光の芯の鋭さで見せる作品は、にじみが粗くちらつくことがあるので、倍率に合わせて描く版と見比べて決める。既存の作品を変えると倍率の高い画面でにじみが広がるので、その画面で見比べて強さ・半径を直す。
 - 最後のパスが自前の `ShaderPass` なら、そのシェーダーに `#include <colorspace_fragment>` を書き、`OutputPass` を足さない（トーンマッピングを使わないとき。全画面の処理が 1 回減る）。パスを外すと three.js が UUID に引く `Math.random` の回数が変わるので、変更前と比べるときは、外したパスを作るだけの行を一時的に残す。
 - 不透明度を使わない浮動小数点の描画先は、common.js の `compactHdrFormat(renderer, samples)` で形式を選ぶ。1 画素 4 バイトの形式になり、半精度の RGBA より軽い（これまでの作品では GPU タイマーが 1.5〜4 割減った）。
-- `InstancedMesh` と普通の `Mesh` がどちらも影を落とすときは、`InstancedMesh` に専用の深度素材（`customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })`）を持たせる。three.js r160 は影の深度素材を全物体で使い回すので、両方を交互に描くたびにシェーダーのキーを作り直し、毎コマのゴミと GC が増える（dominoes では割り当ての大きな割合を占めていた）。
+- `InstancedMesh` と普通の `Mesh` がどちらも影を落とすときは、`InstancedMesh` に専用の深度素材（`customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })`）を持たせる。three.js r180 は影の深度素材を全物体で使い回すので、両方を交互に描くたびにシェーダーのキーを作り直し、毎コマのゴミと GC が増える（dominoes では割り当ての大きな割合を占めていた）。
 - `EffectComposer` に描画先を渡すと、解像度の倍率が 1 になる。`composer.setPixelRatio(renderer.getPixelRatio())` も呼んで倍率を合わせる（呼ばないと、高 DPI の画面で解像度が落ちる）。
 - コードの簡略化・削減を頼まれたら、案ごとに増減する行数を示す（適用したら `tools/code-size.mjs` で測る）。行数が増える案は、増えても得るものが大きいときだけ出す。見た目が変わる案も出してよいが、どう変わるかを書き、ユーザが見比べて選ぶ。
 - 一部の場面だけを特別扱いする分岐や専用の処理を足す前に、既存のルールや定数の調整で近似できないかを考える。
