@@ -203,7 +203,8 @@ const TERRAIN_GLSL = /* glsl */`
   vec2 ground(vec2 p, float bump) {
     float d = p.x - coastAt(p.y);
     float h = d < 0.0 ? ${LAND_HEIGHT.toFixed(1)} * (1.0 - exp(d * ${(SLOPE / LAND_HEIGHT).toFixed(5)})) : max(-${SLOPE} * d - 0.0006 * d * d, -9.0);
-    for (int i = 0; i < ${ROCK_COUNT}; i++) {
+    // 波打ち際から 10 m より陸の側では、岩も砂の道も地面より低く、高さに効かないので飛ばす
+    if (d > -10.0) for (int i = 0; i < ${ROCK_COUNT}; i++) {
       vec4 o = uRocks[i];
       vec2 q = p - o.xy;
       if (abs(q.y) > 40.0) continue;
@@ -1586,7 +1587,7 @@ function setScene(index) {
     material.defines = s.style ? { [s.style]: 1 } : {};
     material.needsUpdate = true;
   }
-  for (const { shadow } of props) shadow.visible = s.shadow > 0;
+  for (const prop of props) prop.shadow.visible = s.shadow > 0 && !farPalms.slice(0, LEANING).includes(prop);      // 遠くのヤシの影は、林に隠れて見えにくいので省く。砂浜に立つ傾いたヤシには残す
   for (const { solid } of [fallen, nut, ...drifts]) solid.visible = s.style !== 'POSTER';      // 平らな砂の面を残す
   cardUniforms.uPrint.value = s.print;
   sceneNameEl.textContent = s.name;
