@@ -1029,7 +1029,8 @@ function buildMascot(dir) {
 //         drift（左右どちらへ寄りやすいか）, lastBack（前のマスで奥へ戻った）, maxRow, active（まだ先を作る）, ended（終わりまで作った）,
 //         merge（合流先 { path, seg, s }）, marbles }
 // 区間: 転がり { type: 'roll', pts, cum, len, arc（曲がりの中心）, hidden, row } と、
-//       落下 { type: 'fall', a, b, dh（落ちる高さ）, dist（横の距離）, T（落ちる秒）, hidden, row }
+//       落下 { type: 'fall', a, b, dh（落ちる高さ）, dist（横の距離）, T（落ちる秒）, hidden, row }。
+//       どちらも lastOut（最後に玉が通り抜けた時刻。画面に入ってからまだ通っていなければ、入った時刻）を持つ
 const cells = new Map();
 let paths = [];
 let finalRow = 0;            // この行より前の行は、高さが確定している
@@ -1891,7 +1892,7 @@ function updateMarbles(dt) {
     for (const m of path.marbles) {
       m.age += dt;
       const st = stepMarble(m, dt);
-      const old = { path: m.path, seg: m.seg, s: m.s, t: m.t, v: m.v, v0: m.v0 };
+      const old = { path: m.path, seg: m.seg, s: m.s, t: m.t, v: m.v, v0: m.v0 }, from = path.segs[m.seg - path.base];
       Object.assign(m, { path: st.path, seg: st.seg, s: st.s, t: st.t, v: st.v, v0: st.v0 });
       positionOf(m, tmpA);
       if (front && tmpA.distanceTo(front.pos) < MARBLE_RADIUS * 2.04) {
@@ -1901,6 +1902,7 @@ function updateMarbles(dt) {
       } else {
         if (st.landed > 0.3) m.bounce = { t: 0, a: Math.min(BOUNCE_MAX, BOUNCE_HEIGHT * st.landed) };
         if (st.done) m.done = true;
+        if (st.path !== old.path || st.seg !== old.seg) from.lastOut = time;
         if (m.path !== path) transfers.push([m, path]);
       }
       if (m.bounce && (m.bounce.t += dt) > 1) m.bounce = null;
@@ -1948,22 +1950,29 @@ function placeMarbleShadow(m) {
   m.caustic.material.opacity = fade * fade;
 }
 
-// 玉を出す所: 経路の上で、画面の外から画面の中へ入る直前の点
-function findEntry(path) {
-  let last = null;
-  for (let n = 0; n < path.segs.length && n < 60; n++) {
-    const seg = path.segs[n];
+// 玉を出す所: 経路の上で、画面の外（か、通路の中）から画面の中へ入る直前の点。画面の外へ出てまた入る経路では、入るたびに 1 つ
+// （玉は画面の外へ出ると消えるので、最初の 1 つだけだと、入り直したあとの区間に玉が来ない）。
+// wait は、そこを最後に玉が通ってからの秒数
+function findEntries(path) {
+  const entries = [];
+  let last = null, inside = false;   // 画面に入る直前の点と、画面の中をたどっているか
+  path.segs.forEach((seg, n) => {
     const samples = seg.type === 'roll' ? Math.max(1, Math.ceil(seg.len / 0.3)) : 1;
     for (let k = 0; k < samples; k++) {
-      const s = seg.type === 'roll' ? seg.len * k / samples : 0;
+      const s = seg.len * k / samples || 0;
       const p = seg.type === 'roll' ? rollPoint(seg, s) : seg.a;
       // 玉が少しでも画面にかかる点の手前で出す（玉の全体が画面の外にある所で作り、縁で湧いて見えないようにする）
-      const inside = !seg.hidden && onScreen(tmpA.set(...p), MARBLE_RADIUS);
-      if (inside) return last ? { ...last, at: [...p] } : null;
-      last = { seg: path.base + n, s };
+      if (seg.hidden || !onScreen(tmpA.set(...p), MARBLE_RADIUS)) {
+        last = { seg: path.base + n, s };
+        if (!seg.hidden) inside = false;
+        continue;
+      }
+      seg.lastOut ??= time;
+      if (!inside && last) entries.push({ ...last, at: p, wait: time - seg.lastOut });
+      inside = true;
     }
-  }
-  return null;
+  });
+  return entries;
 }
 // 転がりの区間で、始めから長さ s 進んだ点
 function rollPoint(seg, s) {
@@ -1975,12 +1984,13 @@ function rollPoint(seg, s) {
 function spawnMarble() {
   const options = [];
   for (const path of paths) {
-    const e = findEntry(path);
-    if (!e || path.marbles.some((m) => Math.abs(m.seg - e.seg) <= 2)) continue;
-    // 画面にある玉から離れた経路を選びやすくする
-    let d = 6;
-    for (const m of marbles) d = Math.min(d, Math.hypot(m.pos.x - e.at[0], m.pos.z - e.at[2]));
-    options.push({ e, path, w: (d + 0.5) ** 2 });
+    for (const e of findEntries(path)) {
+      if (path.marbles.some((m) => Math.abs(m.seg - e.seg) <= 2)) continue;
+      // 画面にある玉から離れた所と、長く玉が通っていない所を選びやすくする
+      let d = 6;
+      for (const m of marbles) d = Math.min(d, Math.hypot(m.pos.x - e.at[0], m.pos.z - e.at[2]));
+      options.push({ e, path, w: (d + 0.5) ** 2 * (e.wait + 1) ** 4 });
+    }
   }
   const o = pickWeighted(options);
   if (o) createMarble(o.path, o.e.seg, o.e.s);
