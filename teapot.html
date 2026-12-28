@@ -10,8 +10,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 <style>
@@ -544,11 +544,7 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;   // 影のぼけは時代ごとに shadow.radius で変える
 document.body.appendChild(renderer.domElement);
-// three.js（r160）は透過の描画先の大きさを getDrawingBufferSize で決め、ほかには使わない。透けた景色はぼけてもよいので、
-// ここで縮めて透過の描画を軽くする。時代の描画先の大きさは drawingBufferSize で求める。
-// r172 以降なら、差し替えずに renderer.transmissionResolutionScale = TRANSMISSION_SCALE で済む
-const drawingBufferSize = renderer.getDrawingBufferSize.bind(renderer);
-renderer.getDrawingBufferSize = (target) => drawingBufferSize(target).multiplyScalar(TRANSMISSION_SCALE).round();
+renderer.transmissionResolutionScale = TRANSMISSION_SCALE;   // 透けた景色はぼけてもよいので、縮めて透過の描画を軽くする
 
 const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 0.1, 100);
 
@@ -568,7 +564,7 @@ const composite = new FullScreenQuad(new THREE.ShaderMaterial({
 }));
 
 function resizeTargets() {
-  const size = drawingBufferSize(new THREE.Vector2());
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   for (const t of targets) t.setSize(size.x, size.y);
   // 太い線は画素で太さを決めるので、描画先の大きさと解像度の倍率に合わせる
   for (const m of lineMaterials) {
@@ -1509,15 +1505,22 @@ function roomEnvironment() {
   return roomTexture;
 }
 
+// 周りの光を使う時代に、周りの光を当てる。envMapIntensity は scene.environment には効かないので、材質にも持たせる
+function addEnvironment(era) {
+  if (!era.environment || era.scene.environment) return;
+  era.scene.environment = roomEnvironment();
+  era.scene.traverse(({ material }) => { if (material?.isMeshStandardMaterial) material.envMap ??= era.scene.environment; });
+}
+
 // 時代を描き始める前の準備。周りの光を使う時代なら作ってから、時代ごとの準備（キューブマップを撮るなど）をする
 function prepareEra(era) {
-  if (era.environment) era.scene.environment ??= roomEnvironment();
+  addEnvironment(era);
   era.prepare?.();
 }
 
 // 時代のシェーダーを裏で作る。巡回ごとに差し替える材質も、選び直したときに引っかからないよう全部作る
 async function warmupEra(era) {
-  if (era.environment) era.scene.environment ??= roomEnvironment();
+  addEnvironment(era);
   for (const scene of era.extraScenes) await renderer.compileAsync(scene, camera);
   if (!era.variants) return renderer.compileAsync(era.scene, camera);
   for (const apply of era.variants) { apply(); await renderer.compileAsync(era.scene, camera); }

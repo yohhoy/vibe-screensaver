@@ -8,8 +8,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 </head>
@@ -319,7 +319,7 @@ varying vec3 vBlockNormal;`;
 const SUN_SHADOW_ENV = `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 if ( shadowEnv < 1.0 && receiveShadow ) {
-  float sunShadow = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );
+  float sunShadow = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowIntensity, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );
   reflectedLight.indirectSpecular *= mix( 1.0, mix( shadowEnv, 1.0, sunShadow ), smoothstep( 0.0, 0.15, dot( geometryNormal, directionalLights[ 0 ].direction ) ) );
 }
 #endif`;
@@ -429,6 +429,8 @@ function buildEnvironment(sky, ground, band = 0) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment?.dispose();
   scene.environment = pmrem.fromScene(env, 0.02).texture;
+  // envMapIntensity は scene.environment には効かないので、材質にも持たせる
+  for (const m of [cubeMaterial, treeMaterial, mascotMaterial, ...sharedMarbleMaterials]) m.envMap = scene.environment;
   pmrem.dispose();
   env.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
 }
@@ -1738,7 +1740,10 @@ function marbleSet(kind) {
       }) }));
     });
   }
-  for (const m of [...plain, ...pattern]) sharedMarbleMaterials.add(m);
+  for (const m of [...plain, ...pattern]) {
+    m.envMap = scene.environment;
+    sharedMarbleMaterials.add(m);
+  }
   return (marbleSets[kind] = { plain, pattern });
 }
 const shadowAlpha = gradientTexture(32, (u, v) => 1 - smooth(0.25, 1, Math.hypot(u - 0.5, v - 0.5) * 2));

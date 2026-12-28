@@ -8,8 +8,8 @@
 <script src="common.js"></script>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
 } }
 </script>
 </head>
@@ -2125,7 +2125,7 @@ function captureSwap() {
   common.uPicture.value?.dispose();
   const picture = common.uPicture.value = new THREE.FramebufferTexture(x, y);
   picture.minFilter = picture.magFilter = THREE.LinearFilter;
-  renderer.copyFramebufferToTexture(new THREE.Vector2(), picture);
+  renderer.copyFramebufferToTexture(picture);
   common.uWide.value = x / y;
   setScene(sceneIndex);
   swap = now;
