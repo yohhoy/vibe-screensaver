@@ -414,6 +414,8 @@ ${NOISE_GLSL}
 void main() {
   vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y), q = p / unit;
   float d = p.y - top * res.y - unit * (0.030 * sin(q.x * 2.3 + seed * 2.1 + phase) + 0.012 * sin(q.x * 5.1 + seed * 4.7 - phase));
+  gl_FragColor = vec4(0.0);
+  if (d < -12.0 * px) return;   // 縁のほつれ（約 9 基準画素）より上は透明なので、計算しない
   vec2 s = p / (560.0 * px) + vec2(0.012 * sin(phase), 0.0);
   float c1 = cos(seed * 1.9), s1 = sin(seed * 1.9);
   float f = texture2D(fibres, mat2(c1, s1, -s1, c1) * s + seed * 0.37).r;
@@ -443,8 +445,11 @@ vec2 lit() {
   vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y), d = (p - light.xy) / unit, o = (p - orb.xy) / unit;
   float c = cos(light.z), s = sin(light.z);
   vec2 q = mat2(c, -s, s, c) * d;
-  vec2 e = vec2(beamEdge(q, 0.21, ${BEAM_LENGTH.toFixed(3)}, 0.05), beamEdge(q, 0.30, ${(BEAM_LENGTH + 0.07).toFixed(3)}, 0.085)) + torn(q);
-  vec2 r = length(o) - vec2(${ORB_RADIUS.toFixed(3)}, ${(ORB_RADIUS + 0.06).toFixed(3)}) + torn(o);
+  vec2 e = vec2(beamEdge(q, 0.21, ${BEAM_LENGTH.toFixed(3)}, 0.05), beamEdge(q, 0.30, ${(BEAM_LENGTH + 0.07).toFixed(3)}, 0.085));
+  vec2 r = length(o) - vec2(${ORB_RADIUS.toFixed(3)}, ${(ORB_RADIUS + 0.06).toFixed(3)});
+  float near = 0.011 + px / unit;   // ちぎった縁の凹凸（±0.01）が効く範囲。縁から離れた所では結果が変わらないので、計算を省く
+  if (light.w > 0.0 && min(abs(e.x), abs(e.y)) < near) e += torn(q);
+  if (orb.z > 0.0 && min(abs(r.x), abs(r.y)) < near) r += torn(o);
   return max(light.w * clamp(0.5 - e * unit / px, 0.0, 1.0), orb.z * clamp(0.5 - r * unit / px, 0.0, 1.0));
 }
 `;
@@ -458,6 +463,8 @@ varying vec2 vUv;
 ${LIGHT_GLSL}
 void main() {
   vec4 t = texture2D(map, vUv);
+  gl_FragColor = vec4(0.0);
+  if (t.a == 0.0) return;   // 紙の無い所では明かりを計算しない
   vec3 c = t.rgb / max(t.a, 0.001);
   float white = smoothstep(0.80, 0.95, min(c.r, min(c.g, c.b)));
   vec3 dark = mix(shade * (0.8 + 0.4 * dot(c, vec3(0.3, 0.59, 0.11))), vec3(0.42, 0.50, 0.76), white * 0.8);
