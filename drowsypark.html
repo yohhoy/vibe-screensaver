@@ -1,0 +1,1483 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Drowsy Park</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  Scene: <span id="scene-name"></span><br>
+  <span class="pc-only">Space: 次の遊具 / F・ダブルクリック: 全画面 / ↑↓: 羊の数</span>
+  <span class="touch-only">左右スワイプ: 次の遊具 / 上下スワイプ: 羊の数</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, rand, randInt, randSign, randomInterval, seededRandom, IS_TOUCH, fadeAndRun, logPosition, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は、羊の体の半径がおよそ 1。遊具は原点に置き、+z が手前（カメラ側）
+const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
+
+// シーン。sky: 夜空の上と下の色、glow: 丘のすぐ上の、ほのかに明るい空の色、haze: 奥の地面と木をかすませる色（空より暗くし、境目をはっきり見せる）、
+// hills: 奥に重ねる丘の色（奥、手前）、ground: 地面の色、ambient: 灯りの届かない所の明るさの色、
+// eye: カメラの高さ、target: 見る点の高さ、view: 遊具の位置で画面の縦に収まる長さ、lamp: 主な灯りの位置、
+// front: 地面の羊を置く手前の端（SHEEP_AREA.front の代わり。足元の広い遊具で使う）、width: 縦長の画面で横に収める長さ（FRAME_WIDTH の代わり）、treeTall: TREE_TALL の代わり（幅の広い遊具に木を重ねない）、
+// frontTall: 手前の木だけの treeTall（遊具の両端にかぶらないよう画面の外へ出し、そこから渡る灯りだけを見せる）、
+// tall: 縦長の画面での eye・target・stars（stars: 夜空の星の多さ。STARS の代わり）
+const SCENES = [
+  { name: 'Ferris Wheel', sky: ['#1d2549', '#33406d'], glow: '#4f639a', haze: '#2c3a63', hills: ['#3a4d7d', '#324566'], ground: '#5f7051', ambient: '#7c86c4', eye: 3.5, target: 12.5, view: 35, lamp: [0, 13.5, 6] },
+  { name: 'Carousel', sky: ['#36203e', '#573553'], glow: '#885a74', haze: '#46304c', hills: ['#6a4562', '#543c58'], ground: '#637562', ambient: '#a07fae', eye: 6.5, target: 8.4, view: 30, lamp: [0, 8, 8], front: 0.345 },
+  { name: 'Coaster', sky: ['#29244e', '#403a70'], glow: '#62589a', haze: '#3a3a66', hills: ['#4f4886', '#444474'], ground: '#677864', ambient: '#8c80c4', eye: 9, target: 8, view: 28, lamp: [0, 11, 9], front: 0.335, width: 33, treeTall: 0.8, frontTall: 1.04,
+    tall: { eye: 26, target: 11, stars: 0.7 } },
+];
+const CAM_FOV = 40;
+const VIEW_SLOPE = Math.tan(CAM_FOV * Math.PI / 360);   // 画面の縦の半分に映る長さの、カメラからの距離に対する比
+const FRAME_WIDTH = 25;   // 縦長の画面でも、遊具の位置で横に収める長さ
+
+// 観覧車。y: 輪の中心の高さ、radius: 輪の半径、cars: ゆりかごの数、drop: 結び目からゆりかごの縁までの長さ、z: ゆりかごの奥行きの位置（輪より手前に吊り、羊の顔を輪で隠さない）
+const WHEEL = { y: 14.5, radius: 9.2, cars: 12, drop: 2.3, z: 0.9 };
+const WHEEL_PERIOD = 180;                 // 1 周の秒数
+const SPEED_SWING = [0.22, 19];          // 遊具の速さの揺らぎの幅（割合）と周期（秒）
+const WHEEL_SAG = [0.012, 0.022];        // 輪のたわみ（半径に対する比）。空のときと、満席で増える分
+// 足元の台座（半径・奥行きの半分・厚み・奥へのずれ）と、柵（左右・奥・手前の位置、桟の間隔）。台座は、いちばん下のゆりかごに当たらない低さにする
+const PLINTH = { x: 8, z: 4.8, height: 0.55, back: 1 };
+const FENCE = { x: 11.2, back: -8.5, front: 2.6, gap: 1.15 };
+const CAR = { x: 1.95, z: 1.15, depth: 1.2, lip: 0.28 };   // ゆりかごの幅と奥行きの半分、深さ、手前の縁を下げる量
+const SEATED = { size: 0.9, sit: { y: 0.52, z: 0.30, gap: 0.86 } };   // 席の羊の大きさと、ゆりかごでの位置（縁からの高さ、手前へのずれ、2 頭のときの左右のずれ）
+// 1 頭だけで乗る羊の向き（ラジアン。0 が手前）。w の割合で選び、左右はランダム。2 頭のときは、どちらも手前を向く
+const SOLO_TURNS = [{ w: 0.45, turn: [0, 0.35] }, { w: 0.4, turn: [0.7, 1.6] }, { w: 0.15, turn: [2.6, 3.14] }];
+const COLOR_WHEEL = { rim: '#c4965a', ring: '#a9b0cf', spoke: '#d9c7a2', leg: '#5f6b9c', cushion: '#e3b56c', plinth: '#b79a72', button: '#8d5f4c', stitch: '#efe0bf', fence: '#cfc0ab' };
+const COLOR_CARS = ['#7482b4', '#d3bd95', '#a98a9c'];      // ゆりかごの色
+// 布団の配色（2 台ずつ同じ柄で、配色を変える）
+const COLOR_QUILTS = [['#d9a75f', '#efe0c2', '#6f7fb3'], ['#c98f8c', '#ecdcc8', '#7f9c9a']];
+
+// 回転木馬。floor: 台の半径と厚み、seat: 座席の円の半径・高さ・上下の幅（半分）、roof: 屋根の縁の半径と高さ、gores: 屋根の縦縞の数、column: 中の柱の半径
+const CAROUSEL = { floor: 10.6, thick: 0.8, seat: 8, seatY: 4.2, bob: 0.85, roof: 10.9, roofY: 11.4, gores: 18, column: 1.6 };
+const CAROUSEL_PERIOD = 175;             // 1 周の秒数（座席の動く速さを、観覧車とほぼ揃える）
+const COLUMN_STRIPES = { count: 4, slant: 0.24 };   // 中の柱の縞。1 周の本数と、高さ 1 あたりのずれ（本数に対する比）
+const COLUMN_GLOW = 0.18;                // 中の柱が灯りとして光る量
+const BOB_PERIOD = 15, BOB_WAVES = 2;    // 座席が上下する周期（秒）と、1 周に並ぶ波の数
+// 座席 3 種。同じ物が隣り合わない順に並べる。sit: 羊の位置（座席の原点からの高さ、外へのずれ、2 頭のときの前後のずれ）、
+// solo: 1 頭だけで乗る羊の向き（無ければ SOLO_TURNS から選ぶ。0 が外、π/2 が進む向き。木馬では、顔が馬の首に隠れないよう斜めに寝かせる）
+const SEAT_KINDS = [
+  { name: 'horse', sit: { y: 1.62, z: 0.05, gap: 0.78 }, solo: 0.75 },
+  { name: 'pillow', sit: { y: 1.0, z: 0.35, gap: 0.84 } },
+  { name: 'cloud', sit: { y: 1.12, z: 0.35, gap: 0.84 } },
+];
+const CAROUSEL_SEATS = SEAT_KINDS.length * 3;   // 座席の数（3 種を 3 つずつ）
+const COLOR_CAROUSEL = { stripe: ['#cf8e66', '#ead9bd'], floor: '#b98a6c', cuff: '#e4d6bf', column: ['#e3c08c', '#bd744c'], cloth: ['#efd9b4', '#e2a983'], pole: '#e0cdb0', stitch: '#f0e2c4', button: '#8a5a48' };
+const COLOR_HORSES = [['#dcc3a0', '#a8664c', '#7f93ab'], ['#b98b70', '#ead9bd', '#cf8f7c'], ['#cdb9b8', '#7d6478', '#d9a860']];   // 体、たてがみ、鞍の布
+const COLOR_PILLOWS = [['#ecdcc0', '#d59a74'], ['#d9a7a0', '#efe0c8'], ['#a9b59b', '#ece0c6']];                                        // 地と縞
+const COLOR_CLOUDS = ['#8fa3c4', '#a79ac2', '#8bb0b5'];
+
+// ジェットコースター。コースは 1 本の輪で、LOOP の前後に点を結ぶ。奥を右から左へ登って山を越え、手前を左から右へ走って宙返りする
+const LOOP = { x: 6.2, y: 1.7, radius: 4.6, z: [8.6, 4.9], points: 12 };   // 宙返りの位置（輪の底）、半径、入る所と出る所の奥行き
+const COURSE = {
+  before: [[-15.2, 3.6, 0.6], [-13.6, 2.7, 6.0], [-9.2, 1.8, 8.8], [-4.8, 3.3, 9.0], [-0.8, 1.9, 8.8], [2.8, 1.7, 8.65]],
+  after: [[10.2, 1.9, 4.0], [14.0, 2.7, 1.2], [15.2, 3.4, -4.0], [13.2, 2.9, -9.2], [8.8, 2.4, -11.2], [4.6, 3.8, -11.4], [0.6, 8.3, -11.2], [-3.1, 12.7, -10.9], [-6.2, 14.3, -10.5], [-9.4, 12.5, -9.8], [-12.4, 8.2, -8.2], [-14.6, 5.0, -4.6]],
+};
+const COURSE_ROOM = { front: 2.5, back: 4.2 };   // コースの低い所から、地面の羊を離す距離。奥側は、スリッパの列の陰に隠れないように広く空ける
+// 支柱を立てる所（左右、奥行き）。山の頂上、奥の登り口、左右の折り返しの手前側、手前のこぶの脇（真下は小路が通る）、宙返りの底だけに絞る。折り返しの横は、帯の陰になって見えない
+const POSTS = [[-6.2, -10.5], [4.6, -11.4], [12.6, 1.9], [-13, 6.8], [-2.1, 8.9], [LOOP.x, LOOP.z[0]]];
+const POST_SHIFT = 0.8;                  // 支柱を帯の中央から手前へ寄せる量（帯の幅の中で、短い柱も見えるように）
+const TRAIN = { cars: 6, gap: 3.3, speed: 1 };   // スリッパの数、間隔、平均の速さ（1 秒に進む長さ）
+const TRAIN_SPEED = [1.3, 0.4];          // 速さに掛ける値（低い所、山の頂上）。頂上では止まりかけ、下りでも速くしすぎない
+const TRACK_SINK = 0.3;                  // 列の重みで帯が沈む深さ
+const SLIPPER_SIT = { x: -0.3, y: 1.64, z: 0.1, gap: 0.6 };   // スリッパの履き口に載る羊の位置（沈めすぎると顔が隠れる）
+const SLIPPER_TURN = [0.75, 2.05];       // 1 頭だけの羊の向きの範囲（π/2 が進む向き、0 がコースの右側＝手前を走るときのカメラの側）。スリッパに対して固定する
+// planks: 帯の上面に、進む向きと直角に並べる板の色（木のコースターをフェルトで作ったように見せる。差は小さくする）
+const COLOR_COASTER = { out: '#6e4a35', planks: ['#b48560', '#a67754', '#bb8d68'], stitch: '#ead8bd', post: '#4b3530', knob: '#644639', collar: '#eadfcd', sole: '#d3bfa8' };
+// 山の支柱に掛ける、羊の形の看板。y: 中心の高さ、w・h: 体の幅と高さの半分、hook: 吊り紐を掛ける所までの高さ、puffs: 体の輪郭のもこもこの数（電球は 1 つに 2 個ずつ）、head: 顔の位置（体の中心から）、
+// shift: 体を支柱より右へずらす量（左に張り出す顔と釣り合わせる）
+const SIGN = { y: 7.9, w: 2.65, h: 1.75, hook: 3.4, puffs: 12, head: [-2.75, -0.35], shift: 0.35 };
+const COLOR_SIGN = { board: '#dcc6a4', rim: '#c98a62', letter: '#6e3040', wool: '#ecd9b8', face: '#5a3a30', cord: '#cbb48f', bulb: '#ffd48a' };
+const PLANK_ROWS = 6;                    // 板 1 枚の長さ（コースの線を分けた数）
+const COLOR_SLIPPERS = ['#d98a9e', '#ecd6a4', '#7389cc'];   // コースの茶色と紛れない色にする
+
+// 羊の数（強度）
+const MIN_SHEEP = 5, MAX_SHEEP = 60, INITIAL_SHEEP = 15, SHEEP_STEP = 1.25;
+const CROWD = 24;                 // 席が 1 頭ずつ埋まったあと、地面にこの数だけ増えてから、席に 2 頭目を乗せる
+const GROW_TIME = 1.6;            // 現れる・消えるのにかかる秒数
+const SHEEP_SIZE = [0.9, 1.15];
+const SHEEP_FRONT = { rate: 0.6, turn: 1.0 };   // 地面の羊が正面側を向く割合と、そのときの左右の振れ（ラジアン）。残りはどの向きにもなる
+const SHEEP_GAP = 2.5;            // 地面の羊どうしの間隔
+const SHEEP_AREA = { x: 24, back: -2, front: 0.3, tallFront: 0.4 };   // 地面の羊を置く範囲（x は左右の幅の半分。画面が狭ければ縮める。front: 手前の端。カメラまでの距離に対する比、tallFront: 縦長の画面での front）
+
+// 羊の見た目
+const COLOR = { wool: '#efe2cc', face: '#6b4a3c', ear: '#c58f82', eye: '#f3e0c4', nose: '#d79a8c' };
+const SHELLS = 4, FUR = 0.075;    // 毛の層の枚数と厚み。枚数が少ないので薄くし、層の段を見せない
+const DETAIL = { body: 7, puff: 2, face: 5, small: 2, eye: 8 };   // 部品ごとの丸の分割数（eye は、目の弧の分割数）
+// 頭の毛玉。位置（頭の中心から）と半径。こぶの無い丸 3 つにして、小さく写っても丸く見せる
+const TOP_BALLS = [[0, 0.50, 0.08, 0.31], [-0.35, 0.36, 0.08, 0.25], [0.35, 0.36, 0.08, 0.25]];
+const EYE = { half: 0.17, width: 0.043, thick: 0.05 };   // 弧の長さの半分、幅の半分、厚み（顔の半径に対する比）
+
+// 奥にかすむ、ほかの遊具。シーンごとに、左と右へ 1 つずつ置く。x・z: 位置（画面が狭いときは FAR_EDGE まで寄せる）、xTall: 縦長の画面での x、y: 丘より持ち上げる高さ（手前の木に隠れすぎないように。足元は木に隠れる）、size: 本物に対する大きさ、turn: 向き
+const FAR_RIDES = {
+  'Ferris Wheel': { Carousel: { x: -37, z: -56, size: 0.95, turn: 0 }, Coaster: { x: 39, y: 3, z: -56, size: 0.95, turn: 0 } },
+  Carousel: { 'Ferris Wheel': { x: -40, z: -56, size: 0.62, turn: 0.35 }, Coaster: { x: 39, y: 3, z: -56, size: 0.95, turn: 0 } },
+  Coaster: { 'Ferris Wheel': { x: -38, z: -54, size: 0.5, turn: 0.35 }, Carousel: { x: 34, xTall: 9, z: -54, size: 0.52, turn: 0 } },
+};
+// 影絵の明るさ（シーンの haze に掛ける。裾、上）。Coaster は空が近く映るので、暗くしすぎない
+const FAR_SHADE = { 'Ferris Wheel': [0.85, 0.5], Carousel: [0.7, 0.3], Coaster: [0.95, 1.05] };
+const FAR_EDGE = 0.72;                   // 画面の中央から端までのうち、遊具の中心を置いてよい所まで
+const HALO_COLOR = '#ffb65e';            // 遊具の灯りのにじみ
+const FAR_LAMP = '#ffb970';              // 奥の遊具の灯り
+const FAR_COURSE_STEP = 8;               // 奥のコースの細かさ（コースの点を何個おきに使うか）
+
+// 地面に落ちる灯りの溜まり。z: 中心の奥行き、rx・rz: 左右と奥への広がり、front: 手前への広がり（縦長の画面で手前が暗く空かないよう、長くする）、strength: 強さ
+const POOL = { z: 5, rx: 19, rz: 13, front: 31, strength: 1.15 };
+
+// 小路。地面に縫い付けたフェルトの帯。color: 色、half: 幅の半分、lines: 道筋（左右、奥行き。loop なら輪に閉じる。後の道ほど上に重なる）。手前の端は、縦長の画面でも下端まで届くよう、遠くから蛇行させる
+const PATHS = {
+  'Ferris Wheel': { color: '#96906a', half: 1.7, lines: [{ points: [[-3, 64], [-3.5, 48], [-1.5, 36], [3, 27], [3, 19], [0, 11.5], [0, 3]] }] },
+  Carousel: { color: '#a08f76', half: 1.4, lines: [{ points: [[3.5, 64], [3.5, 48], [1.5, 37], [-3, 28], [-2.5, 20], [0.5, 12.6]] }, { loop: true, points: Array.from({ length: 16 }, (_, i) => [Math.sin(i / 8 * Math.PI) * 12.6, Math.cos(i / 8 * Math.PI) * 12.6]) }] },
+  Coaster: { color: '#949878', half: 1.5, lines: [{ points: [[-3, 64], [-3.5, 50], [-0.5, 38], [4.5, 28], [1.5, 19], [-4.4, 11], [-4.9, 7], [-2, 1.5], [-4.5, -4]] }] },
+};
+const COLOR_PATH_STITCH = '#d8ccb0';
+const PATH_LIFT = 0.07;                  // 小路を地面から浮かせる高さ（地面の網の粗さで埋もれないように）
+
+// 奥に重ねる丘。波形に切ったフェルトを立て、縁に縫い目を並べる。z: 奥行き、low・high: 縁の高さの範囲、wave: 波の細かさ、shift: 波のずれ
+const HILLS = [{ z: -68, low: 7, high: 11, wave: 0.055, shift: 0.5 }, { z: -62, low: 6, high: 9, wave: 0.075, shift: 2.6 }];
+const GLOW_HEIGHT = 0.3;                 // 丘の上の明るさが消えるまでの高さ（画面の高さに対する割合）
+
+const FLAT_GROUND = 11.5;                // 遊具の足元で、地面を平らにする半径
+
+// 木。左右に 3 本ずつ、手前から奥へ並べる。手前ほど外側・大きく、奥ほど中央寄り・小さく映り、画面では「八」の字に見える。
+// x・z: カメラが TREE_VIEW 離れているときの位置（近いシーンでは、同じ割合で縮める）、size: 大きさ、turn: 先の垂れる向き（0 で右、π で左）、turnTall: 縦長の画面での向き（手前の木は、内側へ垂れると毛玉が遊具にかぶるので外へ向ける）、color: COLOR_TREE の番号
+const TREES = [
+  { x: -24.2, z: 6, size: 1.15, turn: 0.35, turnTall: 2.8, color: 2 },
+  { x: -23.6, z: -14, size: 1.2, turn: 2.8, color: 1 },
+  { x: -24, z: -38, size: 1.15, turn: 0.3, color: 0 },
+  { x: 24, z: -38, size: 1.2, turn: 2.9, color: 2 },
+  { x: 23.6, z: -14, size: 1.1, turn: 0.3, color: 0 },
+  { x: 24.2, z: 6, size: 1.2, turn: 2.7, turnTall: 0.35, color: 1 },
+];
+const TREE_VIEW = 48;                    // TREES の位置を決めたときの、カメラの距離
+const TREE_TALL = 0.62;                  // 縦長の画面で、左右の間隔を詰める割合
+const TREE_ROOM = 3.6;                   // 木のまわりで、羊を置かない半径
+const COLOR_TREE = [['#7a8f8a', '#93a59b'], ['#8d7397', '#a48aa8'], ['#a5766f', '#ba9183']];   // 縞の 2 色
+const POM_BUMP = 0.8;                    // 帽子の先の毛玉の、こぶの深さ（0: 真球、1: 羊の体と同じくらい）
+const COLOR_CUFF = '#cdbfae', COLOR_TRUNK = '#6d5148', COLOR_STRING = '#a08d84';
+// 常夜灯を吊る糸。結ぶ木の番号 2 つ、たるみ、灯りの数（奥行きの向きの糸は、画面で詰まって見えるので少なくする）
+const STRINGS = [[0, 1, 2.2, 3], [1, 2, 2.2, 4], [2, 3, 4.5, 15], [3, 4, 2.2, 4], [4, 5, 2.2, 3]];
+const LAMP_COLORS = ['#f2b65c', '#e79a9a', '#94c3cf'];   // 蜂蜜色、薄桃、淡い水色
+const LAMP_SIZE = 0.62;                  // 星の大きさ
+
+// 月。半径と、画面の端からの距離（どれも画面の高さに対する比）
+const MOON = { radius: 0.062, margin: 0.2 };
+const MOON_AGE = [0.13, 0.87];    // 月齢の範囲（0・1: 新月、0.5: 満月）。見えないほど細い月は選ばない
+
+const STARS = 0.34;                // 夜空の星の多さ（空の上の端で、升目に星が出る割合。0〜1）
+const TWINKLE_LOOP = 120;         // 星のまたたきがひと回りする秒数。1 つの星は、この間に 12〜40 回（3〜10 秒ごと）またたく
+
+// 風。間隔（秒。平均・最短・最長）、左右に渡る速さ、渡る範囲（中央から端まで）
+const GUST_INTERVAL = [16, 8, 40], GUST_SPEED = 11, GUST_SPAN = 48;
+
+// ---- シェーダー ----
+const LIGHTING = /* glsl */`
+uniform vec3 uLamp, uAmbient, uHaze;
+const vec3 LAMP = vec3(1.0, .72, .42);
+// 灯りは回り込ませ、綿らしく陰をやわらかくする。rim は逆光で毛先が光る量
+vec3 shade(vec3 albedo, vec3 n, vec3 w, float ao, float rim) {
+  vec3 l = uLamp - w, v = normalize(cameraPosition - w);
+  float d = length(l); l /= d;
+  float fall = 1. / (1. + d * d * .006);
+  float wrap = max(0., (dot(n, l) + .5) / 1.5);
+  vec3 c = albedo * (uAmbient * (.62 + .38 * n.y) * ao + LAMP * 1.9 * wrap * wrap * fall * mix(.45, 1., ao));
+  float edge = 1. - max(0., dot(n, v));
+  c += albedo * LAMP * rim * edge * edge * edge * (.25 + .75 * max(0., dot(n, l) * .5 + .5)) * fall;
+  return mix(c, uHaze, smoothstep(-4., -60., w.z) * .55);   // 奥ほど uHaze の色にかすませる
+}`;
+// 風で動く量。渡っていく風のところで大きく、ふだんはわずかに揺れる
+const WIND = /* glsl */`
+uniform float uSway, uGust;
+vec3 wind(vec3 p, float amount) {
+  float g = (p.x - uGust) / 9.; g = exp(-g * g);
+  return vec3(.10 * sin(uSway + p.x * .4) + g * (.75 + .3 * sin(uSway * 4. + p.x)), -.12 * g, .06 * sin(uSway * 2. + p.x * .7)) * amount;
+}`;
+const FELT_VERTEX = /* glsl */`
+attribute vec3 aColor; attribute vec4 aInfo; attribute float aGlow;   // aInfo: 毛の長さ、陰、寝息で動く量、風で動く量（負なら、逆さで垂れるだけ）
+attribute vec4 iPos, iQuat, iSeed;             // iPos.w: 大きさ、iSeed: 寝息の位相、色味、模様の位置、模様を粗くする量
+uniform float uBreath, uFur, uSag; uniform int uShells;
+#ifdef TRACK
+attribute vec4 aTrack; uniform vec4 uTrain;   // uTrain: 先頭の位置、コースの長さ、列の長さ、沈む深さ
+#endif
+varying vec3 vO, vON, vN, vW, vC; varying vec4 vI; varying float vT, vSeed, vGlow;
+${WIND}
+vec3 turn(vec4 q, vec3 p) { return p + 2. * cross(q.xyz, cross(q.xyz, p) + q.w * p); }
+void main() {
+  vT = uShells > 0 ? float(gl_InstanceID % uShells + 1) / float(uShells) : 0.;
+  vec3 p = position + normal * vT * uFur * aInfo.x;
+  p.y -= vT * vT * uFur * aInfo.x * .25;
+  float b = sin(uBreath + iSeed.x) * aInfo.z;
+  p *= vec3(1. + b * .012, 1. + b * .035, 1. + b * .012);
+  vO = position * .55 * (1. - iSeed.w); vON = normal; vC = aColor * mix(vec3(1.), vec3(1.04, .95, .88), iSeed.y); vI = aInfo; vSeed = iSeed.z;
+  vGlow = aGlow * (.86 + .14 * sin(uBreath + position.x * 1.9));   // 灯りの明るさはゆっくり巡る
+  #ifdef TRACK
+    // 列が通る所だけ帯が沈み、後ろでゆっくり戻る。スリッパの灯りの下は明るくする（aTrack: 上の向きと、コースの始まりからの長さ）
+    float d = mod(uTrain.x - aTrack.w + uTrain.y * .5, uTrain.y) - uTrain.y * .5;   // 先頭からの後ろ向きの距離
+    p -= aTrack.xyz * uTrain.w * smoothstep(-2.5, .5, d) * (1. - smoothstep(uTrain.z, uTrain.z + 11., d));
+    float pool = smoothstep(-2.4, -.4, d) * (1. - smoothstep(uTrain.z + .4, uTrain.z + 2.4, d)) * (.72 + .28 * cos(d * 6.2832 / TRAIN_GAP));
+    vC *= mix(vec3(1.), vec3(1.35, 1.0, .62), pool);
+    vGlow = max(vGlow, pool * .42);
+  #endif
+  vN = turn(iQuat, normal);
+  vW = turn(iQuat, p) * iPos.w + iPos.xyz;
+  #ifdef WHEEL
+    // 重みでわずかにつぶれ、左右が下がる。向きは変えないので、回るにつれてたわむ所が移る（JS の sagWheel と揃える）
+    vec2 r = vW.xy - iPos.xy;
+    vW.xy = iPos.xy + vec2(r.x * (1. + uSag), r.y * (1. - uSag) - r.x * r.x * uSag * .06);
+  #endif
+  vW += wind(vW, max(0., aInfo.w));
+  vW.y -= abs(aInfo.w) * 1.1 * max(0., -turn(iQuat, vec3(0., 1., 0.)).y);   // 逆さになると、耳と前脚が垂れる
+  gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
+}`;
+const FELT_FRAGMENT = /* glsl */`
+${LIGHTING}
+uniform sampler2D tFibre;
+varying vec3 vO, vON, vN, vW, vC; varying vec4 vI; varying float vT, vSeed, vGlow;
+void main() {
+  vec3 n = normalize(vN), o = normalize(vON);
+  #ifdef SHELL
+    // 層は模様を 1 回だけ読む。いちばん正面を向く軸の面を使う（継ぎ目は毛に紛れる）
+    vec3 a = abs(o), q = vO + vSeed;
+    vec3 dx = dFdx(q), dy = dFdy(q);
+    vec4 f = a.x > a.y && a.x > a.z ? textureGrad(tFibre, q.zy, dx.zy, dy.zy)
+           : a.y > a.z ? textureGrad(tFibre, q.xz, dx.xz, dy.xz) : textureGrad(tFibre, q.xy, dx.xy, dy.xy);
+    float edge = 1. - abs(dot(n, normalize(cameraPosition - vW)));
+    float alpha = smoothstep(vT * .55 + .12, vT * .55 + .42, f.z) * mix(.8, .16, vT) * mix(.6, 1., edge);
+    if (alpha < .01) discard;
+    vec3 c = vC * mix(.86, 1.1, vT) * (.88 + .24 * f.w);
+    gl_FragColor = vec4(shade(c, n, vW, mix(vI.y, 1., vT * .5), 1.3), alpha);
+  #else
+    vec3 w = pow(abs(o), vec3(4.)); w /= w.x + w.y + w.z;
+    vec3 q = vO + vSeed;
+    vec4 x = texture2D(tFibre, q.zy), y = texture2D(tFibre, q.xz), z = texture2D(tFibre, q.xy);
+    vec4 f = x * w.x + y * w.y + z * w.z;
+    vec2 g = f.xy - .502;
+    n = normalize(n + (vec3(g.x, g.y, -g.x) * 1.1));
+    vec3 c = vC * mix(.78, 1.12, smoothstep(.15, .8, f.z)) * (.9 + .2 * f.w);
+    // 灯りは、中から透けているように、縁ほど濃くする
+    float facing = max(0., dot(n, normalize(cameraPosition - vW)));
+    gl_FragColor = vec4(mix(shade(c, n, vW, vI.y, .8), c * (.55 + .85 * facing), vGlow), 1.);
+  #endif
+  #include <colorspace_fragment>
+}`;
+// 奥にかすむ遊具。かすみの色を暗くした影絵にし、裾は丘に溶かす。灯りだけは暖かく残す
+const FAR_VERTEX = /* glsl */`
+attribute float aGlow; varying float vGlow, vH; varying vec3 vW;
+void main() { vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vH = position.y; vGlow = aGlow; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const FAR_FRAGMENT = /* glsl */`
+uniform sampler2D tFibre; uniform vec3 uHaze, uFarLamp; uniform vec2 uFarShade; varying float vGlow, vH; varying vec3 vW;
+void main() {
+  vec3 c = uHaze * mix(uFarShade.x, uFarShade.y, smoothstep(-1., 7., vH)) * (.86 + .28 * texture2D(tFibre, vW.xy * .12).z);
+  gl_FragColor = vec4(mix(c, uFarLamp, vGlow), 1.);
+  #include <colorspace_fragment>
+}`;
+const HILL_FRAGMENT = /* glsl */`
+uniform sampler2D tFibre; uniform vec3 uHill, uGlow; varying float vGlow; varying vec3 vW;
+void main() {
+  gl_FragColor = vec4(mix(uHill * (.72 + .5 * texture2D(tFibre, vW.xy * .09).z), uGlow * 1.3, vGlow), 1.);
+  #include <colorspace_fragment>
+}`;
+const GROUND_VERTEX = /* glsl */`
+varying vec3 vW, vN;
+void main() { vW = position; vN = normal; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }`;
+const GROUND_FRAGMENT = /* glsl */`
+${LIGHTING}
+uniform sampler2D tFibre; uniform vec3 uGround;
+varying vec3 vW, vN;
+void main() {
+  // 近くの繊維と、大きな色むら
+  vec4 t = texture2D(tFibre, vW.xz * .17), m = texture2D(tFibre, vW.zx * .021);
+  vec3 n = normalize(vN + vec3(t.x - .5, 0., t.y - .5) * 1.1);
+  vec3 c = uGround * mix(.72, 1.18, smoothstep(.15, .8, t.z)) * (.86 + .28 * m.w);
+  // 遊具の灯りの溜まり。足元を中心に、手前へ長いやわらかい楕円で明るくする
+  vec2 e = (vW.xz - vec2(0., ${POOL.z.toFixed(1)})) / vec2(${POOL.rx.toFixed(1)}, mix(${POOL.rz.toFixed(1)}, ${POOL.front.toFixed(1)}, step(${POOL.z.toFixed(1)}, vW.z)));
+  float pool = exp(-dot(e, e) * 1.6) * ${POOL.strength.toFixed(2)};
+  gl_FragColor = vec4(shade(c, n, vW, 1., .25) + c * LAMP * pool, 1.);
+  #include <colorspace_fragment>
+}`;
+// 夜空は画面に貼る（カメラが動かないので、画面のどこに何があるかを直接決められる）
+const SKY_VERTEX = 'varying vec2 vP; uniform float uAspect; void main() { vP = vec2(position.x * .5 * uAspect, position.y * .5 + .5); gl_Position = vec4(position.xy, 1., 1.); }';
+const SKY_FRAGMENT = /* glsl */`
+uniform sampler2D tFibre; uniform vec3 uSkyTop, uSkyLow, uGlow; uniform float uHorizon; uniform vec4 uMoon; uniform vec2 uPhase; uniform float uTwinkle, uStars;
+varying vec2 vP;   // 横は画面の中央が 0、縦は下が 0・上が 1
+vec2 hash(vec2 p) { return fract(sin(vec2(dot(p, vec2(12.99, 78.23)), dot(p, vec2(39.35, 11.14)))) * 43758.5); }
+// 月の形の内側への深さ（半径が 1）。uPhase.x: 欠け際の位置（-1: 満月、1: 新月）、uPhase.y: 光る側（1: 右）
+float moon(vec2 p) {
+  float w = sqrt(max(0., 1. - p.y * p.y));
+  return min(1. - length(p), p.x * uPhase.y - uPhase.x * w);
+}
+void main() {
+  vec4 t = texture2D(tFibre, vP * 2.3), m = texture2D(tFibre, vP.yx * .31 + .2);
+  vec3 c = mix(uSkyLow, uSkyTop, smoothstep(.15, .95, vP.y));
+  c = mix(uGlow, c, smoothstep(0., ${GLOW_HEIGHT.toFixed(2)}, vP.y - uHorizon));   // 裾をほのかに明るくし、丘と奥の遊具を浮かせる
+  // 上の端は、吊った所の間で弓なりに垂れ、下ほど薄れる浅いひだが寄る
+  float s = vP.x / .62 + .5, sag = 1. - pow(abs(fract(s) - .5) * 2., 2.);
+  float down = 1. - vP.y + .16 * (1. - sag);
+  float fold = sin(down * 46.) * .5 + sin(down * 27. + 1.) * .5;
+  c *= 1. + fold * .34 * smoothstep(.34, .02, 1. - vP.y);
+  c *= mix(.80, 1.16, smoothstep(.15, .8, t.z)) * (.84 + .32 * m.w);
+  c *= 1. + (t.x + t.y - 1.) * .5;
+  // 星。生地の向こうの灯りが透けたもの。升目ごとに 0 か 1 個で、出る割合は上ほど高く、画面の下半分にはほとんど出さない
+  vec2 q = vP / .085, cell = floor(q), h = hash(cell), k = hash(cell + 31.7);
+  float d = length(fract(q) - .3 - .4 * h) * .085, r = mix(.0035, .0085, k.x * k.x);
+  float star = step(1. - uStars * smoothstep(.45, .88, (cell.y + .5) * .085), k.y);
+  // 大きめの星だけ、1 つずつ違う周期でふわりとまたたく（周期は TWINKLE_LOOP の整数分の 1 にし、位相が一周しても途切れない）
+  vec2 e = hash(cell + 3.9);
+  float beat = floor(${TWINKLE_LOOP.toFixed(1)} / mix(3., 9.5, e.x)), a = .5 + .5 * sin(uTwinkle * beat + e.y * 6.28), b = .5 + .5 * sin(uTwinkle * floor(beat * 1.6) + h.x * 6.28);
+  float twinkle = mix(1., .22 + 1.15 * a * (.6 + .4 * b), smoothstep(.55, .75, k.x));
+  r *= .85 + .15 * twinkle;
+  star *= exp(-d * d / (r * r)) * twinkle;
+  star *= smoothstep(1.1, 1.3, length((vP - uMoon.xy) / uMoon.z));   // 月の欠けた側に星を出さない
+  c += vec3(1., .72, .42) * star * mix(.35, .95, t.z);
+  // 月。生地を貼った厚みの分だけ、下に影を落とし、縁を明るくする
+  vec2 p = (vP - uMoon.xy) / uMoon.z; float ca = cos(uMoon.w), sa = sin(uMoon.w); p = mat2(ca, -sa, sa, ca) * p;
+  float fuzz = (t.z - .5) * .05, in0 = moon(p) + fuzz, in1 = moon(p + vec2(-.05, .09)) + fuzz;
+  c *= 1. - .5 * smoothstep(-.09, .05, in1);
+  c += vec3(.30, .22, .12) * .35 * exp(-max(0., -in0) * 3.2);
+  vec3 felt = vec3(.80, .62, .36) * mix(.72, 1.12, t.z) * (.85 + .3 * m.w) * (1. + .28 * smoothstep(.09, .0, in0));
+  c = mix(c, felt, smoothstep(-.012, .012, in0));
+  gl_FragColor = vec4(c, 1.);
+  #include <colorspace_fragment>
+}`;
+const HALO_VERTEX = /* glsl */`
+attribute vec3 color; attribute float sway, size; uniform float uScale, uBreath; varying vec3 vC;
+${WIND}
+void main() {
+  vC = color * (.86 + .14 * sin(uBreath + position.x * 1.9));
+  gl_Position = projectionMatrix * viewMatrix * vec4(position + wind(position, sway), 1.);
+  gl_PointSize = uScale * size / gl_Position.w;
+}`;
+const HALO_FRAGMENT = /* glsl */`
+varying vec3 vC;
+void main() { float a = max(0., 1. - length(gl_PointCoord - .5) * 2.); gl_FragColor = vec4(vC * a * a * a * .26, 1.);
+  #include <colorspace_fragment>
+}`;
+const SHADOW_VERTEX = 'varying vec2 vP; void main() { vP = position.xz; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }';
+const SHADOW_FRAGMENT = /* glsl */`
+varying vec2 vP;
+void main() { float a = min(1., max(0., 1. - length(vP)) * 1.7); gl_FragColor = vec4(.018, .012, .040, a * a * (3. - 2. * a) * .85);
+  #include <colorspace_fragment>
+}`;
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CAM_FOV, innerWidth / innerHeight, 1, 300);
+
+// ---- 状態 ----
+let sceneIndex = 0;
+let count = INITIAL_SHEEP;        // 羊の数（強度）
+let sheep = [];                   // 羊の一覧。MAX_SHEEP 頭ぶんを先に決め、先頭から count 頭を見せる
+let placeSeed = 1;                // 羊の置き場所を決める乱数の種
+let breath = 0, sway = 0, twinkle = 0;   // 寝息、風の揺れ、星のまたたきの位相（0〜2π）
+let gust = GUST_SPAN, gustWait = 0;   // 渡っていく風の位置と、次の風までの秒数
+const moonAge = rand(...MOON_AGE), moonSide = randSign(), moonTilt = rand(-0.45, 0.45);   // 起動時に決め、シーンを替えても変えない
+
+// ---- 繊維の模様 ----
+// 曲がった細い線を重ね描きする。RG: 勾配、B: 高さ、A: 繊維ごとの色むら
+function fibreTexture(size = 512, count = 3600) {
+  const rnd = seededRandom(7);
+  const make = (fill) => {
+    const g = Object.assign(document.createElement('canvas'), { width: size, height: size }).getContext('2d', { willReadFrequently: true });
+    g.lineCap = 'round'; g.fillStyle = fill; g.fillRect(0, 0, size, size);
+    return g;
+  };
+  const H = make('#3a3a3a'), T = make('#808080');
+  for (let i = 0; i < count; i++) {
+    const x = rnd() * size, y = rnd() * size, a = rnd() * TAU, L = 30 + rnd() * 90, s = L / 3;
+    const b = a + (rnd() - 0.5) * 3.4, k = b + (rnd() - 0.5) * 2.6;
+    const x1 = s * Math.cos(a), y1 = s * Math.sin(a), x2 = x1 + s * Math.cos(b), y2 = y1 + s * Math.sin(b);
+    const path = new Path2D();
+    path.moveTo(0, 0); path.bezierCurveTo(x1, y1, x2, y2, x2 + s * Math.cos(k), y2 + s * Math.sin(k));
+    const h = 70 + 110 * i / count + rnd() * 75 | 0, t = rnd() * 255 | 0, w = 1 + rnd() * 1.2;
+    for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) {
+      if (x + ox < -L || x + ox > size + L || y + oy < -L || y + oy > size + L) continue;
+      H.setTransform(1, 0, 0, 1, x + ox, y + oy); T.setTransform(1, 0, 0, 1, x + ox, y + oy);
+      H.strokeStyle = 'rgba(0,0,0,.22)'; H.lineWidth = w + 2.2; H.stroke(path);
+      H.strokeStyle = `rgb(${h},${h},${h})`; H.lineWidth = w; H.stroke(path);
+      T.strokeStyle = `rgb(${t},${t},${t})`; T.lineWidth = w + 0.6; T.stroke(path);
+    }
+  }
+  const h = H.getImageData(0, 0, size, size).data, t = T.getImageData(0, 0, size, size).data;
+  const out = new Uint8Array(size * size * 4), m = size - 1, at = (x, y) => h[((y & m) * size + (x & m)) * 4];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = (y * size + x) * 4;
+    out[i] = clamp(128 + (at(x + 1, y) - at(x - 1, y)) * 0.6, 0, 255);
+    out[i + 1] = clamp(128 + (at(x, y + 1) - at(x, y - 1)) * 0.6, 0, 255);
+    out[i + 2] = h[i]; out[i + 3] = t[i];
+  }
+  const tex = new THREE.DataTexture(out, size, size);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true; tex.anisotropy = 4; tex.needsUpdate = true;
+  return tex;
+}
+
+// ---- 形の部品 ----
+// 頂点を共有した丸
+function ball(detail) {
+  const g = new THREE.IcosahedronGeometry(1, detail);
+  g.deleteAttribute('uv'); g.deleteAttribute('normal');
+  return mergeVertices(g, 1e-4);
+}
+// three.js の形の継ぎ目の頂点をまとめ、面をなめらかにつなぐ
+const smooth = (g) => mergeVertices(g.deleteAttribute('uv').deleteAttribute('normal'), 1e-4);
+// 2 つの値 u・v（0〜1）から位置を返す関数で、布のような面を張る。頂点ごとの u・v を userData.uv に残す
+function sheet(nu, nv, point) {
+  const P = [], I = [], uv = [];
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+    P.push(...point(i / nu, j / nv)); uv.push([i / nu, j / nv]);
+    if (i < nu && j < nv) { const n = j * (nu + 1) + i, m = n + nu + 1; I.push(n, m, n + 1, n + 1, m, m + 1); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.userData.uv = uv;
+  return g;
+}
+// 小さな丸を寄せ集めた、毛玉の輪郭。原点から外へ見て、いちばん外の丸の表面をなめらかにつなぐ
+function puff(detail, lumps, core, lump, seed) {
+  const rnd = seededRandom(seed), g = ball(detail), p = g.attributes.position, d = new THREE.Vector3();
+  const centers = Array.from({ length: lumps }, (_, i) => {
+    const y = 1 - (i + 0.5) / lumps * 2, a = i * 2.39996 + (rnd() - 0.5) * 0.5, r = Math.sqrt(1 - y * y);
+    return { c: new THREE.Vector3(r * Math.cos(a), y, r * Math.sin(a)), size: lump * (0.9 + rnd() * 0.2) };
+  });
+  const depth = new Float32Array(p.count);
+  for (let i = 0; i < p.count; i++) {
+    d.fromBufferAttribute(p, i).normalize();
+    let sum = 0;
+    for (const { c, size } of centers) {
+      const k = d.dot(c) * core, h = size * size - core * core + k * k;
+      if (h > 0) sum += Math.exp((k + Math.sqrt(h)) * 18);
+    }
+    const r = sum > 0 ? Math.log(sum) / 18 : core;
+    depth[i] = r;
+    p.setXYZ(i, d.x * r, d.y * r, d.z * r);
+  }
+  g.userData.depth = depth;
+  return g;
+}
+// ナイトキャップの先の毛玉。均等なこぶを POM_BUMP の深さまで浅くし、丸に近づける。陰は、こぶの間と下側を暗くする
+function pompom(detail) {
+  const g = puff(detail, 24, 0.74, 0.46, 9), { depth } = g.userData, p = g.attributes.position, low = Math.min(...depth), high = Math.max(...depth);
+  for (let i = 0; i < p.count; i++) {
+    const k = 1.1 * (1 + POM_BUMP * (depth[i] - (low + high) / 2 - 0.02)) / depth[i];
+    p.setXYZ(i, p.getX(i) * k, p.getY(i) * k, p.getZ(i) * k);
+  }
+  const ao = (i) => (1 - POM_BUMP * 0.45 * (1 - THREE.MathUtils.smoothstep(depth[i], low, low + (high - low) * 0.8))) * (0.7 + 0.3 * THREE.MathUtils.smoothstep(p.getY(i), -0.8, 0.8));
+  return { g, ao };
+}
+// 部品を 1 つの形にまとめる
+class Builder {
+  constructor() { this.pos = []; this.nor = []; this.col = []; this.info = []; this.glow = []; this.index = []; }
+  // color: 色か、変形前の位置から色を返す関数（奥の遊具と丘は、シェーダーが色を決めるので省く）。fur: 毛の長さ、breath: 寝息で動く量、ao: 陰を返す関数、
+  // sway: 風で動く量（頂点の番号から返す関数でもよい）、glow: 灯りとして光る量（頂点の番号から返す関数でもよい）、ground: 下ほど暗くするか
+  add(g, { color, fur = 0, breath = 0.4, matrix, ao, sway = 0, glow = 0, ground = true }) {
+    const base = this.pos.length / 3, src = g.attributes.position.clone(), c = new THREE.Color();
+    g = g.clone(); if (matrix) g.applyMatrix4(matrix);
+    g.computeVertexNormals();
+    const p = g.attributes.position, n = g.attributes.normal, v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      this.pos.push(p.getX(i), p.getY(i), p.getZ(i)); this.nor.push(n.getX(i), n.getY(i), n.getZ(i));
+      if (typeof color === 'function') color(c, v.fromBufferAttribute(src, i), i); else c.set(color);
+      this.col.push(c.r, c.g, c.b);
+      const under = ground ? THREE.MathUtils.smoothstep(p.getY(i), -1.0, 0.1) : 1;
+      this.info.push(fur, (ao ? ao(i) : 1) * (0.35 + 0.65 * under), breath, typeof sway === 'function' ? sway(i) : sway);
+      this.glow.push(typeof glow === 'function' ? glow(i) : glow);
+    }
+    for (const i of g.index.array) this.index.push(base + i);
+  }
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('aColor', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('aInfo', new THREE.Float32BufferAttribute(this.info, 4));
+    g.setAttribute('aGlow', new THREE.Float32BufferAttribute(this.glow, 1));
+    g.setIndex(this.index);
+    return g;
+  }
+}
+const at = (x, y, z, sx, sy = sx, sz = sx, rx = 0, ry = 0, rz = 0) =>
+  new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz));
+
+// ---- 羊の形 ----
+// 目のフェルト片。side: 左右（-1・1）、R: 顔の縦横奥行きの半径。幅の揃った弧に切り、切り口は四角いままにする。
+// 上面・側面・切り口は頂点を分け、布の角を立てる
+function eyePatch(side, R, segments) {
+  const P = [], I = [], base = [];   // base: 顔に接する側の頂点か（陰を付ける）
+  // 弧の上の位置 u（-1..1）、幅の向き v（-1..1）、高さ h（0: 顔の面、1: 布の上面）
+  const point = (u, v, h) => {
+    const x = side * 0.40 + EYE.half * u, y = -0.05 - 0.085 * (1 - u * u) - 0.05 * u * side;   // 目尻を下げ、穏やかな寝顔にする
+    const dx = EYE.half, dy = 0.17 * u - 0.05 * side, len = Math.hypot(dx, dy), k = 0.995 + EYE.thick * h;
+    const px = x - dy / len * EYE.width * v, py = y + dx / len * EYE.width * v;
+    return [px * R[0] * k, py * R[1] * k, Math.sqrt(1 - px * px - py * py) * R[2] * k];
+  };
+  // 2 本の線（それぞれ [u, v, h] の並び）の間に面を張る。a から b への向きの左側が表になる
+  const strip = (a, b) => {
+    const start = P.length / 3;
+    a.forEach((_, i) => { for (const q of [a[i], b[i]]) { P.push(...point(...q)); base.push(q[2] === 0); } });
+    for (let i = 0; i < a.length - 1; i++) { const n = start + i * 2; I.push(n, n + 2, n + 1, n + 1, n + 2, n + 3); }
+  };
+  const us = Array.from({ length: segments + 1 }, (_, i) => i / segments * 2 - 1);
+  const line = (v, h) => us.map((u) => [u, v, h]);
+  strip(line(-1, 1), line(1, 1));                                  // 上面
+  strip(line(-1, 0), line(-1, 1));                                 // 下の側面
+  strip(line(1, 1), line(1, 0));                                   // 上の側面
+  strip([[-1, -1, 0], [-1, -1, 1]], [[-1, 1, 0], [-1, 1, 1]]);     // 左の切り口
+  strip([[1, -1, 1], [1, -1, 0]], [[1, 1, 1], [1, 1, 0]]);         // 右の切り口
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setIndex(I);
+  g.userData.base = base;
+  return g;
+}
+
+// 眠る姿勢。head: 頭の位置と傾き、feet: 脚の先（x は左右に振り分ける）
+const POSES = [
+  { head: [0, -0.16, 1.0, 0.10, 0, 0], feet: [[0.34, -0.80, 0.94, 0], [0.74, -0.82, 0.25, 0]] },           // 伏せる
+  { head: [0.16, -0.22, 0.98, 0.12, 0.12, -0.30], feet: [[0.36, -0.80, 0.92, 0], [0.74, -0.82, 0.25, 0]] },   // 首をかしげて伏せる
+  { head: [0, -0.34, 0.98, 0.34, 0, 0.08], feet: [[0.40, -0.80, 0.90, 0], [0.74, -0.82, 0.25, 0]] },        // 深くうつむく
+  { head: [0, -0.18, 1.10, 0.10, 0, 0.05], feet: [[0.36, -0.60, 1.44, 1.25], [0.6, -0.7, 0.1, 0]] },          // ゆりかごの縁から、顔と前脚を垂らす
+  { head: [-0.12, -0.10, 1.02, 0.16, -0.75, 0.12], feet: [[0.74, -0.52, 0.42, 1.35], [0.74, -0.55, -0.38, 1.35]] },   // 木馬にうつ伏せで、脚を両側へ垂らし、顔を外へ向ける
+  { head: [0, 0.10, 1.04, 0.10, 0, 0.06], feet: [[0.66, -0.40, 1.08, 0.7], [0.5, -0.6, 0.1, 0]] },         // スリッパの履き口にあごを載せ、顔の両脇に前脚を出す。逆さでは前脚が垂れる
+];
+const GROUND_POSES = 3, CAR_POSE = 3, HORSE_POSE = 4, SLIPPER_POSE = 5;   // 地面の羊が選ぶ姿勢の数（先頭から）と、席の縁から顔を出す姿勢、木馬の姿勢、スリッパの姿勢
+// woolOnly なら、毛の層で描く部品（体・頭の毛玉・しっぽ）だけを作る
+function buildSheep(pose, woolOnly = false) {
+  const b = new Builder();
+  const body = puff(DETAIL.body, 34, 0.76, 0.40, 3), depth = body.userData.depth;
+  b.add(body, { color: COLOR.wool, fur: 1, breath: 1, matrix: at(0, 0, 0, 0.98, 0.90, 0.98), ao: (i) => THREE.MathUtils.smoothstep(depth[i], 0.98, 1.16) * 0.45 + 0.55 });
+
+  const [hx, hy, hz, rx, ry, rz] = pose.head, head = at(hx, hy, hz, 1, 1, 1, rx, ry, rz);
+  const inHead = (m) => head.clone().multiply(m);
+  const R = [0.60, 0.53, 0.50];
+  if (!woolOnly) b.add(ball(DETAIL.face), { color: COLOR.face, fur: 0.12, matrix: inHead(at(0, 0, 0, ...R)) });
+  // 閉じた目。厚手のフェルトを弧の形に切って、顔の丸みに沿わせて貼る
+  if (!woolOnly) for (const s of [-1, 1]) {
+    const eye = eyePatch(s, R, DETAIL.eye);
+    b.add(eye, { color: COLOR.eye, matrix: head, ao: (i) => eye.userData.base[i] ? 0.3 : 1 });
+    // 耳。横へ垂れる
+    const ear = ball(DETAIL.small), earX = ear.attributes.position;
+    b.add(ear, { color: (c, p) => c.set(p.z > 0.25 ? COLOR.ear : COLOR.face), fur: 0.12, sway: (i) => 0.3 * clamp(0.5 + s * earX.getX(i) * 0.6, 0, 1), matrix: inHead(at(s * 0.70, 0.06, -0.02, 0.30, 0.15, 0.09, 0.1, s * -0.25, s * -0.55)) });
+  }
+  if (!woolOnly) b.add(ball(2), { color: COLOR.nose, matrix: inHead(at(0, -0.12, 0.49, 0.062, 0.042, 0.035)) });
+  // しっぽと頭の毛玉。どちらもこぶの無い丸にする。陰は体のこぶに揃える（付けないと、同じ色でも体より白く浮く）。付け根ほど暗くする
+  const lump = ball(DETAIL.puff + 2), lumpY = lump.attributes.position;
+  const lumpAo = (i) => 0.5 + 0.32 * THREE.MathUtils.smoothstep(lumpY.getY(i), -0.5, 0.9);
+  b.add(lump, { color: COLOR.wool, fur: 0.7, breath: 1, matrix: at(0, 0.12, -1.14, 0.27), ao: lumpAo });
+  for (const [x, y, z, r] of TOP_BALLS) b.add(lump, { color: COLOR.wool, fur: 0.7, matrix: inHead(at(x, y, z, r)), ao: lumpAo });
+  if (!woolOnly) for (const [x, y, z, r] of pose.feet) for (const s of [-1, 1])
+    b.add(ball(DETAIL.small), { color: COLOR.face, fur: 0.12, breath: 0, sway: pose === POSES[SLIPPER_POSE] && z > 0.9 ? -0.5 : 0, matrix: at(s * x, y, z, 0.17, 0.14, 0.24, r, s * 0.15, 0) });
+  return b.build();
+}
+
+// ---- 素材 ----
+const uniforms = {
+  uBreath: { value: 0 }, uTwinkle: { value: 0 }, uSway: { value: 0 }, uGust: { value: 0 }, uFur: { value: FUR }, tFibre: { value: fibreTexture() },
+  uLamp: { value: new THREE.Vector3() }, uAmbient: { value: new THREE.Color() }, uHaze: { value: new THREE.Color() },
+  uGround: { value: new THREE.Color() }, uSkyTop: { value: new THREE.Color() }, uSkyLow: { value: new THREE.Color() },
+  uAspect: { value: 1 }, uMoon: { value: new THREE.Vector4(0, 0, 1, 0) }, uPhase: { value: new THREE.Vector2() }, uScale: { value: 1 }, uGlow: { value: new THREE.Color() }, uHorizon: { value: 0 }, uStars: { value: STARS }, uSag: { value: 0 }, uTrain: { value: new THREE.Vector4(0, 1, (TRAIN.cars - 1) * TRAIN.gap, TRACK_SINK) },
+};
+const feltMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: 0 } }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
+const shellMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: SHELLS } }, defines: { SHELL: 1 }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT, transparent: true, depthWrite: false });
+
+// 1 つごとの値（位置・向き・種）を持つ形にする。repeat は 1 つを何回続けて描くか（毛の層の枚数）
+function addInstanced(g, sets, repeat, material) {
+  const q = new THREE.InstancedBufferGeometry();
+  q.setIndex(g.index);
+  for (const name in g.attributes) q.setAttribute(name, g.attributes[name]);
+  for (const name in sets) q.setAttribute(name, new THREE.InstancedBufferAttribute(sets[name], 4, false, repeat));
+  const m = new THREE.Mesh(q, material);
+  m.frustumCulled = false; m.renderOrder = repeat > 1 ? 3 : 0;
+  scene.add(m);
+  return { q, repeat, mesh: m };
+}
+// 1 つだけ描く物の値。iSeed.w: 大きな物なので、繊維の模様を粗くして見せる
+const single = () => ({ iPos: new Float32Array([0, 0, 0, 1]), iQuat: new Float32Array([0, 0, 0, 1]), iSeed: new Float32Array([0, 0, 0, 0.62]) });
+function addSingle(g, sets = single(), material = feltMaterial, repeat = 1) {
+  const o = addInstanced(g, sets, repeat, material);
+  o.q.instanceCount = repeat;
+  return o;
+}
+// 灯りのにじみ。position・color・sway・size の並びを持つ点
+const haloMaterial = new THREE.ShaderMaterial({ uniforms, vertexShader: HALO_VERTEX, fragmentShader: HALO_FRAGMENT, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+function addHalos({ position, color, sway, size }) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  g.setAttribute('sway', new THREE.Float32BufferAttribute(sway, 1)); g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
+  const points = new THREE.Points(g, haloMaterial);
+  points.frustumCulled = false; points.renderOrder = 4;
+  scene.add(points);
+  return points;
+}
+
+// ---- 夜空 ----
+const sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, depthFunc: THREE.LessEqualDepth, depthWrite: false }));
+sky.frustumCulled = false; sky.renderOrder = 2;   // ほかの物に隠れない所だけを塗る
+scene.add(sky);
+// 満ちていく間は右が、欠けていく間は左が光る
+uniforms.uPhase.value.set(Math.cos(moonAge * TAU), moonAge < 0.5 ? 1 : -1);
+function placeMoon() {
+  const aspect = innerWidth / innerHeight, r = MOON.radius * Math.min(1, 0.5 + aspect * 0.5);
+  uniforms.uAspect.value = aspect;
+  uniforms.uMoon.value.set(moonSide * Math.max(aspect * 0.5 - MOON.margin, aspect * 0.28), aspect < 1 ? 0.9 : 0.85, r, moonTilt);
+}
+
+// ---- 地面 ----
+// 遊具の足元（FLAT_GROUND の内側）は平らにし、台を浮かせない。奥は丘にして夜空との境に起伏を付ける。手前は、足元の外から少し下げ、奥の羊を隠さない
+function groundHeight(x, z) {
+  const flat = THREE.MathUtils.smoothstep(Math.hypot(x, z), FLAT_GROUND, FLAT_GROUND + 12), hill = THREE.MathUtils.smoothstep(-z, FLAT_GROUND, 46);
+  const wave = 0.6 * Math.sin(x * 0.15 + 1) * Math.cos(z * 0.13) + 0.35 * Math.sin(x * 0.23 - z * 0.19 + 2);
+  return wave * flat - 0.12 * Math.max(0, z - FLAT_GROUND) + hill * (6 + 1.8 * Math.sin(x * 0.075 + 0.6) + 0.8 * Math.sin(x * 0.17 + 2));
+}
+{
+  // 手前は、細長い画面でカメラが遠くへ離れても、下端で途切れない所まで張る
+  const g = new THREE.PlaneGeometry(220, 144.375, 140, 105).rotateX(-Math.PI / 2).translate(0, 0, 12.1875), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, groundHeight(p.getX(i), p.getZ(i)));
+  g.computeVertexNormals();
+  const ground = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms, vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT }));
+  ground.renderOrder = 1;
+  scene.add(ground);
+}
+// 小路。帯と、両縁の縫い目。終わりは丸く閉じる。縫い目は、灯りの溜まりの上で黒ずんで見えないよう、少し光らせる
+function buildPath({ color, half, lines }) {
+  const P = [], I = [], b = new Builder(), lay = (x, z, lift) => [x, groundHeight(x, z) + lift, z];
+  lines.forEach(({ points, loop = false }, k) => {
+    const line = new THREE.CatmullRomCurve3(points.map(([x, z]) => new THREE.Vector3(x, 0, z)), loop), length = line.getLength(), n = Math.round(length / 0.6), across = 4, base = P.length / 3, lift = PATH_LIFT + k * 0.02;
+    const width = (t) => (loop ? half : half * Math.sqrt(Math.max(0, 1 - Math.max(0, 1 - (1 - t) * length / half) ** 2)));   // 奥の端の丸み
+    const side = (t) => { const d = line.getTangentAt(t); return [d.z, -d.x]; };
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, c = line.getPointAt(t), [sx, sz] = side(t), w = width(t);
+      for (let j = 0; j <= across; j++) { const q = (j / across * 2 - 1) * w; P.push(...lay(c.x + sx * q, c.z + sz * q, lift)); }
+      if (i < n) for (let j = 0; j < across; j++) { const a = base + i * (across + 1) + j, e = a + across + 1; I.push(a, e, a + 1, a + 1, e, e + 1); }
+    }
+    for (let i = 0, m = Math.round(length / 0.95); i < m; i++) {
+      const t = (i + 0.5) / m, c = line.getPointAt(t), d = line.getTangentAt(t), [sx, sz] = side(t), w = width(t) - 0.24;
+      if (w > half * 0.5) for (const s of [-1, 1]) b.add(ball(1), { color: COLOR_PATH_STITCH, glow: 0.4, breath: 0, ground: false, matrix: at(...lay(c.x + sx * w * s, c.z + sz * w * s, lift + 0.03), 0.27, 0.04, 0.06, 0, Math.atan2(-d.z, d.x), 0) });
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals();
+  const band = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...uniforms, uGround: { value: new THREE.Color(color) } }, vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+  band.renderOrder = 1;
+  scene.add(band);
+  return [band, addSingle(b.build()).mesh];
+}
+const paths = Object.fromEntries(Object.entries(PATHS).map(([name, path]) => [name, buildPath(path)]));
+// 影は、ぼかした丸を足元に敷くだけにする（影の描画を省く）。先頭に木、次に遊具の足元、続けて羊を並べる
+const shadows = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, vertexShader: SHADOW_VERTEX, fragmentShader: SHADOW_FRAGMENT,
+}), TREES.length + 1 + MAX_SHEEP);
+shadows.frustumCulled = false; shadows.renderOrder = 2;
+scene.add(shadows);
+const shadowMatrix = new THREE.Matrix4(), shadowX = new THREE.Vector3(), shadowY = new THREE.Vector3(), shadowZ = new THREE.Vector3();
+function setShadow(i, x, z, size) {
+  const lamp = uniforms.uLamp.value, a = Math.atan2(x - lamp.x, z - lamp.z), dx = Math.sin(a), dz = Math.cos(a);   // 灯りと反対の側へ少し伸ばす
+  const cx = x + dx * 0.25 * size, cz = z + dz * 0.25 * size, y = groundHeight(cx, cz), e = 0.5;
+  const sx = (groundHeight(cx + e, cz) - y) / e, sz = (groundHeight(cx, cz + e) - y) / e;   // 地面の傾きに沿わせる
+  shadowX.set(dz, dz * sx - dx * sz, -dx).multiplyScalar(1.85 * size);
+  shadowZ.set(dx, dx * sx + dz * sz, dz).multiplyScalar(2.2 * size);
+  shadows.setMatrixAt(i, shadowMatrix.makeBasis(shadowX, shadowY.set(0, 1, 0), shadowZ).setPosition(cx, y + 0.12, cz));
+}
+
+// ---- 木と常夜灯 ----
+// 曲線に沿って輪を並べた筒。points: 中心の点、radius: 位置（0〜1）とまわりの角度から太さを返す関数。頂点ごとの位置を userData.t に残す
+function sweep(points, radius, rings, sides) {
+  const curve = new THREE.CatmullRomCurve3(points), P = [], I = [], T = [], c = new THREE.Vector3(), d = new THREE.Vector3(), u = new THREE.Vector3(), v = new THREE.Vector3();
+  const flat = new THREE.Vector3().subVectors(points.at(-1), points[0]).setY(0).normalize();   // 曲がりはこの向きの縦の面の中だけ
+  v.crossVectors(flat, u.set(0, 1, 0)).normalize();
+  const side = v.clone();
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings; curve.getPointAt(t, c); curve.getTangentAt(t, d); u.crossVectors(d, side).normalize();
+    for (let k = 0; k < sides; k++) {
+      const a = k / sides * TAU, r = radius(t, a);
+      P.push(c.x + (u.x * Math.cos(a) + side.x * Math.sin(a)) * r, c.y + (u.y * Math.cos(a) + side.y * Math.sin(a)) * r, c.z + (u.z * Math.cos(a) + side.z * Math.sin(a)) * r);
+      T.push(t);
+      if (i < rings) { const n = i * sides, k2 = (k + 1) % sides; I.push(n + k, n + k + sides, n + k2, n + k2, n + k + sides, n + k2 + sides); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.userData.t = T;
+  return g;
+}
+// 綿を詰めた星
+function starShape() {
+  const g = ball(6), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), a = Math.atan2(x, y), r = 0.56 + 0.5 * Math.pow(0.5 + 0.5 * Math.cos(a * 5), 1.4);
+    p.setXYZ(i, x * r, y * r, p.getZ(i) * 0.36);
+  }
+  return g;
+}
+// ナイトキャップの形の木の、帽子の中心の線（右へ垂れる向き）と太さ
+const CAP_LINE = [[0, 1.5], [0, 3.2], [0.1, 5.2], [0.6, 7.0], [1.7, 7.9], [2.8, 7.3], [3.2, 6.1]];
+const CAP_KNOT = [0.75, 6.75];    // 常夜灯の糸を結ぶ所
+const capRadius = (t, a) => (2.5 * Math.pow(1 - t, 1.15) + 0.16) * (1 + 0.05 * Math.sin(t * 34 + a) * t + 0.03 * Math.sin(a * 3 + t * 9)) * THREE.MathUtils.smoothstep(t, -0.02, 0.02);
+const treePoint = ({ x, z, size, turn }, [a, y], off = 0) =>
+  new THREE.Vector3(x + (Math.cos(turn) * a - Math.sin(turn) * off) * size, groundHeight(x, z) + y * size, z - (Math.sin(turn) * a + Math.cos(turn) * off) * size);
+// 木と糸と灯りを作り、描く物の一覧を返す
+function buildTrees(trees) {
+  const felt = new Builder(), wool = new Builder(), halo = { position: [], color: [], sway: [], size: [] };
+  const still = { breath: 0, ground: false };
+  const pom = pompom(5);
+  for (const tree of trees) {
+    const { x, z, size, color } = tree, y = groundHeight(x, z), [a, b] = COLOR_TREE[color];
+    felt.add(new THREE.CylinderGeometry(0.62, 0.8, 2.4, 14, 1).deleteAttribute('uv'), { ...still, color: COLOR_TRUNK, matrix: at(x, y + 0.9 * size, z, size) });
+    const cap = sweep(CAP_LINE.map((p) => treePoint(tree, p)), (t, a) => capRadius(t, a) * size, 40, 22), T = cap.userData.t;
+    // 縞は、色を頂点ごとに変えて付ける
+    felt.add(cap, { ...still, color: (c, p, i) => c.set(Math.floor(T[i] * 9) % 2 ? a : b), sway: (i) => 1.3 * size * T[i] ** 3, ao: (i) => 0.6 + 0.4 * THREE.MathUtils.smoothstep(T[i], 0, 0.25) });
+    felt.add(new THREE.TorusGeometry(2.28, 0.46, 12, 30).deleteAttribute('uv').rotateX(Math.PI / 2), { ...still, color: COLOR_CUFF, matrix: at(x, y + 1.75 * size, z, size) });
+    const tip = treePoint(tree, [3.22, 5.6]), ball = { ...still, color: COLOR.wool, fur: 0.9, sway: 1.3 * size, ao: pom.ao, matrix: at(tip.x, tip.y, tip.z, 0.72 * size) };
+    felt.add(pom.g, ball); wool.add(pom.g, ball);
+  }
+  const star = starShape(), color = new THREE.Color();
+  let k = 0;
+  for (const [i, j, sag, lamps] of STRINGS) {
+    const a = treePoint(trees[i], CAP_KNOT), b = treePoint(trees[j], CAP_KNOT);
+    const point = (t) => a.clone().lerp(b, t).setY(THREE.MathUtils.lerp(a.y, b.y, t) - sag * 4 * t * (1 - t));
+    const swayAt = (t) => 0.25 + 0.5 * Math.sin(Math.PI * t);
+    const line = sweep(Array.from({ length: 13 }, (_, q) => point(q / 12)), () => 0.07, 36, 5);
+    felt.add(line, { ...still, color: COLOR_STRING, sway: (q) => swayAt(line.userData.t[q]) });
+    for (let q = 1; q <= lamps; q++, k++) {
+      const t = q / (lamps + 1), p = point(t); p.y -= LAMP_SIZE * 1.05;
+      const hex = LAMP_COLORS[k % LAMP_COLORS.length];
+      felt.add(star, { ...still, color: hex, glow: 1, sway: swayAt(t), matrix: at(p.x, p.y, p.z, LAMP_SIZE, LAMP_SIZE, LAMP_SIZE, 0, 0, Math.sin(k * 2.4) * 0.22) });
+      halo.position.push(p.x, p.y, p.z); halo.color.push(...color.set(hex).toArray()); halo.sway.push(swayAt(t)); halo.size.push(LAMP_SIZE * 7.5);
+    }
+  }
+  return [addSingle(felt.build()).mesh, addSingle(wool.build(), single(), shellMaterial, SHELLS).mesh, addHalos(halo)];
+}
+// カメラの距離と画面の縦横で並びが変わるので、要るときに作り、作った物は取っておく
+const groves = new Map();
+let trees = TREES;                // いま見えている木の並び
+function placeTrees() {
+  const { view, treeTall = TREE_TALL, frontTall = treeTall } = SCENES[sceneIndex], tall = camera.aspect < 1, key = `${sceneIndex}${tall}`, k = view / 2 / VIEW_SLOPE / TREE_VIEW;
+  if (!groves.has(key)) {
+    const list = TREES.map((t) => ({ ...t, turn: tall ? t.turnTall ?? t.turn : t.turn, x: t.x * k * (tall ? (t.z > 0 ? frontTall : treeTall) : 1), z: t.z * k }));
+    groves.set(key, { list, objects: buildTrees(list) });
+  }
+  for (const [name, { objects }] of groves) for (const o of objects) o.visible = name === key;
+  trees = groves.get(key).list;
+  trees.forEach((t, i) => setShadow(i, t.x, t.z, t.size * 1.5));
+}
+
+// ---- 観覧車 ----
+// 輪のたわみ。輪の中心からの位置を、つぶれた位置に直す（シェーダーの WHEEL と揃える）
+function sagWheel(x, y) {
+  const sag = uniforms.uSag.value;
+  return [x * (1 + sag), y * (1 - sag) - x * x * sag * 0.06];
+}
+// 太めの縫い目。count 個の短い糸を並べる。place: 番号から位置と向きの行列を返す関数
+const stitch = ball(1);
+const addStitches = (b, count, place, options) => { for (let i = 0; i < count; i++) b.add(stitch, { breath: 0, ground: false, color: COLOR_WHEEL.stitch, matrix: place(i), ...options }); };
+
+function buildWheel() {
+  const b = new Builder(), still = { breath: 0, ground: false }, { radius: R, cars } = WHEEL, C = COLOR_WHEEL;
+  b.add(smooth(new THREE.TorusGeometry(R, 0.44, 14, 120)), { ...still, color: C.rim });
+  b.add(smooth(new THREE.TorusGeometry(R * 0.66, 0.2, 10, 90)), { ...still, color: C.ring });
+  for (let i = 0; i < cars; i++) {
+    const a = i / cars * TAU, c = Math.cos(a), d = Math.sin(a);
+    b.add(smooth(new THREE.CylinderGeometry(0.2, 0.3, R - 1.6, 10, 6)), { ...still, color: C.spoke, matrix: at(c * (R + 1.6) / 2, d * (R + 1.6) / 2, 0, 1, 1, 1, 0, 0, a - Math.PI / 2) });
+    b.add(ball(4), { ...still, color: C.button, matrix: at(c * R, d * R, 0.4, 0.5, 0.5, 0.36) });   // ゆりかごの結び目
+  }
+  addStitches(b, 108, (i) => { const a = (i + 0.5) / 108 * TAU; return at(Math.cos(a) * R, Math.sin(a) * R, 0.43, 0.15, 0.05, 0.05, 0, 0, a + Math.PI / 2); });
+  // 中心のクッション。くるみボタンで中央をくぼませ、支えの数だけひだを寄せる
+  const cushion = ball(18), p = cushion.attributes.position, fold = [];
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), r = Math.hypot(x, y), a = Math.atan2(y, x);
+    const pleat = Math.pow(0.5 - 0.5 * Math.cos(a * cars), 0.5) * 0.85 + 0.15, k = 1 - (1 - pleat) * 0.3 * Math.min(1, r * 3), dent = 1 - 0.62 * Math.exp(-((r / 0.3) ** 2));
+    fold.push((0.45 + 0.55 * pleat) * (0.55 + 0.45 * dent));
+    p.setXYZ(i, x * (0.93 + 0.07 * pleat), y * (0.93 + 0.07 * pleat), p.getZ(i) * k * dent);
+  }
+  b.add(cushion, { ...still, color: C.cushion, ao: (i) => fold[i], glow: (i) => 0.45 * fold[i], matrix: at(0, 0, 0.45, 2.35, 2.35, 1.05) });
+  b.add(ball(6), { ...still, color: C.button, matrix: at(0, 0, 1.0, 0.4, 0.4, 0.22) });
+  return b.build();
+}
+
+// ゆりかごの縁の線（u: 0 が奥の中央で、右・手前・左の順にひと回り）。手前は低くする
+function carRim(u, scale = 1) {
+  const a = u * TAU, c = Math.sin(a), d = -Math.cos(a), round = (v) => Math.sign(v) * Math.pow(Math.abs(v), 0.75);
+  return [round(c) * CAR.x * scale, -CAR.lip * THREE.MathUtils.smoothstep(d, -0.2, 0.9), round(d) * CAR.z * scale];
+}
+// 布団の柄。u・v の位置の色の番号（0〜2）を返す
+const QUILTS = [
+  (u, v) => (Math.floor(u * 8) + Math.floor(v * 4)) % 2,                                    // 市松
+  (u) => [0, 1, 2, 1][Math.floor(u * 11.99) % 4],                                           // 縦縞
+  (u, v) => (Math.floor(u * 6) * 7 + Math.floor(v * 3) * 5) % 3,                            // 継ぎはぎ
+  (u, v) => Math.floor(u * 9 + v * 4.5) % 3,                                                // 斜めの縞
+  (u, v) => (Math.hypot((u * 7) % 1 - 0.5, ((v * 3.5) % 1 - 0.5)) < 0.3 ? 1 : 2),           // 水玉
+  (u, v) => [1, 0, 1, 2, 0][Math.floor(v * 4.99)],                                          // 横縞
+];
+function buildCar(index) {
+  const b = new Builder(), still = { breath: 0, ground: false }, color = COLOR_CARS[index % COLOR_CARS.length], C = COLOR_WHEEL, warm = new THREE.Color('#ffc574');
+  const y0 = -WHEEL.drop;   // 原点は結び目
+  // 器。底の灯りが布越しに透ける
+  const bowl = sheet(40, 12, (u, v) => {
+    const [x, y, z] = carRim(1 - u), k = Math.cos(v * Math.PI / 2) ** 0.7;
+    return [x * k, y * (1 - v) + y0 - CAR.depth * Math.sin(v * Math.PI / 2), z * k];
+  });
+  const lit = (i) => THREE.MathUtils.smoothstep(bowl.userData.uv[i][1], 0.25, 0.95);
+  b.add(bowl, { ...still, color: (c, p, i) => c.set(color).lerp(warm, lit(i) * 0.75), glow: (i) => 0.85 * lit(i) });
+  b.add(ball(6), { ...still, color: C.stitch, ao: () => 0.7, matrix: at(0, y0 - 0.32, 0, CAR.x * 0.93, 0.3, CAR.z * 0.9) });   // 中の敷物
+  const rim = [];
+  for (let i = 0; i <= 40; i++) { const [x, y, z] = carRim(i / 40); rim.push(new THREE.Vector3(x, y + y0, z)); }
+  b.add(smooth(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim.slice(0, 40), true), 60, 0.17, 8, true)), { ...still, color: C.spoke });
+  // 吊り手。羊の頭の上を渡る
+  b.add(sweep(Array.from({ length: 13 }, (_, i) => { const a = i / 12 * Math.PI; return new THREE.Vector3(Math.cos(a) * CAR.x, y0 + Math.sin(a) ** 0.8 * WHEEL.drop, -0.1); }), () => 0.13, 40, 8), { ...still, color: C.spoke });
+  // 揺り脚
+  for (const z of [-0.6, 0.6]) b.add(sweep([[-1.75, -0.95], [-1.35, -1.28], [0, -1.55], [1.35, -1.28], [1.75, -0.95]].map(([x, y]) => new THREE.Vector3(x, y0 + y, z)), () => 0.12, 24, 8), { ...still, color: C.button });
+  // 小さな布団。手前の縁に掛け、端を垂らす
+  const palette = COLOR_QUILTS[Math.floor(index / QUILTS.length) % COLOR_QUILTS.length], pattern = QUILTS[index % QUILTS.length];
+  const quilt = sheet(48, 16, (u, v) => {
+    const x = (u - 0.5) * 2.9, z = CAR.z * Math.pow(1 - Math.pow(Math.abs(x) / CAR.x, 2.67), 0.375), over = Math.min(1, v * 5);
+    return [x * (1 + 0.05 * v), y0 - CAR.lip + 0.22 * Math.sin(over * Math.PI / 2 + Math.PI / 2) - 1.12 * Math.max(0, v - 0.1) - 0.05 * Math.cos(u * TAU * 3) * v, z + 0.24 * Math.sin(over * Math.PI / 2) - 0.12 * v + 0.07 * Math.sin(u * 19 + index) * v];
+  });
+  const uv = quilt.userData.uv;
+  b.add(quilt, { ...still, color: (c, p, i) => c.set(palette[pattern(Math.min(uv[i][0], 0.999), Math.min(uv[i][1], 0.999))]), glow: (i) => 0.30 * uv[i][1], sway: (i) => 0.55 * uv[i][1] ** 1.5 });
+  return b.build();
+}
+
+// 動かない部分。後ろの支えと、足元のベビーベッドの柵
+function buildWheelBase() {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_WHEEL, v = (x, y, z) => new THREE.Vector3(x, y, z);
+  for (const s of [-1, 1]) {
+    b.add(sweep([v(s * 6.4, -0.3, -3.6), v(s * 3.4, WHEEL.y * 0.48, -3.2), v(0, WHEEL.y, -2.2)], (t) => 0.62 - 0.2 * t, 24, 12), { ...still, color: C.leg });
+    addStitches(b, 22, (i) => { const t = (i + 0.5) / 22; return at(s * 6.4 * (1 - t) + s * 0.2 * Math.sin(t * Math.PI), -0.3 + (WHEEL.y + 0.3) * t, -3.05 + 1.25 * t, 0.05, 0.17, 0.05, 0, 0, s * 0.42); });
+  }
+  b.add(smooth(new THREE.CylinderGeometry(0.4, 0.4, 2.4, 12, 1)), { ...still, color: C.button, matrix: at(0, WHEEL.y, -1.2, 1, 1, 1, Math.PI / 2, 0, 0) });
+  // 台座。角を丸めた低い円い台で、上の縁に縫い目を並べる
+  const { x: rx, z: rz, height: h, back: shift } = PLINTH, profile = [[0, h], [0.5, h], [0.93, h], [0.975, h - 0.06], [1, h - 0.2], [1, -0.9]];
+  b.add(smooth(new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)).reverse(), 72)), { ...still, color: C.plinth, matrix: at(0, 0, -shift, rx, 1, rz) });
+  addStitches(b, 64, (i) => { const a = (i + 0.5) / 64 * TAU; return at(Math.cos(a) * rx * 1.004, h - 0.3, Math.sin(a) * rz * 1.004 - shift, 0.2, 0.05, 0.05, 0, Math.atan2(-Math.cos(a) * rz, -Math.sin(a) * rx), 0); });
+  // 柵。奥と左右だけを囲み、手前は空ける
+  const { x: W, back, front, gap } = FENCE, bar = smooth(new THREE.CylinderGeometry(0.13, 0.13, 1.7, 8, 1));
+  const post = (x, z, corner) => {
+    const y = groundHeight(x, z);
+    if (!corner) { b.add(bar, { ...still, color: C.fence, matrix: at(x, y + 0.95, z, 1) }); return; }
+    b.add(bar, { ...still, color: C.fence, matrix: at(x, y + 1.05, z, 2, 1.35, 2) }); b.add(ball(4), { ...still, color: C.cushion, matrix: at(x, y + 2.4, z, 0.4) });
+  };
+  for (let i = 0, n = Math.round(2 * W / gap); i <= n; i++) post(-W + 2 * W * i / n, back, i === 0 || i === n);
+  for (const s of [-1, 1]) for (let i = 1, n = Math.round((front - back) / gap); i <= n; i++) post(s * W, back + (front - back) * i / n, i === n);
+  for (const h of [0.3, 1.75]) {
+    b.add(sweep(Array.from({ length: 9 }, (_, i) => { const x = -W + 2 * W * i / 8; return v(x, groundHeight(x, back) + h, back); }), () => 0.17, 30, 8), { ...still, color: C.fence });
+    for (const s of [-1, 1]) b.add(sweep([v(s * W, groundHeight(s * W, back) + h, back), v(s * W, groundHeight(s * W, (back + front) / 2) + h, (back + front) / 2), v(s * W, groundHeight(s * W, front) + h, front)], () => 0.17, 12, 8), { ...still, color: C.fence });
+  }
+  return b.build();
+}
+
+// 席は { x, y, z, quat, load }。load は乗っている羊の数（ふくらむ途中は端数）
+const wheelSeats = Array.from({ length: WHEEL.cars }, () => ({ x: 0, y: 0, z: WHEEL.z, quat: new THREE.Quaternion(), load: 0, sit: { ...SEATED.sit, y: SEATED.sit.y - WHEEL.drop }, pose: CAR_POSE }));
+const wheelMaterial = new THREE.ShaderMaterial({ uniforms: feltMaterial.uniforms, defines: { WHEEL: 1 }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
+const wheelSets = single(), carSets = wheelSeats.map(single);
+wheelSets.iPos.set([0, WHEEL.y, -0.6, 1]);
+carSets.forEach((sets, i) => { sets.iSeed[2] = i * 0.37; });
+const wheel = addSingle(buildWheel(), wheelSets, wheelMaterial), cars = carSets.map((sets, i) => addSingle(buildCar(i), sets));
+const wheelHalos = addHalos((() => {
+  const color = new THREE.Color(HALO_COLOR), n = wheelSeats.length + 1;
+  return { position: new Array(n * 3).fill(0), color: Array.from({ length: n }, (_, i) => color.clone().multiplyScalar(i ? 0.55 : 0.9).toArray()).flat(), sway: new Array(n).fill(0), size: Array.from({ length: n }, (_, i) => (i ? 4.6 : 11)) };
+})());
+const wheelObjects = [wheel.mesh, ...cars.map((c) => c.mesh), addSingle(buildWheelBase()).mesh, wheelHalos];
+
+const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1), rideQuat = new THREE.Quaternion(), carBottom = new THREE.Vector3();
+let wheelAngle = 0, swing = 0;   // 輪の角度と、速さの揺らぎの位相
+// 遊具の速さに掛ける、ゆるやかな揺らぎ
+function rideSwing(dt) {
+  swing = (swing + dt * TAU / SPEED_SWING[1]) % TAU;
+  return 1 + SPEED_SWING[0] * Math.sin(swing);
+}
+function updateWheel(dt) {
+  wheelAngle = (wheelAngle + dt * TAU / WHEEL_PERIOD * rideSwing(dt)) % TAU;
+  const load = wheelSeats.reduce((sum, s) => sum + s.load, 0) / (wheelSeats.length * 2);
+  uniforms.uSag.value = WHEEL_SAG[0] + WHEEL_SAG[1] * load;
+  rideQuat.setFromAxisAngle(AXIS_Z, wheelAngle).toArray(wheelSets.iQuat);
+  wheel.q.attributes.iQuat.needsUpdate = true;
+  const halo = wheelHalos.geometry.attributes.position;
+  halo.setXYZ(0, 0, WHEEL.y, 1.2);
+  wheelSeats.forEach((s, i) => {
+    const a = wheelAngle + i / wheelSeats.length * TAU, [x, y] = sagWheel(Math.cos(a) * WHEEL.radius, Math.sin(a) * WHEEL.radius);
+    const g = (x - gust) / 9;
+    s.x = x; s.y = WHEEL.y + y - 0.14 * s.load;   // 重いほど深く沈む
+    s.quat.setFromAxisAngle(AXIS_Z, 0.05 * Math.sin(sway + i * 2.1) + 0.10 * Math.exp(-g * g) * Math.sin(sway * 3 + i));
+    s.quat.toArray(carSets[i].iQuat); carSets[i].iPos.set([s.x, s.y, s.z, 1]);
+    cars[i].q.attributes.iPos.needsUpdate = cars[i].q.attributes.iQuat.needsUpdate = true;
+    carBottom.set(0, -WHEEL.drop - CAR.depth * 0.8, CAR.z).applyQuaternion(s.quat);
+    halo.setXYZ(i + 1, s.x + carBottom.x, s.y + carBottom.y, s.z + carBottom.z);
+  });
+  halo.needsUpdate = true;
+}
+
+// ---- 回転木馬 ----
+// 座席と台は、外が +z、進む向きが +x になる向きで作り、軸のまわりに並べる
+function buildCarousel() {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_CAROUSEL, { floor, thick, seat, roof, roofY, gores, column } = CAROUSEL;
+  const lathe = (profile, sides = 96) => smooth(new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)).reverse(), sides));
+  const warm = new THREE.Color('#ffc983');
+  // 台
+  b.add(lathe([[0, thick], [floor * 0.5, thick], [floor * 0.95, thick], [floor * 0.985, thick - 0.07], [floor, thick - 0.25], [floor, -0.9]]), { ...still, color: C.floor });
+  addStitches(b, 84, (i) => { const a = (i + 0.5) / 84 * TAU; return at(Math.sin(a) * floor * 1.003, thick - 0.38, Math.cos(a) * floor * 1.003, 0.2, 0.05, 0.05, 0, a, 0); }, { color: C.stitch });
+  // 座席の棒が出る所の輪
+  for (let i = 0; i < CAROUSEL_SEATS; i++) { const a = i / CAROUSEL_SEATS * TAU; b.add(ball(3), { ...still, color: C.button, matrix: at(Math.sin(a) * seat, thick, Math.cos(a) * seat, 0.42, 0.14, 0.42) }); }
+  // 中の柱。布越しに灯る。斜めの縞を巻き、回っていることを見せる
+  const line = new THREE.CatmullRomCurve3([[column * 1.5, thick], [column * 1.2, thick + 0.5], [column, thick + 1.1], [column * 0.94, roofY * 0.5], [column, roofY - 1.2], [column * 1.5, roofY]].map(([r, y]) => new THREE.Vector3(r, y, 0)));
+  const post = smooth(sheet(160, 40, (u, v) => { const q = line.getPoint(1 - v), a = (u - q.y * COLUMN_STRIPES.slant / COLUMN_STRIPES.count) * TAU;   // 網の目を縞に沿わせ、縞の縁をまっすぐにする
+    return [Math.sin(a) * q.x, q.y, Math.cos(a) * q.x]; })), py = post.attributes.position;
+  const band = (q) => { const x = Math.atan2(q.x, q.z) / TAU * COLUMN_STRIPES.count + q.y * COLUMN_STRIPES.slant + 0.01; return x - Math.floor(x) < 0.5 ? 0 : 1; };
+  b.add(post, { ...still, color: (c, q) => c.set(C.column[band(q)]), glow: (i) => COLUMN_GLOW * (1 - 0.55 * Math.abs(py.getY(i) / roofY * 2 - 1)) });
+  for (const y of [thick + 1.1, roofY - 1.2]) b.add(smooth(new THREE.TorusGeometry(column, 0.2, 8, 40).rotateX(Math.PI / 2)), { ...still, color: C.button, matrix: at(0, y, 0, 1) });
+  // 天井。柱の近くほど明るい
+  const ceiling = lathe([[column, roofY - 0.1], [roof * 0.35, roofY], [roof * 0.65, roofY], [roof, roofY - 0.05]].reverse()), cp = ceiling.attributes.position;
+  const near = (i) => 1 - Math.hypot(cp.getX(i), cp.getZ(i)) / roof;
+  b.add(ceiling, { ...still, color: (c, p, i) => c.set(C.cloth[0]).lerp(warm, near(i)), glow: (i) => 0.22 + 0.4 * near(i) });
+  // 屋根。縦縞の大きなナイトキャップ。先はくたりと垂れる
+  const sides = gores * 8;
+  const cap = sweep([[0, roofY], [0, roofY + 2], [0.05, roofY + 4], [0.5, roofY + 5.9], [1.9, roofY + 7.1], [3.6, roofY + 6.7], [4.5, roofY + 5.1]].map(([x, y]) => new THREE.Vector3(x, y, 0)),
+    (t, a) => (roof * Math.pow(1 - t, 2.1) + 0.42) * (1 + 0.02 * Math.abs(Math.cos(a * gores / 2)) + 0.04 * Math.sin(t * 30 + a) * t), 56, sides), T = cap.userData.t;
+  b.add(cap, { ...still, color: (c, p, i) => c.set(C.stripe[Math.floor(i % sides / 8) % 2]), sway: (i) => 2.4 * T[i] ** 3, glow: (i) => 0.12 * (1 - T[i]) ** 2 });
+  b.add(smooth(new THREE.TorusGeometry(roof, 0.6, 12, 110).rotateX(Math.PI / 2)), { ...still, color: C.cuff, matrix: at(0, roofY + 0.05, 0, 1) });
+  // 天蓋の布。縁から垂れ、裾は弓なりに切る。外と内の 2 面を張る
+  for (const inner of [false, true]) {
+    const cloth = sheet(gores * 10, 8, (u, v) => {
+      const a = (inner ? 1 - u : u) * TAU, wave = Math.abs(Math.sin(a * gores / 2)), r = roof - (inner ? 0.06 : 0) + (0.10 + 0.08 * v) * Math.cos(a * gores);
+      return [Math.sin(a) * r, roofY - 0.2 - v * (1.15 + 0.55 * wave), Math.cos(a) * r];
+    }), uv = cloth.userData.uv;
+    b.add(cloth, { ...still, color: (c, p, i) => c.set(C.cloth[Math.floor((inner ? 1 - uv[i][0] : uv[i][0]) * gores * 0.99999) % 2]).lerp(warm, 0.25), glow: (i) => (inner ? 0.55 : 0.42) - 0.12 * uv[i][1], sway: (i) => 0.5 * uv[i][1] ** 1.5 });
+  }
+  return b.build();
+}
+const carouselTip = at(4.6, CAROUSEL.roofY + 4.4, 0, 1.05);
+function buildCarouselPom() {
+  const b = new Builder(), pom = pompom(6);
+  b.add(pom.g, { breath: 0, ground: false, color: COLOR.wool, fur: 0.9, sway: 2.4, ao: pom.ao, matrix: carouselTip });
+  return b.build();
+}
+function buildSeat(kind, variant) {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_CAROUSEL;
+  if (kind.name === 'horse') {
+    // 木馬のぬいぐるみ。ずんぐりさせ、2 頭でも寝そべれる背にする
+    const [body, mane, cloth] = COLOR_HORSES[variant], felt = { ...still, color: body }, hair = { ...still, color: mane };
+    b.add(ball(9), { ...felt, matrix: at(0, 0, 0, 1.75, 0.92, 0.88) });
+    b.add(sweep([[1.0, 0.1], [1.55, 0.9], [1.85, 1.65]].map(([x, y]) => new THREE.Vector3(x, y, 0)), (t) => 0.72 - 0.24 * t, 14, 16), felt);
+    b.add(ball(7), { ...felt, matrix: at(2.2, 1.72, 0, 0.78, 0.46, 0.43, 0, 0, -0.5) });
+    b.add(ball(5), { ...still, color: C.stitch, matrix: at(2.68, 1.42, 0, 0.36, 0.34, 0.36) });                       // 鼻先
+    for (const z of [-1, 1]) {
+      b.add(ball(4), { ...felt, matrix: at(1.8, 2.22, z * 0.24, 0.13, 0.3, 0.09, z * 0.25, 0, 0.2) });              // 耳
+      for (const [x, tilt] of [[0.95, 0.32], [-1.0, -0.32]]) {                                                       // 脚。力なく垂れる
+        b.add(ball(5), { ...felt, matrix: at(x + tilt * 0.9, -1.02, z * 0.5, 0.3, 0.78, 0.3, z * -0.12, 0, tilt) });
+        b.add(ball(4), { ...hair, matrix: at(x + tilt * 1.7, -1.62, z * 0.56, 0.31, 0.24, 0.31) });
+      }
+    }
+    for (let i = 0; i < 6; i++) b.add(ball(4), { ...hair, matrix: at(1.86 - i * 0.2 - (i > 3 ? 0.06 : 0), 2.12 - i * 0.29, 0, 0.27 + 0.02 * (i % 2)) });   // たてがみ
+    b.add(sweep([[-1.6, 0.35], [-2.1, 0.3], [-2.35, -0.3], [-2.3, -1.03]].map(([x, y]) => new THREE.Vector3(x, y, 0)), (t) => (0.16 + 0.2 * Math.sin(t * 2.6)) * Math.sqrt(1 - THREE.MathUtils.clamp((t - 0.84) / 0.16, 0, 1) ** 2), 32, 10), { ...hair, sway: 0.2 });   // しっぽ。先は丸く閉じる
+    // 鞍の布
+    const saddle = sheet(14, 22, (u, v) => { const a = (v - 0.5) * 3.3, x = (u - 0.5) * 1.9, k = Math.sqrt(Math.max(0.1, 1 - (x / 1.75) ** 2)) * 1.05 + 0.03; return [x, Math.cos(a) * 0.92 * k, Math.sin(a) * 0.88 * k]; });
+    b.add(saddle, { ...still, color: cloth });
+  } else if (kind.name === 'pillow') {
+    const [base, stripe] = COLOR_PILLOWS[variant], g = ball(14), p = g.attributes.position;
+    // 丸を四角へ引き伸ばし、四隅をとがらせる
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i), r = Math.hypot(x, z) || 1, m = Math.max(Math.abs(x), Math.abs(z)) / r, k = Math.pow(1 / m, 1.05);
+      p.setXYZ(i, x * k * 1.72, y * 0.56 * (1 - 0.35 * Math.pow(r, 6)), z * k * 1.28);
+    }
+    b.add(g, { ...still, color: (c, q) => c.set(Math.abs(q.x) % 0.62 < 0.2 ? stripe : base) });
+    for (const x of [-1, 1]) for (const z of [-1, 1]) b.add(ball(3), { ...still, color: stripe, matrix: at(x * 1.72, -0.02, z * 1.28, 0.2) });   // 四隅の房
+  } else {
+    const color = COLOR_CLOUDS[variant];
+    for (const [x, y, z, r] of [[0, 0, 0, 1.0], [-1.05, -0.08, 0.1, 0.78], [1.08, -0.05, 0.05, 0.8], [-0.5, 0.02, 0.62, 0.7], [0.55, 0, 0.62, 0.72], [-0.45, 0, -0.6, 0.72], [0.55, 0.02, -0.6, 0.7], [-1.7, -0.2, 0, 0.45], [1.72, -0.18, 0, 0.46]])
+      b.add(ball(6), { ...still, color, ao: () => 0.92, matrix: at(x, y, z, r, r * 0.72, r) });
+  }
+  return b.build();
+}
+const carouselSeats = Array.from({ length: CAROUSEL_SEATS }, (_, i) => {
+  const kind = SEAT_KINDS[i % SEAT_KINDS.length];
+  return { kind, x: 0, y: 0, z: 0, quat: new THREE.Quaternion(), load: 0, sit: kind.sit, solo: kind.solo, pose: kind.name === 'horse' ? HORSE_POSE : CAR_POSE };
+});
+const carouselSets = single(), carouselSeatSets = carouselSeats.map(single);
+const carouselMeshes = [addSingle(buildCarousel(), carouselSets), addSingle(buildCarouselPom(), carouselSets), addSingle(buildCarouselPom(), carouselSets, shellMaterial, SHELLS)];
+const carouselSeatMeshes = carouselSeatSets.map((sets, i) => addSingle(buildSeat(carouselSeats[i].kind, Math.floor(i / SEAT_KINDS.length)), sets));
+// 座席を下から支える棒。座席と一緒に上下し、下の端は台の中に隠れる
+const poleSets = { iPos: new Float32Array(carouselSeats.length * 4), iQuat: new Float32Array(carouselSeats.length * 4), iSeed: new Float32Array(carouselSeats.length * 4) };
+const poles = (() => {
+  const b = new Builder(), length = CAROUSEL.seatY + CAROUSEL.bob - CAROUSEL.thick + 0.3;
+  b.add(smooth(new THREE.CylinderGeometry(0.17, 0.17, length, 12, 10).translate(0, -length / 2, 0)), { breath: 0, ground: false, color: COLOR_CAROUSEL.pole });
+  const o = addInstanced(b.build(), poleSets, 1, feltMaterial);
+  o.q.instanceCount = carouselSeats.length;
+  return o;
+})();
+const carouselHalo = addHalos({ position: [0, CAROUSEL.roofY * 0.55, CAROUSEL.column + 0.3], color: new THREE.Color(HALO_COLOR).multiplyScalar(0.45).toArray(), sway: [0], size: [15] });
+
+let carouselAngle = 0, bobPhase = 0;   // 回った角度と、座席の上下の位相
+const seatTilt = new THREE.Quaternion();
+function updateCarousel(dt) {
+  carouselAngle = (carouselAngle + dt * TAU / CAROUSEL_PERIOD * rideSwing(dt)) % TAU;
+  bobPhase = (bobPhase + dt * TAU / BOB_PERIOD) % TAU;
+  rideQuat.setFromAxisAngle(AXIS_Y, carouselAngle).toArray(carouselSets.iQuat);
+  for (const { q } of carouselMeshes) q.attributes.iQuat.needsUpdate = true;
+  const { seat: R, seatY, bob } = CAROUSEL;
+  carouselSeats.forEach((s, i) => {
+    const a = carouselAngle + i / carouselSeats.length * TAU, wave = bobPhase + i / carouselSeats.length * TAU * BOB_WAVES;
+    s.x = Math.sin(a) * R; s.z = Math.cos(a) * R; s.y = seatY + bob * Math.sin(wave) - 0.16 * s.load;   // 重いほど深く沈む
+    s.quat.setFromAxisAngle(AXIS_Y, a).multiply(seatTilt.setFromAxisAngle(AXIS_Z, 0.07 * Math.cos(wave) + 0.02 * Math.sin(sway + i)));   // 上がるときは鼻先を上げる
+    s.quat.toArray(carouselSeatSets[i].iQuat); carouselSeatSets[i].iPos.set([s.x, s.y, s.z, 1]);
+    const { q } = carouselSeatMeshes[i]; q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
+    poleSets.iPos.set([s.x, s.y, s.z, 1], i * 4); poleSets.iQuat[i * 4 + 3] = 1;   // 棒は傾けない
+  });
+  poles.q.attributes.iPos.needsUpdate = poles.q.attributes.iQuat.needsUpdate = true;
+}
+
+// ---- ジェットコースター ----
+// コースの線。同じ長さごとに、位置・進む向き・上の向き・横の向きを並べる
+const course = (() => {
+  const P = [], U = [], v = (a) => new THREE.Vector3(...a);
+  const level = (list) => list.forEach((q) => { P.push(v(q)); U.push(new THREE.Vector3(0, 1, 0)); });
+  level(COURSE.before);
+  for (let i = 0; i <= LOOP.points; i++) {
+    const t = i / LOOP.points, a = t * TAU;
+    P.push(new THREE.Vector3(LOOP.x + LOOP.radius * Math.sin(a), LOOP.y + LOOP.radius * (1 - Math.cos(a)), THREE.MathUtils.lerp(...LOOP.z, t)));
+    U.push(new THREE.Vector3(-Math.sin(a), Math.cos(a), 0));   // 宙返りの中では、輪の中心が上
+  }
+  level(COURSE.after);
+  const line = new THREE.CatmullRomCurve3(P, true), ups = new THREE.CatmullRomCurve3(U, true, 'catmullrom', 0.5), M = 3000, pos = [], up = [], len = [0];
+  // 上の向きは、位置と同じ点の間で混ぜる（点の間隔で変わる重みは無視する）
+  for (let i = 0; i <= M; i++) { pos.push(line.getPoint(i / M)); up.push(ups.getPoint(i / M)); if (i) len.push(len[i - 1] + pos[i].distanceTo(pos[i - 1])); }
+  const length = len[M], count = 640, samples = [];
+  for (let i = 0, k = 0; i < count; i++) {
+    const s = i / count * length; while (len[k + 1] < s) k++;
+    const f = (s - len[k]) / (len[k + 1] - len[k]);
+    samples.push({ p: pos[k].clone().lerp(pos[k + 1], f), up: up[k].clone().lerp(up[k + 1], f) });
+  }
+  samples.forEach((o, i) => { o.t = samples[(i + 1) % count].p.clone().sub(samples[(i + count - 1) % count].p).normalize(); });
+  // 曲がる所では、内側へ少し傾ける。宙返りの出入り口では徐々に無くす（急にやめると、帯の縁に段差が出る）
+  samples.forEach((o, i) => { const turn = samples[(i + 8) % count].t.clone().sub(samples[(i + count - 8) % count].t).setY(0); o.up.addScaledVector(turn, 0.45 * THREE.MathUtils.smoothstep(o.up.y, 0.85, 1)); });
+  for (const o of samples) { o.side = new THREE.Vector3().crossVectors(o.t, o.up).normalize(); o.up.crossVectors(o.side, o.t).normalize(); }
+  return { samples, length };
+})();
+uniforms.uTrain.value.y = course.length;
+// コースの帯の断面（横、上）。厚みのある平らな帯にし、縁を立てない（スリッパを横から丸ごと見せる）
+const BAND = [[0, 0], [0.5, 0], [0.95, 0.01], [1.2, 0.05], [1.36, -0.06], [1.34, -0.26], [1.05, -0.38], [0.5, -0.4]];
+function buildTrack() {
+  const { samples, length } = course, b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_COASTER, track = [];
+  const half = BAND.map(([x, y]) => new THREE.Vector3(x, y, 0)), ring = new THREE.CatmullRomCurve3([...half, new THREE.Vector3(0, -0.41, 0), ...half.slice(1).reverse().map((q) => q.clone().setX(-q.x))], true).getSpacedPoints(34).slice(0, -1);
+  const n = samples.length, m = ring.length, P = [], I = [];
+  samples.forEach(({ p, up, side }, i) => ring.forEach((q, k) => {
+    P.push(p.x + side.x * q.x + up.x * q.y, p.y + side.y * q.x + up.y * q.y, p.z + side.z * q.x + up.z * q.y);
+    track.push(up.x, up.y, up.z, i / n * length);
+    const a = i * m + k, a2 = i * m + (k + 1) % m, c = (i + 1) % n * m + k, c2 = (i + 1) % n * m + (k + 1) % m;
+    I.push(a, a2, c, a2, c2, c);
+  }));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I);
+  const inner = (i) => { const q = ring[i % m]; return q.y > -0.04 && Math.abs(q.x) < 1.1; };
+  b.add(g, { ...still, color: (c, q, i) => c.set(inner(i) ? C.planks[Math.floor(Math.floor(i / m) / PLANK_ROWS) * 7 % 5 % 3] : C.out), ao: (i) => 0.72 + 0.28 * THREE.MathUtils.smoothstep(ring[i % m].y, -0.4, -0.05) });
+  // 両側の縁の縫い目
+  const dashes = Math.round(length / 0.75), basis = new THREE.Matrix4(), scale = new THREE.Matrix4().makeScale(0.2, 0.045, 0.045);
+  for (let i = 0; i < dashes; i++) {
+    const { p, up, side, t } = samples[Math.floor(i / dashes * n)];
+    for (const s of [-1, 1]) {
+      basis.makeBasis(t, up, side).setPosition(p.clone().addScaledVector(side, s * 1.375).addScaledVector(up, -0.15)).multiply(scale);
+      b.add(stitch, { ...still, color: C.stitch, matrix: basis });
+      for (let k = 0; k < stitch.attributes.position.count; k++) track.push(up.x, up.y, up.z, i / dashes * length);
+    }
+  }
+  const out = b.build();
+  out.setAttribute('aTrack', new THREE.Float32BufferAttribute(track, 4));
+  return out;
+}
+// (x, z) にいちばん近い、逆さでないコースの点
+const nearestSample = (x, z) => course.samples.filter((o) => o.up.y > 0.9).reduce((a, o) => (Math.hypot(o.p.x - x, o.p.z - z) < Math.hypot(a.p.x - x, a.p.z - z) ? o : a));
+// 支え。ベッドの飾り柱を、帯の下に立てる。柱の頭は帯の裏の傾きに合わせて切り、少しだけ差し込む（帯の厚みの中に収め、帯が沈んでも上へ突き抜けない）
+function buildPosts() {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_COASTER;
+  const bar = smooth(new THREE.CylinderGeometry(1, 1, 1, 14, 1).translate(0, 0.5, 0)), knob = ball(5);
+  for (const [px, pz] of POSTS) {
+    const { p } = nearestSample(px, pz), x = p.x, z = p.z + POST_SHIFT, { p: q, up } = nearestSample(x, z);
+    // sx・sz: 帯の左右と奥行きの傾き、top: 柱の頭の高さ（帯の裏は 0.4 下なので、0.03 だけ差し込む）
+    const y = groundHeight(x, z) - 0.2, sx = -up.x / up.y, sz = -up.z / up.y, top = q.y - 0.37 / up.y + sx * (x - q.x) + sz * (z - q.z);
+    const matrix = at(x, y, z, 0.27, top - y, 0.27);
+    matrix.elements[1] = 0.27 * sx; matrix.elements[9] = 0.27 * sz;
+    b.add(bar, { ...still, color: C.post, matrix });
+    b.add(knob, { ...still, color: C.knob, matrix: at(x, y + 0.35, z, 0.62, 0.42, 0.62) });
+  }
+  return b.build();
+}
+// 踵まで包む、ブーツ形のスリッパ。底は平ら。高さごとの輪郭（前の端、後ろの端、幅）を積み重ねる。先は丸い甲、後ろは筒
+const BOOT = { center: -0.35, front: [[1.62, 0.14], [1.82, 0.35], [1.72, 0.6], [1.34, 0.79], [0.88, 0.89], [0.62, 1.0], [0.52, 1.16]], back: [-1.2, -1.24, -1.2, -1.16, -1.14, -1.14, -1.16], width: [0.86, 0.93, 0.92, 0.88, 0.85, 0.83, 0.84] };
+function buildSlipper(index) {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_COASTER, color = COLOR_SLIPPERS[index % COLOR_SLIPPERS.length], warm = new THREE.Color('#ffc887');
+  const { center: cx, front, back, width } = BOOT, { smoothstep } = THREE.MathUtils, top = front.at(-1);
+  const profile = new THREE.CatmullRomCurve3(front.map(([x, y]) => new THREE.Vector3(x, y, 0))), rim = new THREE.CatmullRomCurve3(back.map((x, i) => new THREE.Vector3(x, width[i], 0)));
+  // u: 踵の後ろから 1 周、v: 下から上へ
+  const outline = (u, v, grow = 1) => {
+    const a = -u * TAU - Math.PI / 2, f = profile.getPoint(v), r = rim.getPoint(v), sin = Math.sin(a), cos = Math.cos(a);
+    return [cx + (sin > 0 ? f.x - cx : cx - r.x) * sin * grow, f.y, Math.sign(cos) * Math.abs(cos) ** 0.85 * r.y * grow];
+  };
+  const upper = sheet(48, 26, (u, v) => outline(u, v)), uv = upper.userData.uv;
+  b.add(upper, { ...still, color: (c, q, i) => c.set(color).lerp(warm, 0.36 * uv[i][1]), glow: (i) => 0.25 + 0.5 * uv[i][1], ao: (i) => 0.78 + 0.22 * smoothstep(uv[i][1], 0, 0.25) });
+  // 底。平らで、縁が少しだけ張り出す
+  b.add(sheet(48, 3, (u, v) => { const [x, , z] = outline(u, 0.06, 1.05); return [x, 0.2 * v, z]; }), { ...still, color: C.sole });
+  // 履き口の内側と、もこもこの縁
+  const bowl = sheet(32, 6, (u, v) => { const a = -u * TAU, k = Math.cos(v * Math.PI / 2) ** 0.6; return [cx + Math.sin(a) * 0.76 * k, top[1] - 0.4 * Math.sin(v * Math.PI / 2), Math.cos(a) * 0.76 * k]; });
+  b.add(bowl, { ...still, color: (c) => c.set(color).lerp(warm, 0.6), glow: 0.8 });
+  b.add(smooth(new THREE.TorusGeometry(1, 0.21, 10, 44).rotateX(Math.PI / 2)), { ...still, color: C.collar, matrix: at((top[0] + back.at(-1)) / 2, top[1], 0, 0.88, 0.95, 0.88) });
+  return b.build();
+}
+// 看板。綿の入った羊の形の板に「zzz」を縫い付け、体の輪郭に電球を並べて、山の支柱に紐で掛ける
+const signPlace = (() => { const { p } = nearestSample(...POSTS[0]); return new THREE.Vector3(p.x + SIGN.shift, SIGN.y, p.z + POST_SHIFT + 0.75); })();
+const signRim = (a) => { const k = 0.93 + 0.13 * Math.abs(Math.sin(a * SIGN.puffs / 2)); return [Math.cos(a) * k * SIGN.w, Math.sin(a) * k * SIGN.h]; };
+const signBulbs = Array.from({ length: SIGN.puffs * 2 }, (_, i) => signRim((i + 0.5) / SIGN.puffs / 2 * TAU)).filter(([x, y]) => Math.hypot(x - SIGN.head[0], y - SIGN.head[1]) > 1.05)
+  .map(([x, y]) => [signPlace.x + x * 0.97, signPlace.y + y * 0.96, signPlace.z + 0.3]);
+function buildSign() {
+  const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_SIGN, { x, y, z } = signPlace, [hx, hy] = SIGN.head;
+  const part = (color, px, py, pz, sx, sy, sz, turn = 0, glow = 0.25) => b.add(ball(5), { ...still, color, glow, matrix: at(x + px, y + py, z + pz, sx, sy, sz, 0, 0, turn) });
+  for (const [lx, ly, turn] of [[-1.5, 0.0, -0.35], [-0.72, -0.2, -0.1], [0.8, -0.16, 0.12], [1.55, 0.08, 0.4]]) part(C.face, lx, -SIGN.h + ly, -0.05, 0.36, 0.42, 0.3, turn);   // 足。高さを揃えず、丸く
+  // 体。v は、裏の中央から縁を回って表の中央まで
+  const body = sheet(SIGN.puffs * 14, 24, (u, v) => { const [px, py] = signRim(-u * TAU), r = Math.sin(v * Math.PI) ** 0.7; return [px * r, py * r, -Math.cos(v * Math.PI) * 0.4]; }), uv = body.userData.uv;
+  b.add(body, { ...still, color: (c, q, i) => c.set(uv[i][1] < 0.74 ? C.rim : C.board), glow: 0.3, matrix: at(x, y, z, 1) });
+  // うつむいて眠る顔
+  for (const [ex, turn] of [[0.72, -0.5], [-0.72, 0.5]]) part(C.face, hx + ex, hy + 0.3, 0.42, 0.42, 0.19, 0.12, turn);
+  part(C.face, hx, hy, 0.5, 0.72, 0.82, 0.3);
+  for (const [tx, ty, r] of [[-0.34, 0.68, 0.3], [0.34, 0.68, 0.3], [0, 0.82, 0.36]]) part(C.wool, hx + tx, hy + ty, 0.62, r, r, 0.24);
+  for (const s of [-1, 1]) b.add(sweep([-0.2, 0, 0.2].map((q) => new THREE.Vector3(x + hx + s * 0.32 + q, y + hy - 0.1 - 0.1 * (1 - (q / 0.2) ** 2), z + 0.82)), () => 0.05, 8, 6), { ...still, color: C.wool, glow: 0.6 });
+  // 右上へ大きくなる z を 3 つ。1 つは、横・斜め・横の 3 本の縫い付けた帯
+  for (const [cx, cy, s] of [[-1.1, -0.5, 0.34], [-0.1, -0.15, 0.48], [1.2, 0.1, 0.7]]) {
+    for (const [dy, len, turn] of [[1, 0.8, 0], [0, 1.2, 0.9], [-1, 0.8, 0]]) part(C.letter, cx, cy + dy * s * 0.9, 0.4, len * s, 0.2 * s + 0.03, 0.1, turn, 0.3);
+  }
+  const hook = new THREE.Vector3(x - SIGN.shift, y + SIGN.hook, z - 0.42);
+  for (const s of [-1, 1]) b.add(sweep([hook, new THREE.Vector3(x + s * SIGN.w * 0.6, y + SIGN.h * 0.8, z - 0.1)], () => 0.07, 8, 6), { ...still, color: C.cord });
+  b.add(ball(3), { ...still, color: C.rim, matrix: at(hook.x, hook.y, hook.z, 0.26) });
+  for (const q of signBulbs) b.add(ball(3), { ...still, color: C.bulb, glow: 1, matrix: at(...q, 0.17) });
+  return b.build();
+}
+const signHalos = addHalos((() => {
+  const lamps = [...signBulbs.map(([x, y, z]) => ({ p: [x, y, z + 0.3], power: 0.6, size: 1.5 })), { p: [signPlace.x, signPlace.y, signPlace.z + 1], power: 0.3, size: 15 }];   // 電球と、看板全体
+  return { position: lamps.flatMap((o) => o.p), color: lamps.flatMap((o) => new THREE.Color(HALO_COLOR).multiplyScalar(o.power).toArray()), sway: lamps.map(() => 0), size: lamps.map((o) => o.size) };
+})());
+const coasterSeats = Array.from({ length: TRAIN.cars }, (_, i) => ({ x: 0, y: 0, z: 0, quat: new THREE.Quaternion(), load: 0, sit: SLIPPER_SIT, solo: SLIPPER_TURN, back: i % 3 === 1, pose: SLIPPER_POSE, size: 0.77 }));
+const trackMaterial = new THREE.ShaderMaterial({ uniforms: feltMaterial.uniforms, defines: { TRACK: 1, TRAIN_GAP: TRAIN.gap.toFixed(3) }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
+const slipperSets = coasterSeats.map(single), slippers = slipperSets.map((sets, i) => addSingle(buildSlipper(i), sets));
+const coasterHalos = addHalos((() => {
+  const n = TRAIN.cars, color = new THREE.Color(HALO_COLOR).multiplyScalar(0.9).toArray();
+  return { position: new Array(n * 3).fill(0), color: Array.from({ length: n }, () => color).flat(), sway: new Array(n).fill(0), size: new Array(n).fill(5) };
+})());
+const coasterObjects = [addSingle(buildTrack(), single(), trackMaterial).mesh, addSingle(buildPosts()).mesh, addSingle(buildSign()).mesh, signHalos, ...slippers.map((o) => o.mesh), coasterHalos];
+
+let trainHead = 0;   // 先頭のスリッパの、コースの始まりからの長さ
+const courseBasis = new THREE.Matrix4(), courseUp = new THREE.Vector3(), courseSide = new THREE.Vector3(), courseTangent = new THREE.Vector3(), coursePoint = new THREE.Vector3();
+// コースの長さ s の所の位置と向きを、coursePoint などに入れる
+function courseAt(s) {
+  const { samples, length } = course, f = ((s % length + length) % length) / length * samples.length, i = Math.floor(f) % samples.length, a = samples[i], b = samples[(i + 1) % samples.length], k = f - Math.floor(f);
+  coursePoint.lerpVectors(a.p, b.p, k); courseUp.lerpVectors(a.up, b.up, k).normalize(); courseTangent.lerpVectors(a.t, b.t, k).normalize();
+  courseSide.crossVectors(courseTangent, courseUp).normalize();
+}
+const COURSE_TOP = Math.max(...course.samples.map((o) => o.p.y));
+function updateCoaster(dt) {
+  // 列の中ほどの高さで速さを決める。高いほど遅い
+  courseAt(trainHead - (TRAIN.cars - 1) * TRAIN.gap / 2);
+  const pace = THREE.MathUtils.lerp(...TRAIN_SPEED, THREE.MathUtils.smoothstep(coursePoint.y, 2, COURSE_TOP - 1));
+  trainHead = (trainHead + dt * TRAIN.speed * pace * rideSwing(dt)) % course.length;
+  uniforms.uTrain.value.x = trainHead;
+  const halo = coasterHalos.geometry.attributes.position;
+  coasterSeats.forEach((s, i) => {
+    courseAt(trainHead - i * TRAIN.gap);
+    s.quat.setFromRotationMatrix(courseBasis.makeBasis(courseTangent, courseUp, courseSide));
+    coursePoint.addScaledVector(courseUp, 0.1 - TRACK_SINK - 0.05 * s.load);
+    s.x = coursePoint.x; s.y = coursePoint.y; s.z = coursePoint.z;
+    s.quat.toArray(slipperSets[i].iQuat); slipperSets[i].iPos.set([s.x, s.y, s.z, 1]);
+    const { q } = slippers[i]; q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
+    halo.setXYZ(i, s.x + courseUp.x * 0.75, s.y + courseUp.y * 0.75, s.z - 1.4);   // にじみはスリッパの後ろに置く。重なる奥行きに置くと、面が突き抜けて丸い跡が出る
+  });
+  halo.needsUpdate = true;
+}
+
+// ---- 奥の遊具と丘 ----
+// ほかの 2 シーンの遊具を、粗い形の影絵と灯りのにじみだけで描く。move は本物と同じ向きに、ゆっくり動かし、灯りの位置（遊具の中での位置）を lamps に入れる。power: 灯りのにじみの強さ（省くと 1。光る面の広い回転木馬は弱める）
+const farMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uFarLamp: { value: new THREE.Color(FAR_LAMP).multiplyScalar(0.8) }, uFarShade: { value: new THREE.Vector2() } }, vertexShader: FAR_VERTEX, fragmentShader: FAR_FRAGMENT });
+let farAngle = 0, farHead = 0;    // 輪と木馬の角度、列の先頭の位置
+const FAR_MODELS = {
+  'Ferris Wheel': () => {
+    const { radius: R, cars, y } = WHEEL, wheel = new Builder(), base = new Builder(), v = (...a) => new THREE.Vector3(...a);
+    wheel.add(new THREE.TorusGeometry(R, 0.5, 6, 48), {}); wheel.add(new THREE.TorusGeometry(R * 0.66, 0.24, 5, 36), {});
+    for (let i = 0; i < cars; i++) { const a = i / cars * TAU; wheel.add(new THREE.CylinderGeometry(0.26, 0.26, R, 5, 1), { matrix: at(Math.cos(a) * R / 2, Math.sin(a) * R / 2, 0, 1, 1, 1, 0, 0, a - Math.PI / 2) }); }
+    wheel.add(ball(3), { glow: 0.85, matrix: at(0, 0, 0.3, 2, 2, 0.6) });
+    for (const s of [-1, 1]) base.add(sweep([v(s * 6.4, -3, -1), v(s * 3.2, y / 2, -1), v(0, y, -1)], () => 0.55, 6, 6), {});
+    // ゆりかごは、輪が回っても下に吊られる
+    const car = new Builder(); car.add(ball(3), { matrix: at(0, -1.9, 0, 1.2, 0.8, 1) }); car.add(new THREE.TorusGeometry(1.1, 0.14, 4, 16, Math.PI), { matrix: at(0, -1.7, 0, 1) });
+    return { parts: [base, wheel, ...Array.from({ length: cars }, () => car)], lamps: cars + 1, size: (i) => (i ? 4.5 : 20), move([, w, ...hung], lamp) {
+      w.position.y = y; w.rotation.z = farAngle; lamp(0, 0, y, 0, 4);
+      hung.forEach((o, i) => { const a = farAngle + i / cars * TAU; o.position.set(Math.cos(a) * R, y + Math.sin(a) * R, 0); lamp(i + 1, o.position.x, o.position.y - 1.6, 0, 3); });
+    } };
+  },
+  Carousel: () => {
+    const { floor, roof, roofY, seat, seatY, column } = CAROUSEL, base = new Builder(), top = new Builder(), v = (...a) => new THREE.Vector3(...a);
+    base.add(new THREE.CylinderGeometry(floor, floor, 4, 40, 1), { matrix: at(0, -1.2, 0, 1) });
+    base.add(new THREE.CylinderGeometry(column * 1.15, column * 1.15, roofY, 14, 1), { glow: 0.4, matrix: at(0, roofY / 2, 0, 1) });
+    top.add(new THREE.CylinderGeometry(roof, roof, 1.7, 40, 1), { matrix: at(0, roofY - 0.5, 0, 1) });
+    top.add(new THREE.LatheGeometry([[roof, 0], [7.6, 1.5], [4.8, 3.2], [2.7, 5.2], [0, 5.6]].map(([r, y]) => new THREE.Vector2(r, roofY + y)), 32), {});
+    top.add(sweep([v(0, roofY + 4, 0), v(-0.4, roofY + 5.6, 0), v(-1.9, roofY + 6.2, 0), v(-3.4, roofY + 5.5, 0), v(-4.2, roofY + 4.6, 0)], (t) => 2.5 - 1.4 * t, 14, 12), {});   // 垂れた先と屋根の間に、空が透ける隙間を残さない
+    top.add(ball(3), { matrix: at(-4.2, roofY + 4.4, 0, 1.3) });
+    for (let i = 0; i < CAROUSEL_SEATS; i++) { const a = i / CAROUSEL_SEATS * TAU, x = Math.sin(a) * seat, z = Math.cos(a) * seat; top.add(ball(3), { matrix: at(x, seatY - 0.6 + 0.6 * Math.sin(a * 2), z, 1.05, 0.85, 1.05) }); top.add(new THREE.CylinderGeometry(0.2, 0.2, seatY, 5, 1), { matrix: at(x, seatY / 2, z, 1) }); }
+    return { parts: [base, top], lamps: 1, power: 0.6, size: () => 24, move([, t], lamp) { t.rotation.y = farAngle; lamp(0, 0, seatY + 1.5, 0, 14); } };
+  },
+  Coaster: () => {
+    const b = new Builder(), { samples } = course, line = new THREE.CatmullRomCurve3(samples.filter((_, i) => i % FAR_COURSE_STEP === 0).map((o) => o.p), true);
+    b.add(new THREE.TubeGeometry(line, 160, 0.62, 6, true), {});
+    for (const [x, z] of POSTS) { const { p } = nearestSample(x, z); b.add(new THREE.CylinderGeometry(0.34, 0.34, p.y + 4, 6, 1), { matrix: at(p.x, (p.y - 4) / 2, p.z, 1) }); }
+    const rider = new Builder(); rider.add(ball(3), { glow: 0.12, matrix: at(0, 0.8, 0, 1.1, 0.85, 0.85) });
+    return { parts: [b, ...Array.from({ length: TRAIN.cars }, () => rider)], lamps: TRAIN.cars, size: () => 7, move([, ...cars], lamp) {
+      cars.forEach((o, i) => { courseAt(farHead - i * TRAIN.gap); o.position.copy(coursePoint).addScaledVector(courseUp, 0.6); o.quaternion.setFromRotationMatrix(courseBasis.makeBasis(courseTangent, courseUp, courseSide)); lamp(i, o.position.x, o.position.y, o.position.z, 3); });
+    } };
+  },
+};
+const farRides = Object.fromEntries(Object.entries(FAR_MODELS).map(([name, make]) => {
+  const { parts, lamps, power = 1, size, move } = make(), group = new THREE.Group(), shapes = new Map(), color = new THREE.Color(FAR_LAMP).multiplyScalar(power).toArray();
+  const meshes = parts.map((b) => { if (!shapes.has(b)) shapes.set(b, b.build()); const m = new THREE.Mesh(shapes.get(b), farMaterial); m.frustumCulled = false; group.add(m); return m; });
+  scene.add(group);
+  const halos = addHalos({ position: new Array(lamps * 3).fill(0), color: Array.from({ length: lamps }, () => color).flat(), sway: new Array(lamps).fill(0), size: Array.from({ length: lamps }, (_, i) => size(i)) });
+  const base = halos.geometry.attributes.size.array.slice(), q = halos.geometry.attributes.position, at3 = new THREE.Vector3();
+  // にじみは、形に突き抜けられないように、カメラの方へ near だけ寄せる
+  const lamp = (i, x, y, z, near) => { at3.set(x, y, z).applyMatrix4(group.matrixWorld); at3.lerp(camera.position, near / at3.distanceTo(camera.position)); q.setXYZ(i, at3.x, at3.y, at3.z); };
+  return [name, { group, halos, update() { move(meshes, lamp); q.needsUpdate = true; }, resize(k) { halos.geometry.attributes.size.array.set(base.map((x) => x * k)); halos.geometry.attributes.size.needsUpdate = true; } }];
+}));
+// 奥の遊具を、いまのシーンの位置に置く
+function placeFarRides() {
+  const { name: here } = SCENES[sceneIndex], places = FAR_RIDES[here];
+  farMaterial.uniforms.uFarShade.value.set(...FAR_SHADE[here]);
+  for (const [name, far] of Object.entries(farRides)) {
+    const o = places[name];
+    far.group.visible = far.halos.visible = Boolean(o);
+    if (!o) continue;
+    const edge = (camera.position.z - o.z) * VIEW_SLOPE * camera.aspect * FAR_EDGE, x = clamp(camera.aspect < 1 ? o.xTall ?? o.x : o.x, -edge, edge);
+    far.group.position.set(x, groundHeight(x, o.z) + 1.4 * o.size + (o.y ?? 0), o.z); far.group.scale.setScalar(o.size); far.group.rotation.y = o.turn;
+    far.group.updateMatrixWorld(); far.resize(o.size);
+  }
+}
+function updateFarRides(dt) {
+  farAngle = (farAngle + dt * TAU / WHEEL_PERIOD) % TAU;
+  farHead = (farHead + dt * TRAIN.speed) % course.length;
+  for (const { group, update } of Object.values(farRides)) if (group.visible) update();
+}
+
+// 奥の丘
+const hills = HILLS.map(({ z, low, high, wave, shift }) => {
+  const b = new Builder(), still = { breath: 0, ground: false };
+  const top = (x) => THREE.MathUtils.lerp(low, high, 0.5 + 0.36 * Math.sin(x * wave + shift) + 0.14 * Math.sin(x * wave * 2.3 + shift * 2));
+  b.add(sheet(120, 1, (u, v) => { const x = 220 * (u - 0.5); return [x, v ? -6 : top(x), z]; }), still);
+  for (let x = -108; x < 108; x += 1.9) b.add(stitch, { ...still, glow: 0.6, matrix: at(x, top(x) - 0.7, z + 0.1, 0.5, 0.1, 0.08, 0, 0, Math.atan(top(x + 0.5) - top(x - 0.5))) });
+  const m = new THREE.Mesh(b.build(), new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { ...uniforms, uHill: { value: new THREE.Color() } }, vertexShader: FAR_VERTEX, fragmentShader: HILL_FRAGMENT }));
+  m.frustumCulled = false;
+  scene.add(m);
+  return m;
+});
+// 地面の奥の端が映る高さ（画面の下が 0・上が 1）。空の裾の明るさを合わせる
+const horizonPoint = new THREE.Vector3();
+function placeHorizon() {
+  camera.updateMatrixWorld();
+  let h = 0;
+  for (let z = -20; z >= -60; z -= 4) h = Math.max(h, horizonPoint.set(0, groundHeight(0, z), z).project(camera).y * 0.5 + 0.5);
+  uniforms.uHorizon.value = h;
+}
+
+// ---- 遊具 ----
+// シーンの名前ごとに、席、描く物、動かす関数、羊を置かない所（blocks。inside: 足元の楕円の中）、羊を置く奥の端（back）と左右の端（wide）、足元の影の大きさと奥へのずれをまとめる
+const inside = (rx, rz) => (x, z) => (x / rx) ** 2 + (z / rz) ** 2 < 1;
+const RIDES = {
+  'Ferris Wheel': { seats: wheelSeats, objects: wheelObjects, update: updateWheel, blocks: inside(13, 7.5), shadow: [PLINTH.x * 1.3, PLINTH.z * 1.45, PLINTH.back] },
+  Carousel: { seats: carouselSeats, objects: [...carouselMeshes, ...carouselSeatMeshes, poles].map((o) => o.mesh).concat(carouselHalo), update: updateCarousel, blocks: inside(12.6, 12), shadow: [CAROUSEL.floor * 1.3, CAROUSEL.floor * 1.25, 0] },
+  Coaster: { seats: coasterSeats, objects: coasterObjects, update: updateCoaster, back: -8, wide: 18, blocks: (x, z) => course.samples.some(({ p }) => p.y < 6 && Math.hypot(p.x - x, p.z - z) < (z < p.z && p.z > 5 ? COURSE_ROOM.back : COURSE_ROOM.front)), shadow: [0, 0, 0] },
+};
+let ride = RIDES[SCENES[0].name];
+// 席の羊の位置。side: 2 頭目がいるときに寄る側（-1〜1）、turn: 向き。向いた側の縁へ顔を寄せ、横向きのときは体を中央に収める
+const seatOffset = new THREE.Vector3();
+function seatPosition(seat, side, turn) {
+  return seatOffset.set(side * seat.sit.gap - Math.sin(turn) * 0.25 + (seat.sit.x ?? 0), seat.sit.y, seat.sit.z * Math.cos(turn)).applyQuaternion(seat.quat).add(seat);
+}
+
+// ---- 羊の群れ ----
+// 姿勢ごとに、表面を 1 回、毛の層を 1 回で全頭を描く
+const herds = POSES.map((pose) => {
+  const sets = { iPos: new Float32Array(MAX_SHEEP * 4), iQuat: new Float32Array(MAX_SHEEP * 4), iSeed: new Float32Array(MAX_SHEEP * 4) };
+  return { sets, meshes: [addInstanced(buildSheep(pose), sets, 1, feltMaterial), addInstanced(buildSheep(pose, true), sets, SHELLS, shellMaterial)] };
+});
+// 羊の番号ごとに、席か地面かを決める。まず席に 1 頭ずつ、次に地面、にぎわってから席に 2 頭目を乗せる
+function seatOf(i, order) {
+  const n = order.length;
+  if (i < n) return { seat: order[i], second: false };
+  if (i >= n + CROWD && i < n * 2 + CROWD) return { seat: order[i - n - CROWD], second: true };
+  return null;
+}
+// 1 頭だけで乗る羊の向き。席に solo があればその値か、その範囲から選ぶ
+const soloOf = ({ solo }, rnd) => (Array.isArray(solo) ? THREE.MathUtils.lerp(...solo, rnd()) : solo ?? soloTurn(rnd));
+function soloTurn(rnd) {
+  let x = rnd();
+  const { turn } = SOLO_TURNS.find((o) => (x -= o.w) < 0) ?? SOLO_TURNS[0];
+  return THREE.MathUtils.lerp(...turn, rnd()) * (rnd() < 0.5 ? -1 : 1);
+}
+// 羊を置く。地面では、画面に入る幅の中で、遊具の足元と、ほかの羊の近くを避ける
+function placeSheep() {
+  const rnd = seededRandom(placeSeed), half = VIEW_SLOPE * camera.aspect;
+  const front = camera.aspect < 1 ? SHEEP_AREA.tallFront : SCENES[sceneIndex].front ?? SHEEP_AREA.front;
+  const old = sheep, order = ride.seats.map((_, i) => i);   // 席の埋まる順
+  for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+  sheep = [];
+  for (let i = 0; i < MAX_SHEEP; i++) {
+    const place = seatOf(i, order);
+    let x = 0, z = 0, gap = SHEEP_GAP;
+    for (let tries = 0; !place && tries < 400; tries++, gap *= 0.996) {
+      z = THREE.MathUtils.lerp(ride.back ?? SHEEP_AREA.back, camera.position.z * front, rnd());
+      x = (rnd() * 2 - 1) * Math.min(ride.wide ?? SHEEP_AREA.x, (camera.position.z - z) * half - 1.5);
+      if (ride.blocks(x, z)) continue;
+      if (trees.some((t) => Math.hypot(t.x - x, t.z - z) < TREE_ROOM)) continue;
+      if (sheep.every((s) => s.seat || Math.hypot(s.x - x, s.z - z) > gap)) break;
+    }
+    const size = THREE.MathUtils.lerp(...SHEEP_SIZE, rnd()), face = rnd() * 2 - 1, turn = face * (rnd() < SHEEP_FRONT.rate ? SHEEP_FRONT.turn : Math.PI), pose = Math.floor(rnd() * GROUND_POSES);
+    const seat = place && ride.seats[place.seat];
+    const o = seat
+      ? { seat, second: place.second, size: (seat.size ?? SEATED.size) * (0.93 + size * 0.07), turn: face * 0.2 + (seat.back ? Math.PI : 0), solo: soloOf(seat, rnd), pose: seat.pose }
+      : { x, z, y: groundHeight(x, z), size, turn, pose };
+    sheep.push({ ...o, phase: rnd() * TAU, tint: rnd(), grow: old[i]?.grow ?? 0 });
+  }
+}
+const quat = new THREE.Quaternion(), euler = new THREE.Euler();
+function updateSheep(dt) {
+  const n = herds.map(() => 0);
+  let shadow = TREES.length + 1;
+  for (const s of ride.seats) s.load = 0;
+  const second = new Map();   // 席ごとの、2 頭目のふくらみ具合
+  for (const s of sheep) if (s.second) second.set(s.seat, s.grow);
+  sheep.forEach((s, i) => {
+    s.grow = clamp(s.grow + (i < count ? dt : -dt) / GROW_TIME, 0, 1);
+    if (s.grow === 0) return;
+    const size = s.size * s.grow * s.grow * (3 - 2 * s.grow), k = n[s.pose]++ * 4, { sets } = herds[s.pose];
+    const pair = s.seat && !s.second ? second.get(s.seat) ?? 0 : 1;   // 2 頭目が現れるにつれて、手前へ向き直る
+    const turn = s.seat ? THREE.MathUtils.lerp(s.solo, s.turn, pair * pair * (3 - 2 * pair)) : s.turn;
+    quat.setFromEuler(euler.set(0, turn, Math.sin(breath + s.phase * 2) * 0.02));
+    if (s.seat) {
+      s.seat.load += s.grow;
+      quat.premultiply(s.seat.quat);   // ゆりかごと一緒に傾く
+      seatPosition(s.seat, s.second ? 1 : -pair, turn).toArray(sets.iPos, k);
+    } else {
+      sets.iPos[k] = s.x; sets.iPos[k + 1] = s.y + size * 0.86; sets.iPos[k + 2] = s.z;
+      setShadow(shadow++, s.x, s.z, size);
+    }
+    sets.iPos[k + 3] = size; quat.toArray(sets.iQuat, k);
+    sets.iSeed[k] = s.phase; sets.iSeed[k + 1] = s.tint; sets.iSeed[k + 2] = s.phase * 1.7;
+  });
+  herds.forEach(({ meshes }, p) => {
+    for (const { q, repeat } of meshes) {
+      q.instanceCount = n[p] * repeat;
+      for (const name of ['iPos', 'iQuat', 'iSeed']) q.attributes[name].needsUpdate = true;
+    }
+  });
+  shadows.count = shadow;
+  shadows.instanceMatrix.needsUpdate = true;
+}
+
+// ---- カメラ ----
+// 動かさない。縦長の画面では、遊具の幅が収まるまで離す（高さと見る点を変えるシーンもある）
+function placeCamera() {
+  camera.aspect = innerWidth / innerHeight;
+  const s = SCENES[sceneIndex], { eye, target, view, width = FRAME_WIDTH, stars = STARS } = camera.aspect < 1 ? { ...s, ...s.tall } : s;
+  const dist = Math.max(view, width / camera.aspect) / 2 / VIEW_SLOPE;
+  uniforms.uStars.value = stars;
+  camera.position.set(0, eye, dist);
+  camera.lookAt(0, target, 0);
+  camera.updateProjectionMatrix();
+  uniforms.uScale.value = renderer.domElement.height / 2 / VIEW_SLOPE;
+  placeHorizon();
+  placeMoon();
+  placeTrees();
+  placeFarRides();
+  placeSheep();
+}
+
+// ---- 風 ----
+function updateWind(dt) {
+  if (gust < GUST_SPAN) gust += dt * GUST_SPEED;
+  else if ((gustWait -= dt) <= 0) { gust = -GUST_SPAN; gustWait = randomInterval(GUST_INTERVAL); }
+  uniforms.uGust.value = gust;
+}
+
+// ---- シーン切替 ----
+// 遊具を替える。月と、強度（羊の数）はそのまま続ける
+const sceneNameEl = document.getElementById('scene-name');
+function setScene(index) {
+  sceneIndex = (index + SCENES.length) % SCENES.length;
+  const s = SCENES[sceneIndex];
+  uniforms.uSkyTop.value.set(s.sky[0]); uniforms.uSkyLow.value.set(s.sky[1]); uniforms.uHaze.value.set(s.haze); uniforms.uGlow.value.set(s.glow);
+  hills.forEach((m, i) => m.material.uniforms.uHill.value.set(s.hills[i]));
+  uniforms.uGround.value.set(s.ground); uniforms.uAmbient.value.set(s.ambient);
+  uniforms.uLamp.value.set(...s.lamp);
+  gust = GUST_SPAN; gustWait = randomInterval(GUST_INTERVAL);
+  ride = RIDES[s.name];
+  for (const { objects } of Object.values(RIDES)) for (const o of objects) o.visible = objects === ride.objects;
+  for (const [name, objects] of Object.entries(paths)) for (const o of objects) o.visible = name === s.name;
+  shadows.setMatrixAt(TREES.length, at(0, 0.12, -ride.shadow[2], ride.shadow[0], 1, ride.shadow[1]));   // 足元の影
+  wheelAngle = rand(0, TAU / WHEEL.cars); carouselAngle = rand(0, TAU); bobPhase = 0; swing = 0; trainHead = rand(0, course.length); farAngle = rand(0, TAU); farHead = rand(0, course.length);
+  placeSeed = randInt(1e9);
+  placeCamera();
+  sheep.forEach((o, i) => { o.grow = i < count ? 1 : 0; });   // 明けたときには、もう眠っている
+  sceneNameEl.textContent = s.name;
+}
+const nextScene = () => fadeAndRun(() => setScene(sceneIndex + 1));
+
+// ---- 強度 ----
+let level = INITIAL_SHEEP;        // 端数を残した羊の数（少ないときも、同じ倍率で変えるため）
+function setCount(value) {
+  level = clamp(value, MIN_SHEEP, MAX_SHEEP);
+  count = Math.round(level);
+}
+
+// ---- メインループ ----
+let last = performance.now();
+function tick(now) {
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = clamp((now - last) / 1000, 0, 0.1);
+  last = now;
+  breath = (breath + dt * 1.5) % TAU;
+  sway = (sway + dt * 0.8) % TAU;
+  twinkle = (twinkle + dt * TAU / TWINKLE_LOOP) % TAU;
+  uniforms.uTwinkle.value = twinkle; uniforms.uBreath.value = breath; uniforms.uSway.value = sway;
+  updateWind(dt);
+  ride.update(dt);
+  updateFarRides(dt);
+  updateSheep(dt);
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+// 暗転・全画面・カーソルを隠す処理・画面を消さない処理・キーとスワイプ・強度のゲージは common.js
+setupControls({
+  changeScene: nextScene,   // シーン切替（Space・左右スワイプ）。次の遊具へ
+  // 強度（↑↓・上下スワイプ）。羊の数
+  intensity: {
+    up: () => setCount(level * SHEEP_STEP),
+    down: () => setCount(level / SHEEP_STEP),
+    level: () => logPosition(level, MIN_SHEEP, MAX_SHEEP),   // ゲージの位置（0..1）
+  },
+  onResize() {
+    renderer.setSize(innerWidth, innerHeight);
+    placeCamera();
+  },
+});
+
+// ---- 開始 ----
+setScene(0);   // 現実で遅い順に見せるため、いつも観覧車から始める
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
