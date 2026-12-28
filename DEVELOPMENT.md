@@ -4,6 +4,7 @@
 
 - 1 作品 = HTML 1 ファイル。全作品で共通の処理は [common.js](common.js)、共通の CSS は [common.css](common.css) にまとめ、各 HTML から読み込む。ビルド・npm は使わない。
 - Three.js（v0.180.0）は jsDelivr から importmap で読み込む。importmap は外部ファイルにできないので、各 HTML に書く。
+- three.js は r188 に上げず、r180 に留めている（2026-12 に検討）。r188 は環境光・材質・ブルームの計算が変わって見た目が変わり（infcastle が白くかすむ、jellyfish の光が強まるなど）、読み込む量も増える（gzip で r160 が約 258KB、r180 が約 397KB、r188 が約 433KB）。
 - 動作環境は WebGL2 に対応したブラウザ（最近の Chrome / Safari / Firefox / Edge）。Three.js を CDN から読み込むため、インターネット接続が必要。
 - 調整できる値はファイル冒頭の「設定」節に定数で置く（全作品で共通の値は common.js の「設定」）。名前だけで意味・単位が分からない定数には、その行のコメントに意味・単位・範囲を書く（`CAM_FOV` や `FISH_COLOR` のように名前で分かるものには書かなくてよい）。定数の一覧表はドキュメントに作らない（コメントと二重になり、食い違うため）。
 - 時間で進む位相（うねり・明滅など）は JS（倍精度）で 0〜2π に収めてからシェーダーに渡す。GPU の float に経過秒をそのまま渡すと、長時間動かしたときに動きが荒れる。
@@ -11,6 +12,7 @@
 - 1 秒に描く回数を抑える作品は、`tick` の先頭を [jellyfish.html](jellyfish.html) と同じ書き方（`nextDraw`）にする。前回描いた時刻との差で判定すると、時計を止めた `tools/bench.mjs` の撮影で一度も描かず、`--shots` の画像が一色になる。
 - ブルームなどを使う作品では、マルチサンプルにするのはシーンを描く描画先だけにする。composer の描画先までマルチサンプルにすると、全画面の処理がとても重くなる。効果がほとんど無い場面ではブルームを切る。
 - `UnrealBloomPass` は CSS ピクセルの大きさで描く（`bloom.setSize` を差し替えて `renderer.getPixelRatio()` で割る。手本は [hexnet.html](hexnet.html)、さらに粗くするなら [aurora.html](aurora.html) の `BLOOM_SCALE`）。倍率のまま描くと、負荷が倍率の 2 乗で増え（hexnet は Retina で GPU タイマーが約 3 割減った）、にじみの広がりも画面で変わる。光の芯の鋭さで見せる作品は、にじみが粗くちらつくことがあるので、倍率に合わせて描く版と見比べて決める。既存の作品を変えると倍率の高い画面でにじみが広がるので、その画面で見比べて強さ・半径を直す。
+- `UnrealBloomPass` がにじませる明るさ（閾値）の判定は、赤・青の重みが小さく、緑が大きい（r180 で約 0.21・0.72・0.07。r160 は 0.299・0.587・0.114）。同じ強さの光でも、赤・マゼンタはにじみにくく、緑はにじみやすい。閾値は、赤や青が主役の配色でも見て決める。
 - 最後のパスが自前の `ShaderPass` なら、そのシェーダーに `#include <colorspace_fragment>` を書き、`OutputPass` を足さない（トーンマッピングを使わないとき。全画面の処理が 1 回減る）。パスを外すと three.js が UUID に引く `Math.random` の回数が変わるので、変更前と比べるときは、外したパスを作るだけの行を一時的に残す。
 - 不透明度を使わない浮動小数点の描画先は、common.js の `compactHdrFormat(renderer, samples)` で形式を選ぶ。1 画素 4 バイトの形式になり、半精度の RGBA より軽い（これまでの作品では GPU タイマーが 1.5〜4 割減った）。
 - `InstancedMesh` と普通の `Mesh` がどちらも影を落とすときは、`InstancedMesh` に専用の深度素材（`customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })`）を持たせる。three.js r180 は影の深度素材を全物体で使い回すので、両方を交互に描くたびにシェーダーのキーを作り直し、毎コマのゴミと GC が増える（dominoes では割り当ての大きな割合を占めていた）。
@@ -186,6 +188,7 @@ setupControls({
 - 動作確認は `open <file>.html` でブラウザ表示して確認する。自動で確かめるときは、ヘッドレス Chrome を直接呼ばずに `node tools/video-export.mjs <作品名> --out <scratchpad>/check.png` で撮る。ページのエラー（`Uncaught`・`console.error`。シェーダーのコンパイルの失敗を含む）が起きると、撮影がエラーで止まる。シェーダーや隠し要素は、使う場面になって初めてコンパイルされることがあるので、変えたシーン（`--scenes`）や隠し要素（`--hidden`）を撮って確かめる。縦長の画面は `--size 720x1280` で確かめる。
 - 見た目を変えないリファクタリングは、変更前後で「全コマ一致」になるかを確かめる（下の「見た目を変えないリファクタリング」）。
 - GPU の負荷や JS の時間を測るのは、指示があったときだけにする（[docs/performance.md](docs/performance.md)）。
+- three.js の版を上げたときは、importmap の版を全作品で揃え、上げる前の版と全作品を撮り比べる。版が違うと UUID に引く `Math.random` の回数が変わって描く内容がずれるので、`tools/common.mjs` の写しで `generateUUID` の引く乱数を別の列に分けて比べる。始まってすぐの場面だけで判断せず、時間を進めた場面と全配色も比べる（r180 では、aurora の赤のにじみの差が、始まってすぐの比較では小さく見えた）。
 
 
 ## 見た目を変えないリファクタリング
