@@ -177,9 +177,9 @@ const STRINGS = [[0, 1, 2.2, 3], [1, 2, 2.2, 4], [2, 3, 4.5, 15], [3, 4, 2.2, 4]
 const LAMP_COLORS = ['#f2b65c', '#e79a9a', '#94c3cf'];   // 蜂蜜色、薄桃、淡い水色
 const LAMP_SIZE = 0.62;                  // 星の大きさ
 
-// 月。radius・margin: 半径と、画面の端からの距離（どれも画面の高さに対する比）。ほかの長さは半径に対する比で、thick: 厚みの半分、corner: 切り口の角の丸み、tip: 先の角の丸み、
+// 月。radius・margin・height: 半径と、画面の左右の端からの距離と、下の端からの高さ、lift: 掛け替えで引き上げる距離（どれも画面の高さに対する比。lift は、月が画面の外に出きる長さにする）。ほかの長さは半径に対する比で、thick: 厚みの半分、corner: 切り口の角の丸み、tip: 先の角の丸み、
 // string: 糸の長さ（上の端は画面の外）。swing: 糸で左右に揺れる角度、turn: 糸を軸に向きが変わる角度（ラジアン）、depth: カメラからの距離
-const MOON = { radius: 0.062, margin: 0.2, thick: 0.07, corner: 0.03, tip: 0.07, string: 6, swing: 0.02, turn: 0.2, depth: 20 };
+const MOON = { radius: 0.062, margin: 0.2, height: 0.85, lift: 0.3, thick: 0.07, corner: 0.03, tip: 0.07, string: 6, swing: 0.02, turn: 0.2, depth: 20 };
 const COLOR_MOON = { felt: '#ecd3a8', cut: '#c79f6c', string: '#d9ccb4', dark: '#8290b4', stitch: '#e6d9c0', brim: '#eadfcd' };
 // 月の形。円を、中心が左右の軸の上にある別の円で切り抜く（[中心, 半径]。月の半径に対する比、負の中心は光る側の反対）。実際の月齢には合わせず、ひと目で月と分かる形だけにする
 const MOON_SHAPES = { crescent: [-0.4, 0.85], half: [-20, 20], full: [0, -1], new: [0, -1] };   // 満月と新月は切り抜かない（半径が負）
@@ -728,7 +728,7 @@ function placeMoon() {
   const aspect = innerWidth / innerHeight;
   uniforms.uAspect.value = aspect;
   uniforms.uMoon.value.z = MOON.radius * Math.min(1, 0.5 + aspect * 0.5);
-  moonPlace.set(moonSide * Math.max(aspect * 0.5 - MOON.margin, aspect * 0.28), aspect < 1 ? 0.9 : 0.85);
+  moonPlace.set(moonSide * Math.max(aspect * 0.5 - MOON.margin, aspect * 0.28), MOON.height);
 }
 // 時間が来たら画面の上へ引き上げ、見えない間に次の月へ替えて下ろす。引き上げた割合（0: 吊るした位置、1: 画面の外）を返す
 function moonLift(dt) {
@@ -742,7 +742,7 @@ function moonLift(dt) {
 function updateMoon(dt) {
   const lift = moonLift(dt), { x, y } = moons[moonIndex].hang, { q } = moonLook(moons[moonIndex]), m = uniforms.uMoon.value, size = MOON.depth * VIEW_SLOPE * 2, down = -MOON.string - y;
   const settled = Math.max(0, moonClock), a = MOON.swing * Math.sin(twinkle * 11) + MOON_CHANGE.settle * Math.exp(-settled / 2.5) * Math.sin(settled * 1.8);
-  const px = moonPlace.x + x * m.z, py = moonPlace.y - down * m.z + lift * (1 - moonPlace.y + 2.4 * m.z);   // 糸の上の端の、画面上の位置
+  const px = moonPlace.x + x * m.z, py = moonPlace.y - down * m.z + lift * MOON.lift;   // 糸の上の端の、画面上の位置
   m.x = px + (-x * Math.cos(a) - down * Math.sin(a)) * m.z; m.y = py + (-x * Math.sin(a) + down * Math.cos(a)) * m.z; m.w = moonTilt + a;
   moonPoint.set(px * size, (py - 0.5) * size, -MOON.depth).applyQuaternion(camera.quaternion).add(camera.position);
   moonQuat.copy(camera.quaternion).multiply(moonTurn.setFromAxisAngle(AXIS_Z, a)).multiply(moonTurn.setFromAxisAngle(AXIS_Y, MOON.turn * Math.sin(twinkle * 8)));
