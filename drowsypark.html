@@ -36,9 +36,9 @@ const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
 // frontTall: 手前の木だけの treeTall（遊具の両端にかぶらないよう画面の外へ出し、そこから渡る灯りだけを見せる）、
 // tall: 縦長の画面での eye・target・stars（stars: 夜空の星の多さ。STARS の代わり）
 const SCENES = [
-  { name: 'Ferris Wheel', sky: ['#1d2549', '#33406d'], glow: '#4f639a', haze: '#2c3a63', hills: ['#3a4d7d', '#324566'], ground: '#5f7051', ambient: '#7c86c4', eye: 3.5, target: 12.5, view: 35, lamp: [0, 13.5, 6] },
-  { name: 'Carousel', sky: ['#36203e', '#573553'], glow: '#885a74', haze: '#46304c', hills: ['#6a4562', '#543c58'], ground: '#637562', ambient: '#a07fae', eye: 6.5, target: 8.4, view: 30, lamp: [0, 8, 8], front: 0.345 },
-  { name: 'Coaster', sky: ['#29244e', '#403a70'], glow: '#62589a', haze: '#3a3a66', hills: ['#4f4886', '#444474'], ground: '#677864', ambient: '#8c80c4', eye: 9, target: 8, view: 28, lamp: [0, 11, 9], front: 0.335, width: 33, treeTall: 0.8, frontTall: 1.04,
+  { name: 'Ferris Wheel', sky: ['#1d2549', '#33406d'], glow: '#4f639a', haze: '#2c3a63', hills: ['#3a4d7d', '#324566'], ground: '#4a6a60', ambient: '#7c86c4', eye: 3.5, target: 12.5, view: 35, lamp: [0, 13.5, 6] },
+  { name: 'Carousel', sky: ['#40203a', '#65354c'], glow: '#9c5e68', haze: '#503046', hills: ['#78485a', '#603c50'], ground: '#857650', ambient: '#b08296', eye: 6.5, target: 8.4, view: 30, lamp: [0, 8, 8], front: 0.345 },
+  { name: 'Coaster', sky: ['#12343f', '#1f525e'], glow: '#3f7f88', haze: '#22464f', hills: ['#2f656c', '#28535c'], ground: '#5c7a75', ambient: '#8f9cac', eye: 9, target: 8, view: 28, lamp: [0, 11, 9], front: 0.335, width: 33, treeTall: 0.8, frontTall: 1.04,
     tall: { eye: 26, target: 11, stars: 0.7 } },
 ];
 const CAM_FOV = 40;
@@ -106,8 +106,8 @@ const PLANK_ROWS = 6;                    // 板 1 枚の長さ（コースの線
 const COLOR_SLIPPERS = ['#d98a9e', '#ecd6a4', '#7389cc'];   // コースの茶色と紛れない色にする
 
 // 羊の数（強度）
-const MIN_SHEEP = 5, MAX_SHEEP = 60, INITIAL_SHEEP = 15, SHEEP_STEP = 1.25;
-const CROWD = 24;                 // 席が 1 頭ずつ埋まったあと、地面にこの数だけ増えてから、席に 2 頭目を乗せる
+const MIN_SHEEP = 5, MAX_SHEEP = 40, INITIAL_SHEEP = 15, SHEEP_STEP = 1.45;   // SHEEP_STEP: 1 回の操作で変わる倍率。最初の数から 3 回ずつで両端に届く
+const CROWD = 14;                 // 席が 1 頭ずつ埋まったあと、地面にこの数だけ増えてから、席に 2 頭目を乗せる
 const GROW_TIME = 1.6;            // 現れる・消えるのにかかる秒数
 const SHEEP_SIZE = [0.9, 1.15];
 const SHEEP_FRONT = { rate: 0.6, turn: 1.0 };   // 地面の羊が正面側を向く割合と、そのときの左右の振れ（ラジアン）。残りはどの向きにもなる
@@ -141,7 +141,7 @@ const POOL = { z: 5, rx: 19, rz: 13, front: 31, strength: 1.15 };
 // 小路。地面に縫い付けたフェルトの帯。color: 色、half: 幅の半分、lines: 道筋（左右、奥行き。loop なら輪に閉じる。後の道ほど上に重なる）。手前の端は、縦長の画面でも下端まで届くよう、遠くから蛇行させる
 const PATHS = {
   'Ferris Wheel': { color: '#96906a', half: 1.7, lines: [{ points: [[-3, 64], [-3.5, 48], [-1.5, 36], [3, 27], [3, 19], [0, 11.5], [0, 3]] }] },
-  Carousel: { color: '#a08f76', half: 1.4, lines: [{ points: [[3.5, 64], [3.5, 48], [1.5, 37], [-3, 28], [-2.5, 20], [0.5, 12.6]] }, { loop: true, points: Array.from({ length: 16 }, (_, i) => [Math.sin(i / 8 * Math.PI) * 12.6, Math.cos(i / 8 * Math.PI) * 12.6]) }] },
+  Carousel: { color: '#b09d7f', half: 1.4, lines: [{ points: [[3.5, 64], [3.5, 48], [1.5, 37], [-3, 28], [-2.5, 20], [0.5, 12.6]] }, { loop: true, points: Array.from({ length: 16 }, (_, i) => [Math.sin(i / 8 * Math.PI) * 12.6, Math.cos(i / 8 * Math.PI) * 12.6]) }] },
   Coaster: { color: '#949878', half: 1.5, lines: [{ points: [[-3, 64], [-3.5, 50], [-0.5, 38], [4.5, 28], [1.5, 19], [-4.4, 11], [-4.9, 7], [-2, 1.5], [-4.5, -4]] }] },
 };
 const COLOR_PATH_STITCH = '#d8ccb0';
@@ -669,7 +669,7 @@ function buildPath({ color, half, lines }) {
     }
     for (let i = 0, m = Math.round(length / 0.95); i < m; i++) {
       const t = (i + 0.5) / m, c = line.getPointAt(t), d = line.getTangentAt(t), [sx, sz] = side(t), w = width(t) - 0.24;
-      if (w > half * 0.5) for (const s of [-1, 1]) b.add(ball(1), { color: COLOR_PATH_STITCH, glow: 0.4, breath: 0, ground: false, matrix: at(...lay(c.x + sx * w * s, c.z + sz * w * s, lift + 0.03), 0.27, 0.04, 0.06, 0, Math.atan2(-d.z, d.x), 0) });
+      if (w > half * 0.5) for (const s of [-1, 1]) b.add(ball(1), { color: COLOR_PATH_STITCH, glow: 0.55, breath: 0, ground: false, matrix: at(...lay(c.x + sx * w * s, c.z + sz * w * s, lift + 0.03), 0.27, 0.04, 0.06, 0, Math.atan2(-d.z, d.x), 0) });
     }
   });
   const g = new THREE.BufferGeometry();
@@ -1237,7 +1237,7 @@ const FAR_MODELS = {
     const b = new Builder(), { samples } = course, line = new THREE.CatmullRomCurve3(samples.filter((_, i) => i % FAR_COURSE_STEP === 0).map((o) => o.p), true);
     b.add(new THREE.TubeGeometry(line, 160, 0.62, 6, true), {});
     for (const [x, z] of POSTS) { const { p } = nearestSample(x, z); b.add(new THREE.CylinderGeometry(0.34, 0.34, p.y + 4, 6, 1), { matrix: at(p.x, (p.y - 4) / 2, p.z, 1) }); }
-    const rider = new Builder(); rider.add(ball(3), { glow: 0.12, matrix: at(0, 0.8, 0, 1.1, 0.85, 0.85) });
+    const rider = new Builder(); rider.add(ball(3), { glow: 0.12, matrix: at(0, 0.8, 0, TRAIN.gap * 0.46, 0.85, 0.85) });   // 隣と触れそうな長さにし、ひと続きの列に見せる
     return { parts: [b, ...Array.from({ length: TRAIN.cars }, () => rider)], lamps: TRAIN.cars, size: () => 7, move([, ...cars], lamp) {
       cars.forEach((o, i) => { courseAt(farHead - i * TRAIN.gap); o.position.copy(coursePoint).addScaledVector(courseUp, 0.6); o.quaternion.setFromRotationMatrix(courseBasis.makeBasis(courseTangent, courseUp, courseSide)); lamp(i, o.position.x, o.position.y, o.position.z, 3); });
     } };
@@ -1476,7 +1476,7 @@ setupControls({
 });
 
 // ---- 開始 ----
-setScene(0);   // 現実で遅い順に見せるため、いつも観覧車から始める
+setScene(randInt(SCENES.length));
 renderer.setAnimationLoop(tick);
 </script>
 </body>
