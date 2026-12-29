@@ -60,6 +60,7 @@ export const HIDDEN = {
   minecart: 'startSwap',
   postcard: 'startSpill',
   papersea: 'startPaw',
+  drowsypark: 'startStandIn',
 };
 
 // kind（'scenes'・'presets'）を選べる作品の名前を「・」でつなぐ（使い方やエラーの表示用）
