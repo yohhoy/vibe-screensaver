@@ -64,10 +64,10 @@ const COLOR_QUILTS = [['#d9a75f', '#efe0c2', '#6f7fb3'], ['#c98f8c', '#ecdcc8', 
 
 // 回転木馬。floor: 台の半径と厚み、seat: 座席の円の半径・高さ・上下の幅（半分）、roof: 屋根の縁の半径と高さ、gores: 屋根の縦縞の数、column: 中の柱の半径
 const CAROUSEL = { floor: 10.6, thick: 0.8, seat: 8, seatY: 4.2, bob: 0.85, roof: 10.9, roofY: 11.4, gores: 18, column: 1.6 };
-const CAROUSEL_PERIOD = 175;             // 1 周の秒数（座席の動く速さを、観覧車とほぼ揃える）
+const CAROUSEL_PERIOD = 120;             // 1 周の秒数（観覧車より少し速くし、上下より前へ進む動きを目立たせる）
 const COLUMN_STRIPES = { count: 4, slant: 0.24 };   // 中の柱の縞。1 周の本数と、高さ 1 あたりのずれ（本数に対する比）
 const COLUMN_GLOW = 0.18;                // 中の柱が灯りとして光る量
-const BOB_PERIOD = 15, BOB_WAVES = 2;    // 座席が上下する周期（秒）と、1 周に並ぶ波の数
+const BOB_PERIOD = 20, BOB_WAVES = 2;    // 座席が上下する周期（秒）と、1 周に並ぶ波の数
 // 座席 3 種。同じ物が隣り合わない順に並べる。sit: 羊の位置（座席の原点からの高さ、外へのずれ、2 頭のときの前後のずれ）、
 // solo: 1 頭だけで乗る羊の向き（無ければ SOLO_TURNS から選ぶ。0 が外、π/2 が進む向き。木馬では、顔が馬の首に隠れないよう斜めに寝かせる）
 const SEAT_KINDS = [
@@ -91,8 +91,9 @@ const COURSE_ROOM = { front: 2.5, back: 4.2 };   // コースの低い所から�
 // 支柱を立てる所（左右、奥行き）。山の頂上、奥の登り口、左右の折り返しの手前側、手前のこぶの脇（真下は小路が通る）、宙返りの底だけに絞る。折り返しの横は、帯の陰になって見えない
 const POSTS = [[-6.2, -10.5], [4.6, -11.4], [12.6, 1.9], [-13, 6.8], [-2.1, 8.9], [LOOP.x, LOOP.z[0]]];
 const POST_SHIFT = 0.8;                  // 支柱を帯の中央から手前へ寄せる量（帯の幅の中で、短い柱も見えるように）
-const TRAIN = { cars: 6, gap: 3.3, speed: 1 };   // スリッパの数、間隔、平均の速さ（1 秒に進む長さ）
-const TRAIN_SPEED = [1.3, 0.4];          // 速さに掛ける値（低い所、山の頂上）。頂上では止まりかけ、下りでも速くしすぎない
+const TRAIN = { cars: 6, gap: 3.3 };     // スリッパの数、間隔
+// 列の速さ。lift: 山へ引き上げる速さ（いちばん遅い速さ。1 秒に進む長さ）、gravity: 坂で速さが変わる強さ、drag: 走るうちに速さが落ちる割合（長さ 1 あたり）
+const COAST = { lift: 0.65, gravity: 0.227, drag: 0.003 };   // drag を強めると、宙返りを勢いで越えられず、頂上で引き上げの速さまで落ちる
 const TRACK_SINK = 0.3;                  // 列の重みで帯が沈む深さ
 const SLIPPER_SIT = { x: -0.3, y: 1.64, z: 0.1, gap: 0.6 };   // スリッパの履き口に載る羊の位置（沈めすぎると顔が隠れる）
 const SLIPPER_TURN = [0.75, 2.05];       // 1 頭だけの羊の向きの範囲（π/2 が進む向き、0 がコースの右側＝手前を走るときのカメラの側）。スリッパに対して固定する
@@ -1184,12 +1185,20 @@ function courseAt(s) {
   coursePoint.lerpVectors(a.p, b.p, k); courseUp.lerpVectors(a.up, b.up, k).normalize(); courseTangent.lerpVectors(a.t, b.t, k).normalize();
   courseSide.crossVectors(courseTangent, courseUp).normalize();
 }
-const COURSE_TOP = Math.max(...course.samples.map((o) => o.p.y));
+// 列の先頭がコースの各点にある時の速さ。列全体の傾きで加速・減速させ、引き上げる速さより遅くはしない。2 周分たどり、始まりと終わりの速さを揃える
+function coursePaces({ lift, gravity, drag }) {
+  const { samples, length } = course, n = samples.length, step = length / n, train = (TRAIN.cars - 1) * TRAIN.gap, tail = Math.round(train / step), paces = [];
+  for (let i = 0, v = lift; i < n * 2; i++) {
+    const slope = (samples[i % n].p.y - samples[(i - tail + n) % n].p.y) / train;
+    v = Math.sqrt(Math.max(lift * lift, v * v - 2 * step * (gravity * slope + drag * v * v)));
+    paces[i % n] = v;
+  }
+  return paces;
+}
+const paces = coursePaces(COAST);
+const advanceTrain = (s, dt) => (s + dt * paces[Math.floor(s / course.length * paces.length) % paces.length]) % course.length;
 function updateCoaster(dt) {
-  // 列の中ほどの高さで速さを決める。高いほど遅い
-  courseAt(trainHead - (TRAIN.cars - 1) * TRAIN.gap / 2);
-  const pace = THREE.MathUtils.lerp(...TRAIN_SPEED, THREE.MathUtils.smoothstep(coursePoint.y, 2, COURSE_TOP - 1));
-  trainHead = (trainHead + dt * TRAIN.speed * pace * rideSwing(dt)) % course.length;
+  trainHead = advanceTrain(trainHead, dt);
   uniforms.uTrain.value.x = trainHead;
   const halo = coasterHalos.geometry.attributes.position;
   coasterSeats.forEach((s, i) => {
@@ -1268,7 +1277,7 @@ function placeFarRides() {
 }
 function updateFarRides(dt) {
   farAngle = (farAngle + dt * TAU / WHEEL_PERIOD) % TAU;
-  farHead = (farHead + dt * TRAIN.speed) % course.length;
+  farHead = advanceTrain(farHead, dt);
   for (const { group, update } of Object.values(farRides)) if (group.visible) update();
 }
 
