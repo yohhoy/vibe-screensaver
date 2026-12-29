@@ -99,9 +99,11 @@ const SLIPPER_SIT = { x: -0.3, y: 1.64, z: 0.1, gap: 0.6 };   // スリッパの
 const SLIPPER_TURN = [0.75, 2.05];       // 1 頭だけの羊の向きの範囲（π/2 が進む向き、0 がコースの右側＝手前を走るときのカメラの側）。スリッパに対して固定する
 // planks: 帯の上面に、進む向きと直角に並べる板の色（木のコースターをフェルトで作ったように見せる。差は小さくする）
 const COLOR_COASTER = { out: '#6e4a35', planks: ['#b48560', '#a67754', '#bb8d68'], stitch: '#ead8bd', post: '#4b3530', knob: '#644639', collar: '#eadfcd', sole: '#d3bfa8' };
-// 山の支柱に掛ける、羊の形の看板。y: 中心の高さ、w・h: 体の幅と高さの半分、hook: 吊り紐を掛ける所までの高さ、puffs: 体の輪郭のもこもこの数（電球は 1 つに 2 個ずつ）、head: 顔の位置（体の中心から）、
+// 山の支柱に掛ける、羊の形の看板。y: 中心の高さ、w・h: 体の幅と高さの半分、hook: 吊り紐を掛ける所までの高さ、puffs: 体の輪郭のもこもこの数（電球は 1 つに 2 個ずつ。顔のまわりは空ける）、head: 顔の位置（体の中心から）、
 // shift: 体を支柱より右へずらす量（左に張り出す顔と釣り合わせる）
 const SIGN = { y: 7.9, w: 2.65, h: 1.75, hook: 3.4, puffs: 12, head: [-2.75, -0.35], shift: 0.35 };
+// 看板の電球の明るさの波。period: 輪郭を 1 周する秒数、waves: 明るい山の数、low: いちばん暗い所の明るさ（割合）
+const SIGN_WAVE = { period: 12, waves: 2, low: 0.35 };
 const COLOR_SIGN = { board: '#dcc6a4', rim: '#c98a62', letter: '#6e3040', wool: '#ecd9b8', face: '#5a3a30', cord: '#cbb48f', bulb: '#ffd48a' };
 const PLANK_ROWS = 6;                    // 板 1 枚の長さ（コースの線を分けた数）
 const COLOR_SLIPPERS = ['#d98a9e', '#ecd6a4', '#7389cc'];   // コースの茶色と紛れない色にする
@@ -1137,11 +1139,11 @@ function buildSlipper(index) {
   b.add(smooth(new THREE.TorusGeometry(1, 0.21, 10, 44).rotateX(Math.PI / 2)), { ...still, color: C.collar, matrix: at((top[0] + back.at(-1)) / 2, top[1], 0, 0.88, 0.95, 0.88) });
   return b.build();
 }
-// 看板。綿の入った羊の形の板に「zzz」を縫い付け、体の輪郭に電球を並べて、山の支柱に紐で掛ける
+// 看板。綿の入った羊の形の板に「zzz」を縫い付け、山の支柱に紐で掛ける。体の輪郭に並べる電球は、明るさを変えるので別に描く（signLights）
 const signPlace = (() => { const { p } = nearestSample(...POSTS[0]); return new THREE.Vector3(p.x + SIGN.shift, SIGN.y, p.z + POST_SHIFT + 0.75); })();
 const signRim = (a) => { const k = 0.93 + 0.13 * Math.abs(Math.sin(a * SIGN.puffs / 2)); return [Math.cos(a) * k * SIGN.w, Math.sin(a) * k * SIGN.h]; };
-const signBulbs = Array.from({ length: SIGN.puffs * 2 }, (_, i) => signRim((i + 0.5) / SIGN.puffs / 2 * TAU)).filter(([x, y]) => Math.hypot(x - SIGN.head[0], y - SIGN.head[1]) > 1.05)
-  .map(([x, y]) => [signPlace.x + x * 0.97, signPlace.y + y * 0.96, signPlace.z + 0.3]);
+const signBulbs = Array.from({ length: SIGN.puffs * 2 }, (_, i) => { const a = (i + 0.5) / SIGN.puffs / 2 * TAU; return [...signRim(a), a]; }).filter(([x, y]) => Math.hypot(x - SIGN.head[0], y - SIGN.head[1]) > 1.2)
+  .map(([x, y, a]) => ({ p: [signPlace.x + x * 0.97, signPlace.y + y * 0.96, signPlace.z + 0.3], a }));   // a: 輪郭に沿った角度
 function buildSign() {
   const b = new Builder(), still = { breath: 0, ground: false }, C = COLOR_SIGN, { x, y, z } = signPlace, [hx, hy] = SIGN.head;
   const part = (color, px, py, pz, sx, sy, sz, turn = 0, glow = 0.25) => b.add(ball(5), { ...still, color, glow, matrix: at(x + px, y + py, z + pz, sx, sy, sz, 0, 0, turn) });
@@ -1161,13 +1163,24 @@ function buildSign() {
   const hook = new THREE.Vector3(x - SIGN.shift, y + SIGN.hook, z - 0.42);
   for (const s of [-1, 1]) b.add(sweep([hook, new THREE.Vector3(x + s * SIGN.w * 0.6, y + SIGN.h * 0.8, z - 0.1)], () => 0.07, 8, 6), { ...still, color: C.cord });
   b.add(ball(3), { ...still, color: C.rim, matrix: at(hook.x, hook.y, hook.z, 0.26) });
-  for (const q of signBulbs) b.add(ball(3), { ...still, color: C.bulb, glow: 1, matrix: at(...q, 0.17) });
   return b.build();
 }
+const signLights = addSingle((() => { const b = new Builder(); for (const { p } of signBulbs) b.add(ball(3), { breath: 0, ground: false, color: COLOR_SIGN.bulb, glow: 1, matrix: at(...p, 0.17) }); return b.build(); })());
 const signHalos = addHalos((() => {
-  const lamps = [...signBulbs.map(([x, y, z]) => ({ p: [x, y, z + 0.3], power: 0.6, size: 1.5 })), { p: [signPlace.x, signPlace.y, signPlace.z + 1], power: 0.3, size: 15 }];   // 電球と、看板全体
+  const lamps = [...signBulbs.map(({ p: [x, y, z] }) => ({ p: [x, y, z + 0.3], power: 0.6, size: 1.5 })), { p: [signPlace.x, signPlace.y, signPlace.z + 1], power: 0.3, size: 15 }];   // 電球と、看板全体
   return { position: lamps.flatMap((o) => o.p), color: lamps.flatMap((o) => new THREE.Color(HALO_COLOR).multiplyScalar(o.power).toArray()), sway: lamps.map(() => 0), size: lamps.map((o) => o.size) };
 })());
+// 電球の玉とにじみの明るさを、輪郭に沿って巡らせる。看板全体を照らす灯り（signHalos の最後の 1 つ）は変えない
+let signPhase = 0;
+const signColors = [[signLights.q.attributes.aColor, signLights.q.attributes.aColor.array.length / signBulbs.length], [signHalos.geometry.attributes.color, 3]].map(([o, size]) => ({ o, size, base: o.array.slice() }));   // size: 電球 1 つ分の値の数
+function updateSign(dt) {
+  signPhase = (signPhase + dt * TAU / SIGN_WAVE.period) % TAU;
+  signBulbs.forEach(({ a }, i) => {
+    const k = THREE.MathUtils.lerp(SIGN_WAVE.low, 1, 0.5 + 0.5 * Math.cos((a + signPhase) * SIGN_WAVE.waves));
+    for (const { o, base, size } of signColors) for (let j = i * size; j < (i + 1) * size; j++) o.array[j] = base[j] * k;
+  });
+  for (const { o } of signColors) o.needsUpdate = true;
+}
 const coasterSeats = Array.from({ length: TRAIN.cars }, (_, i) => ({ x: 0, y: 0, z: 0, quat: new THREE.Quaternion(), load: 0, sit: SLIPPER_SIT, solo: SLIPPER_TURN, back: i % 3 === 1, pose: SLIPPER_POSE, size: 0.77 }));
 const trackMaterial = new THREE.ShaderMaterial({ uniforms: feltMaterial.uniforms, defines: { TRACK: 1, TRAIN_GAP: TRAIN.gap.toFixed(3) }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
 const slipperSets = coasterSeats.map(single), slippers = slipperSets.map((sets, i) => addSingle(buildSlipper(i), sets));
@@ -1175,7 +1188,7 @@ const coasterHalos = addHalos((() => {
   const n = TRAIN.cars, color = new THREE.Color(HALO_COLOR).multiplyScalar(0.9).toArray();
   return { position: new Array(n * 3).fill(0), color: Array.from({ length: n }, () => color).flat(), sway: new Array(n).fill(0), size: new Array(n).fill(5) };
 })());
-const coasterObjects = [addSingle(buildTrack(), single(), trackMaterial).mesh, addSingle(buildPosts()).mesh, addSingle(buildSign()).mesh, signHalos, ...slippers.map((o) => o.mesh), coasterHalos];
+const coasterObjects = [addSingle(buildTrack(), single(), trackMaterial).mesh, addSingle(buildPosts()).mesh, addSingle(buildSign()).mesh, signLights.mesh, signHalos, ...slippers.map((o) => o.mesh), coasterHalos];
 
 let trainHead = 0;   // 先頭のスリッパの、コースの始まりからの長さ
 const courseBasis = new THREE.Matrix4(), courseUp = new THREE.Vector3(), courseSide = new THREE.Vector3(), courseTangent = new THREE.Vector3(), coursePoint = new THREE.Vector3();
@@ -1186,18 +1199,18 @@ function courseAt(s) {
   courseSide.crossVectors(courseTangent, courseUp).normalize();
 }
 // 列の先頭がコースの各点にある時の速さ。列全体の傾きで加速・減速させ、引き上げる速さより遅くはしない。2 周分たどり、始まりと終わりの速さを揃える
-function coursePaces({ lift, gravity, drag }) {
-  const { samples, length } = course, n = samples.length, step = length / n, train = (TRAIN.cars - 1) * TRAIN.gap, tail = Math.round(train / step), paces = [];
+const paces = (() => {
+  const { lift, gravity, drag } = COAST, { samples, length } = course, n = samples.length, step = length / n, train = (TRAIN.cars - 1) * TRAIN.gap, tail = Math.round(train / step), paces = [];
   for (let i = 0, v = lift; i < n * 2; i++) {
     const slope = (samples[i % n].p.y - samples[(i - tail + n) % n].p.y) / train;
     v = Math.sqrt(Math.max(lift * lift, v * v - 2 * step * (gravity * slope + drag * v * v)));
     paces[i % n] = v;
   }
   return paces;
-}
-const paces = coursePaces(COAST);
+})();
 const advanceTrain = (s, dt) => (s + dt * paces[Math.floor(s / course.length * paces.length) % paces.length]) % course.length;
 function updateCoaster(dt) {
+  updateSign(dt);
   trainHead = advanceTrain(trainHead, dt);
   uniforms.uTrain.value.x = trainHead;
   const halo = coasterHalos.geometry.attributes.position;
@@ -1436,7 +1449,7 @@ function setScene(index) {
   for (const { objects } of Object.values(RIDES)) for (const o of objects) o.visible = objects === ride.objects;
   for (const [name, objects] of Object.entries(paths)) for (const o of objects) o.visible = name === s.name;
   shadows.setMatrixAt(TREES.length, at(0, 0.12, -ride.shadow[2], ride.shadow[0], 1, ride.shadow[1]));   // 足元の影
-  wheelAngle = rand(0, TAU / WHEEL.cars); carouselAngle = rand(0, TAU); bobPhase = 0; swing = 0; trainHead = rand(0, course.length); farAngle = rand(0, TAU); farHead = rand(0, course.length);
+  wheelAngle = rand(0, TAU / WHEEL.cars); carouselAngle = rand(0, TAU); bobPhase = 0; swing = 0; signPhase = 0; trainHead = rand(0, course.length); farAngle = rand(0, TAU); farHead = rand(0, course.length);
   placeSeed = randInt(1e9);
   placeCamera();
   sheep.forEach((o, i) => { o.grow = i < count ? 1 : 0; });   // 明けたときには、もう眠っている
