@@ -29,16 +29,16 @@ const { TAU, clamp, rand, randInt, randSign, randomInterval, seededRandom, IS_TO
 // 長さの単位は、羊の体の半径がおよそ 1。遊具は原点に置き、+z が手前（カメラ側）
 const MAX_PIXEL_RATIO = { pc: 2, touch: 1.5 };
 
-// シーン。sky: 夜空の上と下の色、glow: 丘のすぐ上の、ほのかに明るい空の色、haze: 奥の地面と木をかすませる色（空より暗くし、境目をはっきり見せる）、
+// シーン。cap: 新月の帽子の色（COLOR_TREE の番号。夜空と紛れない色を選ぶ）、sky: 夜空の上と下の色、glow: 丘のすぐ上の、ほのかに明るい空の色、haze: 奥の地面と木をかすませる色（空より暗くし、境目をはっきり見せる）、
 // hills: 奥に重ねる丘の色（奥、手前）、ground: 地面の色、ambient: 灯りの届かない所の明るさの色、
 // eye: カメラの高さ、target: 見る点の高さ、view: 遊具の位置で画面の縦に収まる長さ、lamp: 主な灯りの位置、
 // front: 地面の羊を置く手前の端（SHEEP_AREA.front の代わり。足元の広い遊具で使う）、width: 縦長の画面で横に収める長さ（FRAME_WIDTH の代わり）、treeTall: TREE_TALL の代わり（幅の広い遊具に木を重ねない）、
 // frontTall: 手前の木だけの treeTall（遊具の両端にかぶらないよう画面の外へ出し、そこから渡る灯りだけを見せる）、
 // tall: 縦長の画面での eye・target・stars（stars: 夜空の星の多さ。STARS の代わり）
 const SCENES = [
-  { name: 'Ferris Wheel', sky: ['#1d2549', '#33406d'], glow: '#4f639a', haze: '#2c3a63', hills: ['#3a4d7d', '#324566'], ground: '#4a6a60', ambient: '#7c86c4', eye: 3.5, target: 12.5, view: 35, lamp: [0, 13.5, 6] },
-  { name: 'Carousel', sky: ['#40203a', '#65354c'], glow: '#9c5e68', haze: '#503046', hills: ['#78485a', '#603c50'], ground: '#857650', ambient: '#b08296', eye: 6.5, target: 8.4, view: 30, lamp: [0, 8, 8], front: 0.345 },
-  { name: 'Coaster', sky: ['#12343f', '#1f525e'], glow: '#3f7f88', haze: '#22464f', hills: ['#2f656c', '#28535c'], ground: '#5c7a75', ambient: '#8f9cac', eye: 9, target: 8, view: 28, lamp: [0, 11, 9], front: 0.335, width: 33, treeTall: 0.8, frontTall: 1.04,
+  { name: 'Ferris Wheel', cap: 2, sky: ['#1d2549', '#33406d'], glow: '#4f639a', haze: '#2c3a63', hills: ['#3a4d7d', '#324566'], ground: '#4a6a60', ambient: '#7c86c4', eye: 3.5, target: 12.5, view: 35, lamp: [0, 13.5, 6] },
+  { name: 'Carousel', cap: 0, sky: ['#40203a', '#65354c'], glow: '#9c5e68', haze: '#503046', hills: ['#78485a', '#603c50'], ground: '#857650', ambient: '#b08296', eye: 6.5, target: 8.4, view: 30, lamp: [0, 8, 8], front: 0.345 },
+  { name: 'Coaster', cap: 1, sky: ['#12343f', '#1f525e'], glow: '#3f7f88', haze: '#22464f', hills: ['#2f656c', '#28535c'], ground: '#5c7a75', ambient: '#8f9cac', eye: 9, target: 8, view: 28, lamp: [0, 11, 9], front: 0.335, width: 33, treeTall: 0.8, frontTall: 1.04,
     tall: { eye: 26, target: 11, stars: 0.7 } },
 ];
 const CAM_FOV = 40;
@@ -177,9 +177,17 @@ const STRINGS = [[0, 1, 2.2, 3], [1, 2, 2.2, 4], [2, 3, 4.5, 15], [3, 4, 2.2, 4]
 const LAMP_COLORS = ['#f2b65c', '#e79a9a', '#94c3cf'];   // 蜂蜜色、薄桃、淡い水色
 const LAMP_SIZE = 0.62;                  // 星の大きさ
 
-// 月。半径と、画面の端からの距離（どれも画面の高さに対する比）
-const MOON = { radius: 0.062, margin: 0.2 };
-const MOON_AGE = [0.13, 0.87];    // 月齢の範囲（0・1: 新月、0.5: 満月）。見えないほど細い月は選ばない
+// 月。radius・margin: 半径と、画面の端からの距離（どれも画面の高さに対する比）。ほかの長さは半径に対する比で、thick: 厚みの半分、corner: 切り口の角の丸み、tip: 先の角の丸み、
+// string: 糸の長さ（上の端は画面の外）。swing: 糸で左右に揺れる角度、turn: 糸を軸に向きが変わる角度（ラジアン）、depth: カメラからの距離
+const MOON = { radius: 0.062, margin: 0.2, thick: 0.07, corner: 0.03, tip: 0.07, string: 6, swing: 0.02, turn: 0.2, depth: 20 };
+const COLOR_MOON = { felt: '#ecd3a8', cut: '#c79f6c', string: '#d9ccb4', dark: '#8290b4', stitch: '#e6d9c0', brim: '#eadfcd' };
+// 月の形。円を、中心が左右の軸の上にある別の円で切り抜く（[中心, 半径]。月の半径に対する比、負の中心は光る側の反対）。実際の月齢には合わせず、ひと目で月と分かる形だけにする
+const MOON_SHAPES = { crescent: [-0.4, 0.85], half: [-20, 20], full: [0, -1], new: [0, -1] };   // 満月と新月は切り抜かない（半径が負）
+const MOON_PHASES = [['crescent', 1], ['half', 1], ['full', 1], ['half', -1], ['crescent', -1], ['new', 1, 0.25]];   // 形、光る側（1: 右）、まわりの明るさ（省くと 1）。この順に進める。起動時は、新月（最後）のほかから 1 つ選ぶ
+// 月の差し替え（秒）。stay: 1 つの月を吊るしておく時間の範囲、up・down: 引き上げる時間と下ろす時間。settle: 下ろしたあとに揺れる角度（ラジアン）
+const MOON_CHANGE = { stay: [96, 144], up: 5, down: 6, settle: 0.05 };
+// 新月がかぶるナイトキャップ。size: 大きさ（月の半径に対する比）、lean: 頭のてっぺんから画面の中央側へずらして傾ける角度（ラジアン）
+const MOON_CAP = { size: 0.62, lean: 0.55 };
 
 const STARS = 0.34;                // 夜空の星の多さ（空の上の端で、升目に星が出る割合。0〜1）
 const TWINKLE_LOOP = 120;         // 星のまたたきがひと回りする秒数。1 つの星は、この間に 12〜40 回（3〜10 秒ごと）またたく
@@ -315,14 +323,11 @@ void main() {
 // 夜空は画面に貼る（カメラが動かないので、画面のどこに何があるかを直接決められる）
 const SKY_VERTEX = 'varying vec2 vP; uniform float uAspect; void main() { vP = vec2(position.x * .5 * uAspect, position.y * .5 + .5); gl_Position = vec4(position.xy, 1., 1.); }';
 const SKY_FRAGMENT = /* glsl */`
-uniform sampler2D tFibre; uniform vec3 uSkyTop, uSkyLow, uGlow; uniform float uHorizon; uniform vec4 uMoon; uniform vec2 uPhase; uniform float uTwinkle, uStars;
+uniform sampler2D tFibre; uniform vec3 uSkyTop, uSkyLow, uGlow; uniform float uHorizon; uniform vec4 uMoon; uniform vec3 uPhase; uniform float uTwinkle, uStars;
 varying vec2 vP;   // 横は画面の中央が 0、縦は下が 0・上が 1
 vec2 hash(vec2 p) { return fract(sin(vec2(dot(p, vec2(12.99, 78.23)), dot(p, vec2(39.35, 11.14)))) * 43758.5); }
-// 月の形の内側への深さ（半径が 1）。uPhase.x: 欠け際の位置（-1: 満月、1: 新月）、uPhase.y: 光る側（1: 右）
-float moon(vec2 p) {
-  float w = sqrt(max(0., 1. - p.y * p.y));
-  return min(1. - length(p), p.x * uPhase.y - uPhase.x * w);
-}
+// 月の形の内側への深さ（半径が 1）。uPhase: 切り抜く円の中心の左右の位置、その半径、まわりの明るさ
+float moon(vec2 p) { return min(1. - length(p), length(p - vec2(uPhase.x, 0.)) - uPhase.y); }
 void main() {
   vec4 t = texture2D(tFibre, vP * 2.3), m = texture2D(tFibre, vP.yx * .31 + .2);
   vec3 c = mix(uSkyLow, uSkyTop, smoothstep(.15, .95, vP.y));
@@ -344,15 +349,11 @@ void main() {
   float twinkle = mix(1., .22 + 1.15 * a * (.6 + .4 * b), smoothstep(.55, .75, k.x));
   r *= .85 + .15 * twinkle;
   star *= exp(-d * d / (r * r)) * twinkle;
-  star *= smoothstep(1.1, 1.3, length((vP - uMoon.xy) / uMoon.z));   // 月の欠けた側に星を出さない
   c += vec3(1., .72, .42) * star * mix(.35, .95, t.z);
-  // 月。生地を貼った厚みの分だけ、下に影を落とし、縁を明るくする
-  vec2 p = (vP - uMoon.xy) / uMoon.z; float ca = cos(uMoon.w), sa = sin(uMoon.w); p = mat2(ca, -sa, sa, ca) * p;
-  float fuzz = (t.z - .5) * .05, in0 = moon(p) + fuzz, in1 = moon(p + vec2(-.05, .09)) + fuzz;
-  c *= 1. - .5 * smoothstep(-.09, .05, in1);
-  c += vec3(.30, .22, .12) * .35 * exp(-max(0., -in0) * 3.2);
-  vec3 felt = vec3(.80, .62, .36) * mix(.72, 1.12, t.z) * (.85 + .3 * m.w) * (1. + .28 * smoothstep(.09, .0, in0));
-  c = mix(c, felt, smoothstep(-.012, .012, in0));
+  // 手前に吊った月が夜空の生地に落とす、ぼけた影と、ほのかな明るさ
+  vec2 p = (vP - uMoon.xy) / uMoon.z; float ca = cos(uMoon.w), sa = sin(uMoon.w); mat2 tilt = mat2(ca, -sa, sa, ca);
+  c += vec3(.30, .22, .12) * .22 * uPhase.z * exp(-max(0., max(0., (tilt * p).x * sign(uPhase.x)) - moon(tilt * p)) * 3.2);   // 切り抜いた側へは広げない
+  c *= 1. - .45 * smoothstep(-.1, .1, moon(tilt * (p + vec2(-.08, .13))));
   gl_FragColor = vec4(c, 1.);
   #include <colorspace_fragment>
 }`;
@@ -391,7 +392,8 @@ let sheep = [];                   // 羊の一覧。MAX_SHEEP 頭ぶんを先に
 let placeSeed = 1;                // 羊の置き場所を決める乱数の種
 let breath = 0, sway = 0, twinkle = 0;   // 寝息、風の揺れ、星のまたたきの位相（0〜2π）
 let gust = GUST_SPAN, gustWait = 0;   // 渡っていく風の位置と、次の風までの秒数
-const moonAge = rand(...MOON_AGE), moonSide = randSign(), moonTilt = rand(-0.45, 0.45);   // 起動時に決め、シーンを替えても変えない
+let moonIndex = randInt(MOON_PHASES.length - 1);   // 今の月（MOON_PHASES の番号）。シーンを替えても、そのまま進む
+const moonSide = randSign(), moonTilt = rand(-0.45, 0.45);   // 月を吊るす側と傾き。起動時に決め、シーンを替えても変えない
 
 // ---- 繊維の模様 ----
 // 曲がった細い線を重ね描きする。RG: 勾配、B: 高さ、A: 繊維ごとの色むら
@@ -595,7 +597,7 @@ const uniforms = {
   uBreath: { value: 0 }, uTwinkle: { value: 0 }, uSway: { value: 0 }, uGust: { value: 0 }, uFur: { value: FUR }, tFibre: { value: fibreTexture() },
   uLamp: { value: new THREE.Vector3() }, uAmbient: { value: new THREE.Color() }, uHaze: { value: new THREE.Color() },
   uGround: { value: new THREE.Color() }, uSkyTop: { value: new THREE.Color() }, uSkyLow: { value: new THREE.Color() },
-  uAspect: { value: 1 }, uMoon: { value: new THREE.Vector4(0, 0, 1, 0) }, uPhase: { value: new THREE.Vector2() }, uScale: { value: 1 }, uGlow: { value: new THREE.Color() }, uHorizon: { value: 0 }, uStars: { value: STARS }, uSag: { value: 0 }, uTrain: { value: new THREE.Vector4(0, 1, (TRAIN.cars - 1) * TRAIN.gap, TRACK_SINK) },
+  uAspect: { value: 1 }, uMoon: { value: new THREE.Vector4(0, 0, 1, 0) }, uPhase: { value: new THREE.Vector3() }, uScale: { value: 1 }, uGlow: { value: new THREE.Color() }, uHorizon: { value: 0 }, uStars: { value: STARS }, uSag: { value: 0 }, uTrain: { value: new THREE.Vector4(0, 1, (TRAIN.cars - 1) * TRAIN.gap, TRACK_SINK) },
 };
 const feltMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: 0 } }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
 const shellMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: SHELLS } }, defines: { SHELL: 1 }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT, transparent: true, depthWrite: false });
@@ -634,12 +636,118 @@ function addHalos({ position, color, sway, size }) {
 const sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, depthFunc: THREE.LessEqualDepth, depthWrite: false }));
 sky.frustumCulled = false; sky.renderOrder = 2;   // ほかの物に隠れない所だけを塗る
 scene.add(sky);
-// 満ちていく間は右が、欠けていく間は左が光る
-uniforms.uPhase.value.set(Math.cos(moonAge * TAU), moonAge < 0.5 ? 1 : -1);
+// 光る月の形。edge(u): 下の先（0）から上の先（1）までの、左右の縁の位置（傾ける前）。先の角は半径 tip の丸みにする。x・y: 傾けたあとの、糸を付ける所（重心の真上の縁）
+function moonShape([name, side]) {
+  const [cx, r] = MOON_SHAPES[name], full = r < 0, { tip } = MOON;
+  // 切り抜いた縁の点と、そこから月の内側への向き（光る側が右の場合）。満月では左半分の縁にする。f: 切り抜く円の中心からの角度
+  const inner = (f) => (full ? { p: [-Math.cos(f), Math.sin(f)], n: [Math.cos(f), -Math.sin(f)] } : { p: [cx + r * Math.cos(f), r * Math.sin(f)], n: [Math.cos(f), Math.sin(f)] });
+  const center = (f) => { const { p, n } = inner(f); return [p[0] + n[0] * tip, p[1] + n[1] * tip]; };   // 縁に内側から接する、丸みの円の中心
+  let end = full ? Math.PI / 2 : 0;
+  while (!full && Math.hypot(...center(end)) < 1 - tip) end += 0.002 / Math.max(1, r);   // その円が、外側の円弧にも接する所
+  const c = center(end), { n } = inner(end), from = Math.atan2(c[1], c[0]), to = full ? from : from + ((Math.atan2(-n[1], -n[0]) - from + TAU) % TAU), round = (a) => [c[0] + Math.cos(a) * tip, c[1] + Math.sin(a) * tip];
+  const edge = (u) => {
+    const s = Math.abs(u * 2 - 1), t = Math.min(1, s / 0.8), q = Math.max(0, (s - 0.8) / 0.4);
+    const pair = [t < 1 ? inner(end * t).p : round(to + (from - to) * q), t < 1 ? [Math.cos(from * t), Math.sin(from * t)] : round(from + (to - from) * q)].map(([x, y]) => [x * side, u < 0.5 ? -y : y]);
+    return side > 0 ? pair : pair.reverse();
+  };
+  const turned = ([x, y]) => [x * Math.cos(moonTilt) - y * Math.sin(moonTilt), x * Math.sin(moonTilt) + y * Math.cos(moonTilt)], left = [], right = [];
+  for (let i = 0; i <= 400; i++) { const [a, b] = edge(i / 400); left.push(turned(a)); right.push(turned(b)); }
+  const rim = [...right, ...left.reverse()];
+  let area = 0, sum = 0;
+  rim.forEach(([ax, ay], i) => { const [bx, by] = rim[(i + 1) % rim.length], w = ax * by - bx * ay; area += w; sum += w * (ax + bx) / 3; });
+  const x = sum / area;
+  return { edge, x, y: Math.max(...rim.filter((q) => Math.abs(q[0] - x) < 0.04).map((q) => q[1])) };
+}
+// 糸と、月に留める結び目
+function addMoonString(b) {
+  const o = { breath: 0, ground: false, color: COLOR_MOON.string, glow: 0.6 }, { string } = MOON;
+  b.add(smooth(new THREE.CylinderGeometry(0.018, 0.018, string, 6, 1).translate(0, -string / 2, 0)), o);
+  b.add(ball(2), { ...o, matrix: at(0, -string, 0, 0.05) });
+}
+// 光る月と糸。厚みのある 1 枚のフェルト板で、糸の上の端を原点にする。表から切り口まで角を丸めてつなげ、奥ほど少し暗くする（色を塗り分けると、2 枚重ねに見える）
+function buildMoon(phase) {
+  const hang = moonShape(phase), { edge, x, y } = hang;
+  const b = new Builder(), still = { breath: 0, ground: false }, { thick, corner, string } = MOON, steps = 5, nv = steps * 4 + 7;
+  // 断面。half: 幅の半分
+  const ring = (half) => {
+    const e = Math.min(corner, half * 0.7), q = [];
+    [[1, 1], [1, -1], [-1, -1], [-1, 1]].forEach(([sx, sz], j) => {
+      for (let i = 0; i <= steps; i++) { const a = (1 - j - i / steps) * Math.PI / 2; q.push([sx * (half - e) + Math.cos(a) * e, sz * (thick - e) + Math.sin(a) * e]); }
+    });
+    return [...q, ...[-0.5, 0, 0.5].map((o) => [o * (half - e), thick]), q[0]];
+  };
+  const body = sheet(96, nv, (u, v) => {
+    const [l, r] = edge(u), dx = (r[0] - l[0]) / 2, dy = (r[1] - l[1]) / 2, half = Math.hypot(dx, dy), [px, pz] = ring(half)[Math.round(v * nv)], o = px / (half || 1);
+    return [(l[0] + r[0]) / 2 + dx * o, (l[1] + r[1]) / 2 + dy * o, pz];
+  });
+  const front = new THREE.Color(COLOR_MOON.felt), rear = new THREE.Color(COLOR_MOON.cut);
+  b.add(mergeVertices(body, 1e-4), { ...still, color: (c, p) => c.copy(front).lerp(rear, THREE.MathUtils.smoothstep(-p.z, -thick * 0.8, thick)), glow: 0.6, matrix: at(-x, -string - y, 0, 1, 1, 1, 0, 0, moonTilt) });
+  addMoonString(b);
+  return { hang, geometry: b.build() };
+}
+// 新月と糸。光らない暗い板に縫い目を並べ、ナイトキャップを斜めにかぶせる。月も眠っていると見せる
+function buildNewMoon(stripe) {
+  const still = { breath: 0, ground: false, glow: 0.35 }, C = COLOR_MOON, { thick, string } = MOON, { size, lean } = MOON_CAP, parts = [], dir = -moonSide;   // dir: 帽子を傾ける側（画面の中央側）
+  const add = (g, matrix, color) => parts.push({ g, matrix, color });
+  add(mergeVertices(sheet(64, 16, (u, v) => { const q = Math.sin(v * Math.PI) ** 0.35, a = -u * TAU; return [Math.cos(a) * q, Math.sin(a) * q, -Math.cos(v * Math.PI) * thick]; }), 1e-4), at(0, 0, 0, 1), C.dark);
+  for (let i = 0; i < 26; i++) { const a = (i + 0.5) / 26 * TAU; add(ball(2), at(Math.cos(a) * 0.86, Math.sin(a) * 0.86, thick, 0.065, 0.022, 0.03, 0, 0, a + Math.PI / 2), C.stitch); }
+  // 帽子。縁の中央を原点に作り、月の縁へ移す
+  const worn = at(Math.sin(lean) * dir * 0.8, Math.cos(lean) * 0.8, 0, size, size, size, 0, 0, -lean * dir), wear = (...a) => worn.clone().multiply(at(...a));
+  const cone = sweep([[0, 0], [0, 0.38], [0.08, 0.78], [0.42, 1.06], [0.86, 0.88], [1.06, 0.5]].map(([x, y]) => new THREE.Vector3(x * dir, y, 0)), (t) => 0.86 * (1 - t) ** 0.85 * (1 - 0.18 * t) + 0.06, 48, 24), T = cone.userData.t;
+  add(cone, wear(0, 0, 0, 1, 1, 0.35), (c, q, i) => c.set(stripe[Math.floor(T[i] * 9) % 2]));
+  add(ball(4), wear(0, 0, 0.02, 1, 0.19, 0.4), C.brim);
+  add(puff(4, 26, 0.8, 0.34, 5), wear(1.07 * dir, 0.38, 0.06, 0.23), C.brim);
+  // 糸は、重心のほぼ真上の、いちばん高い所に付ける
+  const x = 0.1 * dir, v = new THREE.Vector3();
+  let y = 0;
+  for (const { g, matrix } of parts) for (let i = 0; i < g.attributes.position.count; i++) { v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(matrix); if (Math.abs(v.x - x) < 0.06) y = Math.max(y, v.y); }
+  const b = new Builder();
+  for (const { g, matrix, color } of parts) b.add(g, { ...still, color, matrix: at(-x, -string - y, 0, 1).multiply(matrix) });
+  addMoonString(b);
+  return { hang: { x, y }, geometry: b.build() };
+}
+const moonSets = { ...single(), iSeed: new Float32Array([0, 0, 0, 0.35]) };
+// looks: 描く物。新月だけは、帽子の色の違う物をシーンの数だけ持つ
+const moons = MOON_PHASES.map((phase) => {
+  const built = phase[0] === 'new' ? SCENES.map((s) => buildNewMoon(COLOR_TREE[s.cap])) : [buildMoon(phase)];
+  return { phase, hang: built[0].hang, looks: built.map(({ geometry }) => addSingle(geometry, moonSets)) };
+});
+const moonLook = ({ looks }) => looks[sceneIndex % looks.length];
+const moonRandom = seededRandom(Math.floor((moonTilt + 1) * 1e6)), nextMoonStay = () => THREE.MathUtils.lerp(...MOON_CHANGE.stay, moonRandom());   // ほかの乱数の順番を変えないよう、専用の乱数にする
+let moonClock = 20, moonStay = nextMoonStay();   // 今の月を下ろし終えてからの秒数と、引き上げ始める秒数。起動時は、下ろした直後の揺れが収まった所から始める
+const moonQuat = new THREE.Quaternion(), moonTurn = new THREE.Quaternion(), moonPoint = new THREE.Vector3(), moonPlace = new THREE.Vector2();
+// 番号の月だけを見せ、夜空に落とす影と明るさもその形に合わせる
+function showMoon(index) {
+  moonIndex = index;
+  const [name, side, glow = 1] = moons[index].phase, [center, radius] = MOON_SHAPES[name];
+  for (const o of moons) for (const look of o.looks) look.mesh.visible = o === moons[index] && look === moonLook(o);
+  uniforms.uPhase.value.set(center * side, radius, glow);
+}
 function placeMoon() {
-  const aspect = innerWidth / innerHeight, r = MOON.radius * Math.min(1, 0.5 + aspect * 0.5);
+  showMoon(moonIndex);   // 新月の帽子の色をシーンに合わせる
+  const aspect = innerWidth / innerHeight;
   uniforms.uAspect.value = aspect;
-  uniforms.uMoon.value.set(moonSide * Math.max(aspect * 0.5 - MOON.margin, aspect * 0.28), aspect < 1 ? 0.9 : 0.85, r, moonTilt);
+  uniforms.uMoon.value.z = MOON.radius * Math.min(1, 0.5 + aspect * 0.5);
+  moonPlace.set(moonSide * Math.max(aspect * 0.5 - MOON.margin, aspect * 0.28), aspect < 1 ? 0.9 : 0.85);
+}
+// 時間が来たら画面の上へ引き上げ、見えない間に次の月へ替えて下ろす。引き上げた割合（0: 吊るした位置、1: 画面の外）を返す
+function moonLift(dt) {
+  const { up, down } = MOON_CHANGE;
+  moonClock += dt;
+  if (moonClock < 0) return (-moonClock / down) ** 2;   // 下ろしている間は負の秒数。画面の外では速く動かし、月の無い間を短くする
+  if (moonClock > moonStay + up) { showMoon((moonIndex + 1) % moons.length); moonClock = -down; moonStay = nextMoonStay(); return 1; }
+  return clamp((moonClock - moonStay) / up, 0, 1) ** 2;
+}
+// 糸の上の端を軸に、ゆっくり揺らす（twinkle の整数倍にし、位相が一周しても途切れない）。下ろした直後は少し大きく揺れ、だんだん収まる。夜空に落とす影も合わせて動かす
+function updateMoon(dt) {
+  const lift = moonLift(dt), { x, y } = moons[moonIndex].hang, { q } = moonLook(moons[moonIndex]), m = uniforms.uMoon.value, size = MOON.depth * VIEW_SLOPE * 2, down = -MOON.string - y;
+  const settled = Math.max(0, moonClock), a = MOON.swing * Math.sin(twinkle * 11) + MOON_CHANGE.settle * Math.exp(-settled / 2.5) * Math.sin(settled * 1.8);
+  const px = moonPlace.x + x * m.z, py = moonPlace.y - down * m.z + lift * (1 - moonPlace.y + 2.4 * m.z);   // 糸の上の端の、画面上の位置
+  m.x = px + (-x * Math.cos(a) - down * Math.sin(a)) * m.z; m.y = py + (-x * Math.sin(a) + down * Math.cos(a)) * m.z; m.w = moonTilt + a;
+  moonPoint.set(px * size, (py - 0.5) * size, -MOON.depth).applyQuaternion(camera.quaternion).add(camera.position);
+  moonQuat.copy(camera.quaternion).multiply(moonTurn.setFromAxisAngle(AXIS_Z, a)).multiply(moonTurn.setFromAxisAngle(AXIS_Y, MOON.turn * Math.sin(twinkle * 8)));
+  moonSets.iPos.set([moonPoint.x, moonPoint.y, moonPoint.z, m.z * size]); moonQuat.toArray(moonSets.iQuat);
+  q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
 }
 
 // ---- 地面 ----
@@ -1475,6 +1583,7 @@ function tick(now) {
   twinkle = (twinkle + dt * TAU / TWINKLE_LOOP) % TAU;
   uniforms.uTwinkle.value = twinkle; uniforms.uBreath.value = breath; uniforms.uSway.value = sway;
   updateWind(dt);
+  updateMoon(dt);
   ride.update(dt);
   updateFarRides(dt);
   updateSheep(dt);
