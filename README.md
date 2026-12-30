@@ -400,6 +400,21 @@ WebGL2 対応のブラウザとインターネット接続が必要です。ス�
 
 </details>
 
+## [まどろみの遊園地](https://yohhoy.github.io/vibe-screensaver/drowsypark.html)
+
+[<img src="docs/images/drowsypark.jpg" width="480" alt="まどろみの遊園地">](https://yohhoy.github.io/vibe-screensaver/drowsypark.html)
+
+月を糸で吊るした夜の遊園地で、フェルトの羊たちが、眠ったまま観覧車や回転木馬に揺られています。ときどき、鼻ちょうちんがふくらみます。
+
+シーン切替: 次の遊具 / 強度: 羊の数
+
+<details>
+<summary>隠し要素（ネタバレ注意）</summary>
+
+ときどき糸が切れて月が落ち、クレーンゲームのアームが、間違えて眠る羊を月の代わりに吊るします。**C** キーですぐに呼び出せます。
+
+</details>
+
 ## 開発者向け情報
 
 実装の方針は [DEVELOPMENT.md](DEVELOPMENT.md)、作品ごとの仕様は [docs/specs/](docs/specs/) を参照してください。調整用の定数は、各 HTML ファイル冒頭の「設定」節にあります。
