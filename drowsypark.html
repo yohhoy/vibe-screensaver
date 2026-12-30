@@ -192,13 +192,14 @@ const MOON_CHANGE = { stay: [96, 144], up: 5, down: 6, settle: 0.05 };
 // 新月がかぶるナイトキャップ。size: 大きさ（月の半径に対する比）、lean: 頭のてっぺんから画面の中央側へずらして傾ける角度（ラジアン）
 const MOON_CAP = { size: 0.62, lean: 0.55 };
 
-// 隠し要素の、月の代役。interval: 間隔（秒。平均・最短・最長）。sway〜stay: 場面ごとの秒数（揺れが増して糸が切れるまで、落ちる、空が空く、糸が下りる、手応えを確かめる、釣り上げる、代役を務める）
-// swing: 糸が切れる前の揺れ（ラジアン）、cut: 糸の切れる所（月の縁からの長さ）、
-// size: 羊の大きさ（体の見かけが月と同じくらいになる値）、hook: 羊の体の中心から、糸を付ける背までの高さ（cut・size は月の半径、hook は羊の大きさに対する比）
-const STAND_IN = { interval: [600, 300, 1200], sway: 7, fall: 4.5, empty: 3.5, fish: 4, tug: 4.5, rise: 8, stay: 13, swing: 0.2, cut: 0.6, size: 0.92, hook: 0.9 };
-const STAND_IN_POSE = { head: [0, -0.20, 1.02, 0.22, 0, 0.12], feet: [[0.42, -0.92, 0.66, 1.3], [0.52, -0.92, -0.30, 1.3]] };   // 背を吊られ、脚をだらりと垂らす（POSES と同じ形）
+// 隠し要素の、月の代役。interval: 間隔（秒。平均・最短・最長）。sway〜stay: 場面ごとの秒数（揺れが増して糸が切れるまで、落ちる、空に月が無い、アームが下りる、羊をつかんで上がる、代役を務める。引き上げと下ろし（MOON_CHANGE の up・down）を足して、全体で 60 秒ほどにする。empty は、綿ぼこりが消えたあとに、何も起きない静かな空が 3 秒ほど残る長さにする）
+// swing: 糸が切れる前の揺れ（ラジアン）、beats: 切れるまでに揺れる回数（整数より少し大きくし、画面の内側へ向かう途中、真下を過ぎた所で切る）、drift: 落ちる月に、揺れの勢いが残る秒数、cut: 糸の切れる所（月の縁からの長さ）、
+// size: 羊の大きさ（アームも含めた見かけの広さが、満月と同じくらいになる値）、hook: 羊の体の中心から、アームを吊る糸の先までの高さ、arm: アームの大きさ、open: アームを開く角度（ラジアン）（cut・size は月の半径、hook・arm は羊の大きさに対する比）
+const STAND_IN = { interval: [600, 300, 1200], sway: 6, fall: 4.5, empty: 7, fish: 5.5, rise: 10, stay: 16, swing: 0.2, beats: 2.04, drift: 0.6, cut: 0.6, size: 0.78, hook: 1.47, arm: 1.09, open: 0.42 };
+const COLOR_CRANE = { cap: '#c9705f', arm: '#ead9bd' };
+const STAND_IN_POSE = { head: [0, -0.20, 1.02, 0.22, 0, 0.12], feet: [[0.42, -0.92, 0.66, 1.3], [0.52, -0.92, -0.30, 1.3]] };   // アームに抱えられ、脚をだらりと垂らす（POSES と同じ形）
 const STAND_IN_LAMP = 15;          // 代役の羊を月のように照らす灯りの、手前への距離。近いほど明るい
-const COTTON = { count: 9, life: 4.5, spread: 2.2, rise: 3.4, size: 0.55 };   // 落ちた所から上がる綿ぼこり。数、続く秒数、左右への広がり、上がる高さ、大きさ（月の半径に対する比）
+const COTTON = { count: 9, life: 4.2, spread: 2.2, rise: 3.4, size: 0.55 };   // 落ちた所から上がる綿ぼこり。数、続く秒数、左右への広がり、上がる高さ、大きさ（月の半径に対する比）
 
 const STARS = 0.34;                // 夜空の星の多さ（空の上の端で、升目に星が出る割合。0〜1）
 const TWINKLE_LOOP = 120;         // 星のまたたきがひと回りする秒数。1 つの星は、この間に 12〜40 回（3〜10 秒ごと）またたく
@@ -630,7 +631,9 @@ const uniforms = {
 const feltMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: 0 } }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT });
 const shellMaterial = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uShells: { value: SHELLS } }, defines: { SHELL: 1 }, vertexShader: FELT_VERTEX, fragmentShader: FELT_FRAGMENT, transparent: true, depthWrite: false });
 
-// 1 つごとの値（位置・向き・種）を持つ形にする。repeat は 1 つを何回続けて描くか（毛の層の枚数）
+// 1 つごとの値（位置・向き・種）の入れ物。n 個ぶん
+const blank = (n) => ({ iPos: new Float32Array(n * 4), iQuat: new Float32Array(n * 4), iSeed: new Float32Array(n * 4) });
+// 1 つごとの値を持つ形にする。repeat は 1 つを何回続けて描くか（毛の層の枚数）
 function addInstanced(g, sets, repeat, material) {
   const q = new THREE.InstancedBufferGeometry();
   q.setIndex(g.index);
@@ -1136,7 +1139,7 @@ function buildSeat(kind, variant) {
       }
     }
     for (let i = 0; i < 6; i++) b.add(ball(4), { ...hair, matrix: at(1.86 - i * 0.2 - (i > 3 ? 0.06 : 0), 2.12 - i * 0.29, 0, 0.27 + 0.02 * (i % 2)) });   // たてがみ
-    b.add(sweep([[-1.6, 0.35], [-2.1, 0.3], [-2.35, -0.3], [-2.3, -1.03]].map(([x, y]) => new THREE.Vector3(x, y, 0)), (t) => (0.16 + 0.2 * Math.sin(t * 2.6)) * Math.sqrt(1 - THREE.MathUtils.clamp((t - 0.84) / 0.16, 0, 1) ** 2), 32, 10), { ...hair, sway: 0.2 });   // しっぽ。先は丸く閉じる
+    b.add(sweep([[-1.6, 0.35], [-2.1, 0.3], [-2.35, -0.3], [-2.3, -1.03]].map(([x, y]) => new THREE.Vector3(x, y, 0)), (t) => (0.16 + 0.2 * Math.sin(t * 2.6)) * Math.sqrt(1 - clamp((t - 0.84) / 0.16, 0, 1) ** 2), 32, 10), { ...hair, sway: 0.2 });   // しっぽ。先は丸く閉じる
     // 鞍の布
     const saddle = sheet(14, 22, (u, v) => { const a = (v - 0.5) * 3.3, x = (u - 0.5) * 1.9, k = Math.sqrt(Math.max(0.1, 1 - (x / 1.75) ** 2)) * 1.05 + 0.03; return [x, Math.cos(a) * 0.92 * k, Math.sin(a) * 0.88 * k]; });
     b.add(saddle, { ...still, color: cloth });
@@ -1164,7 +1167,7 @@ const carouselSets = single(), carouselSeatSets = carouselSeats.map(single);
 const carouselMeshes = [addSingle(buildCarousel(), carouselSets), addSingle(buildCarouselPom(), carouselSets), addSingle(buildCarouselPom(), carouselSets, shellMaterial, SHELLS)];
 const carouselSeatMeshes = carouselSeatSets.map((sets, i) => addSingle(buildSeat(carouselSeats[i].kind, Math.floor(i / SEAT_KINDS.length)), sets));
 // 座席を下から支える棒。座席と一緒に上下し、下の端は台の中に隠れる
-const poleSets = { iPos: new Float32Array(carouselSeats.length * 4), iQuat: new Float32Array(carouselSeats.length * 4), iSeed: new Float32Array(carouselSeats.length * 4) };
+const poleSets = blank(carouselSeats.length);
 const poles = (() => {
   const b = new Builder(), length = CAROUSEL.seatY + CAROUSEL.bob - CAROUSEL.thick + 0.3;
   b.add(smooth(new THREE.CylinderGeometry(0.17, 0.17, length, 12, 10).translate(0, -length / 2, 0)), { breath: 0, ground: false, color: COLOR_CAROUSEL.pole });
@@ -1482,7 +1485,7 @@ function seatPosition(seat, side, turn) {
 // ---- 羊の群れ ----
 // 姿勢ごとに、表面を 1 回、毛の層を 1 回で全頭を描く
 const herds = POSES.map((pose) => {
-  const sets = { iPos: new Float32Array(MAX_SHEEP * 4), iQuat: new Float32Array(MAX_SHEEP * 4), iSeed: new Float32Array(MAX_SHEEP * 4) };
+  const sets = blank(MAX_SHEEP);
   return { sets, meshes: [addInstanced(buildSheep(pose), sets, 1, feltMaterial), addInstanced(buildSheep(pose, true), sets, SHELLS, shellMaterial)] };
 });
 // 羊の番号ごとに、席か地面かを決める。まず席に 1 頭ずつ、次に地面、にぎわってから席に 2 頭目を乗せる
@@ -1608,37 +1611,39 @@ function updateBubbles(dt) {
 }
 
 // ---- 隠し要素（月の代役） ----
-// 月の糸が切れて丘の向こうへ落ち、間違えて釣り上げられた眠る羊が、しばらく月の代わりを務める。
+// 月の糸が切れて丘の向こうへ落ち、間違えてクレーンゲームのアームにつかまれた眠る羊が、しばらく月の代わりを務める。
 // 物は最初に現れるときに作る（three.js が Math.random を引き、ふだんの絵が変わるため）
 const standInRandom = sideRandom();
 let standIn = null;             // 出ていれば { t（始めてからの秒数）, from（糸が切れたときの月の位置と揺れの角度） }。いなければ null
 let standInWait = randomInterval(STAND_IN.interval, standInRandom);   // 次に現れるまでの秒数
-let standInParts = null;
+let standInParts = null;        // 描く物と uniform（createStandIn で作る）
 // 場面の始まる時刻（秒）。end は、代役を引き上げ始める時刻
 const standInAt = (() => {
   let t = 0;
-  return Object.fromEntries(['sway', 'fall', 'empty', 'fish', 'tug', 'rise', 'stay', 'end'].map((name) => { const from = t; t += STAND_IN[name] ?? 0; return [name, from]; }));
+  return Object.fromEntries(['sway', 'fall', 'empty', 'fish', 'rise', 'stay', 'end'].map((name) => { const from = t; t += STAND_IN[name] ?? 0; return [name, from]; }));
 })();
 const ease = (from, to, x) => THREE.MathUtils.smoothstep(x, from, to);
 function createStandIn() {
   const push = { uPush: { value: 1 } }, lamp = { uLamp: { value: new THREE.Vector3() } };
   const pushed = (material, more) => { const m = material.clone(); m.uniforms = { ...material.uniforms, ...push, ...more }; m.defines = { ...material.defines, PUSH: 1 }; return m; };
-  const felt = pushed(feltMaterial), thread = { breath: 0, ground: false, color: COLOR_MOON.string, glow: 0.6 };
+  const felt = pushed(feltMaterial), thread = { breath: 0, ground: false, color: COLOR_MOON.string, glow: 0.6 }, toy = { breath: 0, ground: false, glow: 0.45 };
   const make = (build, n = 1) => {
     const b = new Builder(); build(b);
-    const sets = { iPos: new Float32Array(n * 4), iQuat: new Float32Array(n * 4), iSeed: new Float32Array(n * 4).fill(0) }, o = addSingle(b.build(), sets, felt);
+    const sets = blank(n), o = addSingle(b.build(), sets, felt);
     o.q.instanceCount = n;
     return { sets, meshes: [o] };
   };
   const line = (length) => smooth(new THREE.CylinderGeometry(0.018, 0.018, length, 6, 1).translate(0, length / 2, 0));
-  const sheepSets = single();
-  sheepSets.iSeed.fill(0);
+  const sheepSets = blank(1);
   return {
     felt, push: push.uPush, lamp: lamp.uLamp,
-    cord: make((b) => b.add(line(40), thread)),             // 空に残る糸と、釣り糸。下の端が原点で、上の端は画面の外
+    cord: make((b) => b.add(line(40), thread)),             // 空に残る糸と、アームを吊る糸。下の端が原点で、上の端は画面の外
     stub: make((b) => b.add(line(STAND_IN.cut), thread)),   // 月に残る糸
     fray: make((b) => { for (const [length, lean] of [[1, 0.1], [0.7, -0.28], [0.55, 0.34]]) b.add(smooth(new THREE.CylinderGeometry(0.004, 0.01, 0.17, 4, 1).translate(0, 0.075, 0)), { ...thread, matrix: at(0, 0, 0, 1, length, 1, 0, 0, lean) }); }, 2),   // ほつれた糸の先（空の側と、月の側）
     cotton: make((b) => b.add(puff(3, 16, 0.78, 0.4, 11), { breath: 0, ground: false, color: COLOR.wool, glow: 0.3 }), COTTON.count),
+    // 糸の先の、クレーンゲームのアーム。crane: 糸を付ける本体と、手前のボタン、claw: 左右の腕（1 つを裏返して使う）
+    crane: make((b) => { b.add(ball(3), { ...toy, color: COLOR_CRANE.cap, matrix: at(0, -0.2, 0, 0.36, 0.24, 0.3) }); b.add(ball(2), { ...toy, color: COLOR_CRANE.arm, matrix: at(0, -0.2, 0.26, 0.1) }); }),
+    claw: make((b) => b.add(sweep([[0.1, -0.2], [0.6, -0.32], [0.97, -0.72], [0.98, -1.12], [0.66, -1.42]].map(([x, y]) => new THREE.Vector3(x, y, 0)), (t) => 0.1 - 0.035 * t, 32, 12), { ...toy, color: COLOR_CRANE.arm }), 2),
     sheep: { sets: sheepSets, meshes: [addSingle(buildSheep(STAND_IN_POSE), sheepSets, pushed(feltMaterial, lamp)), addSingle(buildSheep(STAND_IN_POSE, true), sheepSets, pushed(shellMaterial, lamp), SHELLS)] },
   };
 }
@@ -1651,7 +1656,7 @@ function startStandIn() {
   standInWait = randomInterval(STAND_IN.interval, standInRandom);
 }
 function showStandIn(...names) {
-  for (const name of ['cord', 'stub', 'fray', 'cotton', 'sheep']) for (const { mesh } of standInParts[name].meshes) mesh.visible = names.includes(name);
+  for (const name of ['cord', 'stub', 'fray', 'cotton', 'sheep', 'crane', 'claw']) for (const { mesh } of standInParts[name].meshes) mesh.visible = names.includes(name);
 }
 // 落ちた月を、奥へ送り、糸を描かない姿にする（fallen が false なら元に戻す）
 function setMoonFallen(fallen) {
@@ -1668,6 +1673,16 @@ function endStandIn() {
 // 画面の左右の位置 x での、丘の縁の高さ（画面の下が 0・上が 1）
 const ridgePoint = new THREE.Vector3();
 const ridgeAt = (x) => Math.max(...hills.map(({ userData: { top, z } }) => { const w = x * (camera.position.z - z) * VIEW_SLOPE * 2; return ridgePoint.set(w, top(w), z).project(camera).y * 0.5 + 0.5; }));
+// 糸が切れたときの揺れの速さ（1 秒の角度）と、その勢いで s 秒後までに進む角度
+const fallSpin = -moonSide * STAND_IN.swing * TAU * STAND_IN.beats / STAND_IN.sway;
+const fallTurn = (s) => fallSpin * STAND_IN.drift * (1 - Math.exp(-s / STAND_IN.drift));
+// 糸が切れてから s 秒後の、落ちる月の左右の位置
+const fallX = (s) => standIn.from.x + fallTurn(s) * ((MOON.string + moons[moonIndex].hang.y) * moonRadius);
+// 月（中心 x・y、傾き a）に留めた糸の上の、月の縁から up（月の半径に対する比）離れた所
+function onMoonString({ x, y, a }, up) {
+  const { x: hx, y: hy } = moons[moonIndex].hang, c = Math.cos(a), d = Math.sin(a);
+  return [x + (hx * c - (hy + up) * d) * moonRadius, y + (hx * d + (hy + up) * c) * moonRadius];
+}
 // 月を動かしている間は true を返す（ふだんの掛け替えは止める）
 function updateStandIn(dt) {
   if (!standIn) {
@@ -1676,73 +1691,68 @@ function updateStandIn(dt) {
     return false;
   }
   if (standIn.t === 0 && (moonClock < 0 || moonClock > moonStay)) return false;   // 掛け替えの途中なら、下ろし終えるまで待つ
-  const t = standIn.t += dt, at = standInAt, S = STAND_IN, P = standInParts, r = moonRadius, m = uniforms.uMoon.value;
-  if (t > at.end + MOON_CHANGE.up) { endStandIn(); moonClock = -MOON_CHANGE.down; moonStay = nextMoonStay(); return false; }
-  P.push.value = (camera.position.z - HILLS[0].z + 12) / MOON.depth;
-  const { hang: { x: hx, y: hy }, phase: [, , glow = 1] } = moons[moonIndex];
-  const cord = (x, y, a) => hangAt(P.cord.sets, 0, x, y, r, a), shown = ['cord'];
-  const landX = standIn.from?.x ?? moonPlace.x, ridge = ridgeAt(landX);
-
-  if (t < at.fall) {
-    // 揺れが少しずつ大きくなり、糸がほつれる。揺れの端で切れるように、速さを決める
-    const a = moonSway() + S.swing * (t / S.sway) ** 1.5 * Math.sin(t / S.sway * TAU * 2.25);
-    hangMoon(0, a);
-    standIn.from = { x: m.x, y: m.y, a };
-  }
-  const { from } = standIn, sin = Math.sin(from.a), cos = Math.cos(from.a);
-  const cutX = from.x + (hx * cos - (hy + S.cut) * sin) * r, cutY = from.y + (hx * sin + (hy + S.cut) * cos) * r;   // 糸の切れる所
-  if (t < at.fall) {
-    const open = ease(S.sway * 0.35, S.sway, t) * r;
-    hangAt(P.fray.sets, 0, cutX, cutY, open, from.a); hangAt(P.fray.sets, 1, cutX, cutY, open, from.a + Math.PI);
-    shown[0] = 'fray';
-  } else if (t < at.fish) {
-    // 空に残った糸は、揺れが収まるころ、上へ引き上げられる
-    const s = t - at.fall, a = from.a * Math.exp(-s / 1.6) * Math.cos(s * 2.6), L = (MOON.string - S.cut) * r, lift = ease(3, 6.5, s) * 0.5;
-    const x = cutX + (Math.sin(a) - sin) * L, y = cutY + (cos - Math.cos(a)) * L + lift;
-    cord(x, y, a);
-    hangAt(P.fray.sets, 0, x, y, r, a + Math.PI);
-    shown.push('fray');
-    // 月は、まっすぐ下へ落ちる。動き出しをゆるめ、途中からは速さを増やさず、軽く見せる。傾きは、落ちながら収まる
-    const u = Math.min(1, s / S.fall), fall = (u + (Math.exp(-3 * u) - 1) / 3) / (1 + (Math.exp(-3) - 1) / 3);
-    const cx = landX, cy = THREE.MathUtils.lerp(from.y, ridge - r * 1.5, fall), tilt = from.a * (1 - ease(0, 1, u)), c = Math.cos(tilt), d = Math.sin(tilt);
-    setMoonFallen(true);
-    const o = MOON.string + hy;   // 月の中心から、形の原点（ふだんの糸の上の端）までの高さ
-    hangAt(moonSets, 0, cx + (hx * c - o * d) * r, cy + (hx * d + o * c) * r, r, tilt);
-    const { q } = moonLook(moons[moonIndex]);
-    q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
-    const topX = cx + (hx * c - hy * d) * r, topY = cy + (hx * d + hy * c) * r;
-    hangAt(P.stub.sets, 0, topX, topY, r, tilt); hangAt(P.fray.sets, 1, topX - d * S.cut * r, topY + c * S.cut * r, r, tilt);
-    shown.push('stub');
-    m.set(cx, u < 1 ? cy : 9, r, moonTilt + tilt);   // 落ちたあとは、影と明るさを画面の外へ出す
-    uniforms.uPhase.value.z = glow * (1 - ease(0.8, 1, u));
-    // 落ちた所から、綿ぼこりが上がる
-    const puffed = (s - S.fall * 0.93) / COTTON.life;
-    if (puffed > 0 && puffed < 1) {
-      for (let i = 0; i < COTTON.count; i++) {
-        const side = (i + 0.5) / COTTON.count * 2 - 1, up = (1 - (1 - puffed) ** 3) * (0.6 + 0.4 * Math.sin(i * 2.4)) * (1 - 0.4 * side * side), size = COTTON.size * (0.7 + 0.3 * Math.sin(i * 4.1)) * Math.sin(Math.PI * puffed ** 0.6);
-        hangAt(P.cotton.sets, i, landX + side * COTTON.spread * (0.4 + 0.6 * ease(0, 1, puffed)) * r, ridge + (up * COTTON.rise - 0.4) * r, size * r, i);
-      }
-      shown.push('cotton');
-    }
-  } else {
-    // 糸が下りてきて羊を釣り上げる。手応えを確かめる間は、2 回だけ、羊の頭が丘からのぞく
-    const size = S.size * r, low = ridge - size * 2.3, rise = ease(at.rise, at.stay, t), out = clamp((t - at.end) / MOON_CHANGE.up, 0, 1) ** 2;
-    const tug = t < at.rise ? Math.max(0, Math.sin((t - at.tug) / S.tug * TAU * 2)) ** 2 * (t > at.tug ? 1 : 0) : 0;
-    const x = THREE.MathUtils.lerp(landX, moonPlace.x, ease(0.35, 1, rise)), y = THREE.MathUtils.lerp(low + tug * size * 3, moonPlace.y, rise) + out * (MOON.lift + 0.06);
-    const down = 1 - ease(at.fish, at.tug, t), a = 0.05 * Math.sin((t - at.rise) * 1.3) * ease(at.rise, at.rise + 3, t) + tug * 0.02 * Math.sin(t * 9);
-    const L = S.hook * size;
-    cord(x - Math.sin(a) * L, y + Math.cos(a) * L + down * (1.1 - low), a);
-    hangAt(P.sheep.sets, 0, x, y, size, a, -moonSide * 0.3 + 0.25 * Math.sin((t - at.rise) * 0.55));
-    P.lamp.value.copy(moonPoint).lerp(camera.position, STAND_IN_LAMP / MOON.depth); P.lamp.value.y += 5;
-    if (t > at.tug) shown.push('sheep');
-    // 夜空の影と明るさは、満月と同じ丸にする
-    m.set(x, t > at.rise ? y : 9, size, 0);
-    uniforms.uPhase.value.set(0, -1, ease(0.1, 0.8, rise));
-  }
+  const t = standIn.t += dt, { fall, empty, fish, end } = standInAt;
+  if (t > end + MOON_CHANGE.up) { endStandIn(); moonClock = -MOON_CHANGE.down; moonStay = nextMoonStay(); return false; }
+  standInParts.push.value = (camera.position.z - HILLS[0].z + 12) / MOON.depth;
+  const shown = t < fall ? loosenMoon(t) : t < fish ? dropMoon(t - fall) : liftSheep(t);   // 場面ごとに物を置き、見せる物の名前を受け取る
   showStandIn(...shown);
-  moonLook(moons[moonIndex]).mesh.visible = t < at.empty;
-  for (const name of shown) for (const { q } of P[name].meshes) q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
+  moonLook(moons[moonIndex]).mesh.visible = t < empty;
+  for (const name of shown) for (const { q } of standInParts[name].meshes) q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
   return true;
+}
+// 月の揺れが少しずつ大きくなり、糸がほつれる
+function loosenMoon(t) {
+  const { sway, swing, beats, cut } = STAND_IN, { sets } = standInParts.fray, m = uniforms.uMoon.value;
+  const a = moonSway() - moonSide * swing * (t / sway) ** 1.5 * Math.sin(t / sway * TAU * beats);
+  hangMoon(0, a);
+  standIn.from = { x: m.x, y: m.y, a };
+  const [x, y] = onMoonString(standIn.from, cut), open = ease(sway * 0.35, sway, t) * moonRadius;
+  hangAt(sets, 0, x, y, open, a); hangAt(sets, 1, x, y, open, a + Math.PI);
+  return ['fray'];
+}
+// 月が落ち、綿ぼこりが上がる。空に残った糸は引き上げられる。s: 糸が切れてからの秒数
+function dropMoon(s) {
+  const { fall, cut } = STAND_IN, { cord, stub, fray, cotton } = standInParts, { from } = standIn, r = moonRadius, m = uniforms.uMoon.value, shown = ['cord', 'fray', 'stub'];
+  // 空に残った糸は、揺れが収まるころ、上へ引き上げられる
+  const a = Math.exp(-s / 1.6) * (from.a * Math.cos(s * 2.6) + fallSpin / 2.6 * Math.sin(s * 2.6)), length = (MOON.string - cut) * r, [cutX, cutY] = onMoonString(from, cut);
+  const x = cutX + (Math.sin(a) - Math.sin(from.a)) * length, y = cutY + (Math.cos(from.a) - Math.cos(a)) * length + ease(3, 6.5, s) * 0.5;
+  hangAt(cord.sets, 0, x, y, r, a); hangAt(fray.sets, 0, x, y, r, a + Math.PI);
+  // 月は、揺れの勢いで内側へわずかに流れ、少し傾きながら落ちる。動き出しをゆるめ、途中からは速さを増やさず、軽く見せる
+  const landX = fallX(fall), ridge = ridgeAt(landX), u = Math.min(1, s / fall), sunk = (u + (Math.exp(-3 * u) - 1) / 3) / (1 + (Math.exp(-3) - 1) / 3);
+  const moon = { x: fallX(s), y: THREE.MathUtils.lerp(from.y, ridge - r * 1.5, sunk), a: from.a + fallTurn(s) }, { q } = moonLook(moons[moonIndex]);
+  setMoonFallen(true);
+  hangAt(moonSets, 0, ...onMoonString(moon, MOON.string), r, moon.a);   // 形の原点は、ふだんの糸の上の端
+  q.attributes.iPos.needsUpdate = q.attributes.iQuat.needsUpdate = true;
+  hangAt(stub.sets, 0, ...onMoonString(moon, 0), r, moon.a); hangAt(fray.sets, 1, ...onMoonString(moon, cut), r, moon.a);
+  m.set(moon.x, u < 1 ? moon.y : 9, r, moonTilt + moon.a);   // 落ちたあとは、影と明るさを画面の外へ出す
+  uniforms.uPhase.value.z = (moons[moonIndex].phase[2] ?? 1) * (1 - ease(0.8, 1, u));
+  // 落ちた所から、綿ぼこりが上がる
+  const puffed = (s - fall * 0.93) / COTTON.life;
+  if (puffed > 0 && puffed < 1) {
+    for (let i = 0; i < COTTON.count; i++) {
+      const side = (i + 0.5) / COTTON.count * 2 - 1, up = (1 - (1 - puffed) ** 3) * (0.6 + 0.4 * Math.sin(i * 2.4)) * (1 - 0.4 * side * side), size = COTTON.size * (0.7 + 0.3 * Math.sin(i * 4.1)) * Math.sin(Math.PI * puffed ** 0.6);
+      hangAt(cotton.sets, i, landX + side * COTTON.spread * (0.4 + 0.6 * ease(0, 1, puffed)) * r, ridge + (up * COTTON.rise - 0.4) * r, size * r, i);
+    }
+    shown.push('cotton');
+  }
+  return shown;
+}
+// 糸の先のアームが、開いて下り、丘の向こうで閉じて、羊を抱えて上がる。代役を務めたら、羊ごと画面の上へ引き上げられる
+function liftSheep(t) {
+  const { cord, crane, claw, sheep: doll, lamp } = standInParts, { fish, rise, stay, end } = standInAt;
+  const size = STAND_IN.size * moonRadius, length = STAND_IN.hook * size, arm = STAND_IN.arm * size, landX = fallX(STAND_IN.fall), low = ridgeAt(landX) - size * 2 - length;   // low: 丘の向こうで、羊をつかむ高さ
+  const risen = ease(rise, stay, t), out = clamp((t - end) / MOON_CHANGE.up, 0, 1) ** 2, high = 1 - ease(fish, rise, t);   // high: アームが下りきるまでの残り（1〜0）
+  const x = THREE.MathUtils.lerp(landX, moonPlace.x, ease(0.35, 1, risen)), y = THREE.MathUtils.lerp(low, moonPlace.y, risen) + out * (MOON.lift + 0.06);   // アームの分だけ、月より余計に引き上げる
+  const a = 0.05 * Math.sin((t - rise) * 1.3) * ease(rise, rise + 3, t) + 0.03 * Math.sin(t * 1.9) * high, turn = -moonSide * 0.3 + 0.25 * Math.sin((t - rise) * 0.55);
+  const topX = x - Math.sin(a) * length, topY = y + Math.cos(a) * length + high * (1.15 - low), open = STAND_IN.open * (1 - ease(rise - 0.5, rise + 0.6, t));
+  hangAt(cord.sets, 0, topX, topY, moonRadius, a); hangAt(crane.sets, 0, topX, topY, arm, a, turn * 0.6);
+  hangAt(claw.sets, 0, topX, topY, arm, a + open, 0); hangAt(claw.sets, 1, topX, topY, arm, a - open, Math.PI);
+  hangAt(doll.sets, 0, x, y, size, a, turn);
+  lamp.value.copy(moonPoint).lerp(camera.position, STAND_IN_LAMP / MOON.depth); lamp.value.y += 5;   // moonPoint は、直前の hangAt で置いた羊の位置
+  // 夜空の影と明るさは、満月と同じ丸にする
+  uniforms.uMoon.value.set(x, t > rise ? y : 9, size, 0);
+  uniforms.uPhase.value.set(0, -1, ease(0.1, 0.8, risen));
+  return ['cord', 'crane', 'claw', ...(t > rise ? ['sheep'] : [])];
 }
 
 // ---- カメラ ----
@@ -1774,6 +1784,7 @@ function updateWind(dt) {
 // 遊具を替える。月と、強度（羊の数）はそのまま続ける
 const sceneNameEl = document.getElementById('scene-name');
 function setScene(index) {
+  endStandIn();   // 新月はシーンごとに別の物なので、替える前に、落ちた月を元に戻す
   sceneIndex = (index + SCENES.length) % SCENES.length;
   const s = SCENES[sceneIndex];
   uniforms.uSkyTop.value.set(s.sky[0]); uniforms.uSkyLow.value.set(s.sky[1]); uniforms.uHaze.value.set(s.haze); uniforms.uGlow.value.set(s.glow);
@@ -1787,7 +1798,6 @@ function setScene(index) {
   shadows.setMatrixAt(TREES.length, at(0, 0.12, -ride.shadow[2], ride.shadow[0], 1, ride.shadow[1]));   // 足元の影
   wheelAngle = rand(0, TAU / WHEEL.cars); carouselAngle = rand(0, TAU); bobPhase = 0; swing = 0; signPhase = 0; trainHead = rand(0, course.length); farAngle = rand(0, TAU); farHead = rand(0, course.length);
   placeSeed = randInt(1e9);
-  endStandIn();
   placeCamera();
   sheep.forEach((o, i) => { o.grow = i < count ? 1 : 0; });   // 明けたときには、もう眠っている
   sceneNameEl.textContent = s.name;
