@@ -45,12 +45,12 @@ const MIRROR_BACK = 200;           // 映り込みの奥行きを下げる量。
 const TRAY_ROUND = 2.5;            // 底の縁を丸くすぼめる量
 const MARGIN = { side: 14, top: 78, bottom: REFLECTION.depth };   // 盆の絵のまわりの余白（ドット。top は (0, 0, 0) の映る点から上。木の高さと、飛ぶ物の分。bottom は映り込みの分）
 const TRAY_CENTER_Y = 4;           // 画面の中央に置く点（(0, 0, 0) の映る点から下へのドット。木を含めた絵の真ん中）
-// 主役の前後の月の盆。主役に近い順に、1 か月隣と 2 か月隣
-// dot: ドットの大きさの、主役に対する割合（画素の整数に丸める）、x: 中心の位置（画面の中央 0..端 1）、rise: 主役より上げる量（その盆のドット）、fade: 色を背景へ寄せる割合
-const SIDES = [{ dot: 0.6, x: 0.5, rise: 16, fade: 0.4 }, { dot: 0.4, x: 0.82, rise: 46, fade: 0.6 }];
-const TRAY_HALF = { clear: 50, full: 55 };   // 盆の半分の幅（その盆のドット）。clear: 隣の盆と重ねないために空けておく幅、full: はみ出す枝まで含めた幅
-// 1 か月隣が横に収まらない画面（縦置き）では、それだけを左右の端で見切れさせる。inset: 盆の中心を端からどれだけ内側に置くか（その盆のドット）、rise: 縦が横より長い分に掛けて、さらに上げる割合
-const TALL = { inset: 20, rise: 0.15 };
+const TRAY_FOOT = TRAY.c - TRAY_BOTTOM - TRAY_CENTER_Y;   // 画面の中央に置く点から、盆の底の中心まで（ドット）
+// 盆の輪。12 個を円周に等間隔に並べ、主役をいちばん手前にする。画面では、横長の平たい楕円にする（盆と同じ角度から見た正円だと、奥の盆が高く上がり、並びの高低差が目立つ）
+// wide: 楕円の横の半径（画面の幅の半分に対する割合。幅が足りず盆どうしが重なる画面では、重ならない所まで広げる）、tall: 縦の半径（画面の高さに対する割合）、clear: 隣の盆と重ねないために空けておく、盆の半分の幅（その盆のドット。回る途中でも縁が触れないよう、盆より広くする）
+const RING = { wide: 1, tall: 0.2, clear: 53 };
+// 主役からの月の差（0..3）ごとの見え方。dot: ドットの大きさの、主役に対する割合（画素の整数に丸める）、fade: 色を背景へ寄せる割合（1 で見えなくなる）
+const DISTANCE = [{ dot: 1, fade: 0 }, { dot: 0.6, fade: 0.4 }, { dot: 0.4, fade: 0.6 }, { dot: 0.4, fade: 1 }];
 
 // 月の流れ（秒）
 const MONTH_TIME = 30;             // 1 か月の長さ（次の月へ移る時間を含む。速さ 1 倍で）
@@ -2069,22 +2069,16 @@ function setMonth(index) {
 }
 
 // ---- 輪 ----
-// 主役から月の差 u（小数は移る途中）の盆の、中心の位置（画面の中央からの画素）・1 ドットの大きさ（画素）・淡さ。止まっている間（u が整数）は、位置も大きさも整数にする
+// 主役から月の差 u（小数は移る途中）の盆の、中心の位置（画面の中央からの画素）・1 ドットの大きさ（画素）・淡さ。盆の底を円周に沿わせ、大きさと淡さは円の奥行きに合わせて変える
 function slotAt(u) {
-  const half = Math.floor(screenSize.x / 2), side = Math.sign(u), stops = [{ x: 0, y: 0, dot: dotScale, fade: 0 }];
-  for (const { dot, x, rise, fade } of SIDES) {
-    const d = Math.max(1, Math.round(dotScale * dot)), prev = stops.at(-1);
-    const min = prev.x + TRAY_HALF.clear * (prev.dot + d);   // 内側の盆と重ならない、いちばん近い位置
-    const tall = stops.length === 1 && min + TRAY_HALF.full * d > half;
-    stops.push({ x: Math.round(Math.max(min, tall ? half - TALL.inset * d : half * x)), y: -Math.round(d * rise + (tall ? Math.max(0, screenSize.y - screenSize.x) * TALL.rise : 0)), dot: d, fade });
-    if (tall) break;
-  }
-  // その外は、画面の外で待つ
-  const last = stops.at(-1), out = Math.max(half, last.x) + TRAY_HALF.full * last.dot * 1.2;
-  while (stops.length < 5) stops.push({ ...last, x: out });
-  const a = Math.abs(u), k = Math.min(3, Math.floor(a)), t = a - k, p = stops[k], q = stops[k + 1];
-  const mix = (key) => p[key] + (q[key] - p[key]) * t;
-  return { x: side * mix('x'), y: mix('y'), dot: mix('dot'), fade: mix('fade') };
+  const angle = (n) => TAU * n / MONTHS.length, depth = (n) => 1 - Math.cos(angle(n));   // depth: 円のいちばん手前から奥へ（半径 1 の円で）
+  const dots = DISTANCE.map((d) => Math.max(1, Math.round(dotScale * d.dot)));
+  const room = (n) => RING.clear * (dots[n] + dots[n + 1]) / (Math.sin(angle(n + 1)) - Math.sin(angle(n)));   // n と n + 1 か月隣の盆が重ならない半径
+  const rx = Math.max(screenSize.x / 2 * RING.wide, room(0), room(1)), ry = screenSize.y * RING.tall;
+  const a = Math.abs(u), k = Math.min(DISTANCE.length - 2, Math.floor(a)), t = (depth(a) - depth(k)) / (depth(k + 1) - depth(k));
+  const mix = (p, q) => p + (q - p) * t, dot = mix(dots[k], dots[k + 1]);
+  const snap = Number.isInteger(u) ? Math.round : (v) => v;   // 止まっている間は、位置も画素の整数にする
+  return { x: snap(rx * Math.sin(angle(u))), y: snap(TRAY_FOOT * (dotScale - dot) - ry * depth(a)), dot, fade: mix(DISTANCE[k].fade, DISTANCE[k + 1].fade) };
 }
 // 盆を輪の位置に置く。shift: 輪の回った量（月。0..1）
 function placeTrays(shift) {
