@@ -1,0 +1,2143 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Turning Seasons</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <span class="pc-only">Space: 次の月 / F・ダブルクリック: 全画面 / ↑↓: 季節の速さ</span>
+  <span class="touch-only">左右スワイプ: 次の月 / 上下スワイプ: 季節の速さ</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// 共通の入力・UI と小さな関数（common.js）
+const { TAU, clamp, seededRandom, IS_TOUCH, logPosition, setupControls } = Common;
+
+// ---- 設定 ----
+// 長さの単位は、世界ではボクセル、画面ではドット（拡大する前の 1 画素）。
+// 図法: 盆の上の点 (x, y, z) は、画面の (x - y, (x + y) / 2 - z) ドットに映る（x は右下、y は左下、z は上へ向かう）。視線は (1, 1, 1) の向き
+
+// 画面
+const MAX_PIXEL_RATIO = { pc: 2, touch: 3 };
+const MAX_FPS = 30;
+const SCREEN_DOTS = { w: 180, h: 216 };   // 画面に収めるドット数の目安（幅・高さのそれぞれでこれに最も近くなる整数倍のうち、小さいほうに拡大する。横長では高さ、縦長では幅で決まる）
+const BACKGROUND = 0x22323a;       // 背景の暗い青緑。盆の黒漆より少し明るくして、盆の輪郭を見せる
+const REFLECTION = { strength: 0.5, near: 6, depth: 50 };   // 盆の下の鏡面への映り込み。strength: 濃さの基準（0..1）、near: 盆のすぐ下の淡さが弱まっていく深さ、depth: 消えるまでの深さ（ドット）
+
+// 盆（円形。z は 0 が景色の地面の基準）
+const TRAY = { c: 28, r: 31.6 };   // 中心の x・y と半径
+const TRAY_MIN = Math.floor(TRAY.c - TRAY.r), TRAY_MAX = Math.ceil(TRAY.c + TRAY.r);   // 盆の収まる x・y の範囲
+const RIM = 3;                     // 縁の幅
+const RIM_TOP = 2;                 // 縁の上端の高さ
+const TRAY_BOTTOM = -7;            // 盆の底の高さ
+const MIRROR_Z = TRAY_BOTTOM + 3;  // 映り込みで上下を返す境の高さ。本来は盆の底だが、少し上げて、映る盆の側面を薄くし、景色を多く映す
+const MIRROR_BACK = 200;           // 映り込みの奥行きを下げる量。境を上げると本物の盆と重なるので、必ず後ろに回す
+const TRAY_ROUND = 2.5;            // 底の縁を丸くすぼめる量
+const MARGIN = { side: 14, top: 78, bottom: REFLECTION.depth };   // 盆の絵のまわりの余白（ドット。top は (0, 0, 0) の映る点から上。木の高さと、飛ぶ物の分。bottom は映り込みの分）
+const TRAY_CENTER_Y = 4;           // 画面の中央に置く点（(0, 0, 0) の映る点から下へのドット。木を含めた絵の真ん中）
+// 主役の前後の月の盆。主役に近い順に、1 か月隣と 2 か月隣
+// dot: ドットの大きさの、主役に対する割合（画素の整数に丸める）、x: 中心の位置（画面の中央 0..端 1）、rise: 主役より上げる量（その盆のドット）、fade: 色を背景へ寄せる割合
+const SIDES = [{ dot: 0.6, x: 0.5, rise: 16, fade: 0.4 }, { dot: 0.4, x: 0.82, rise: 46, fade: 0.6 }];
+const TRAY_HALF = { clear: 50, full: 55 };   // 盆の半分の幅（その盆のドット）。clear: 隣の盆と重ねないために空けておく幅、full: はみ出す枝まで含めた幅
+// 1 か月隣が横に収まらない画面（縦置き）では、それだけを左右の端で見切れさせる。inset: 盆の中心を端からどれだけ内側に置くか（その盆のドット）、rise: 縦が横より長い分に掛けて、さらに上げる割合
+const TALL = { inset: 20, rise: 0.15 };
+
+// 月の流れ（秒）
+const MONTH_TIME = 30;             // 1 か月の長さ（次の月へ移る時間を含む。速さ 1 倍で）
+const TURN_TIME = { auto: 4, min: 2 };   // 次の月へ移る時間。auto: 速さ 1 倍以下、min: 速くしたときの下限と、操作で進めるとき
+const RING_SPAN = [0.14, 0.86];    // 移る時間のうち、輪が回っている間（割合）
+
+// 光
+const SUN = [-0.6, 0.12, 1];       // 日の向き（z を 1 にした向き。画面の左上から差す）
+const SHADOW_STEPS = 160;          // 影をたどる歩数（0.5 ボクセルずつ）
+const LEAF_LIGHT = [-0.45, 0.2, 0.87];   // 花や葉のかたまりの明暗を決める光の向き
+
+// 建物と石段の汚れと傷み（weather）。物ごとに、付け方・元の素材・替える素材・量・段のずれ（VAR_SHADE の番号。省くと元のまま）を並べる。どの建物も同じ古び方に見えないよう、場所と暮らしに合わせて組み合わせを変える。模様は並びの番号で決まるので、建物を足すときは最後に足す
+//   付け方 patch: まだら（苔・剥げ・色むら）、plank: 縦の板や柱ごと、rain: 上の端から垂れる、rise: 下の端から這い上がる。量は、patch と plank では割合（0..1）、rain と rise では最も長い所（ボクセル）
+const WEAR = {
+  jizo: [['patch', 'BARK', 'KAYA', 0.22, 1], ['rise', 'STONE', 'GRASS', 2, 1]],   // 木陰の苔
+  gate: [['patch', 'BARK', 'PINE', 0.25, 0], ['rise', 'WOOD', 'BARK', 7], ['rain', 'STONE', 'STONE', 4, 0]],   // 雨に濡れて苔むした屋根と、黒ずんだ柱の足もと
+  machiya: [['patch', 'KAWARA', 'KAWARA', 0.3, 2], ['plank', 'WOOD', 'BARK', 0.3], ['rain', 'STONE', 'STONE', 16, 2]],   // 日に焼けた瓦と、壁の雨だれ
+  hiraya: [['patch', 'KAWARA', 'KAWARA', 0.3, 2], ['rise', 'STONE', 'THATCH', 6]],   // 壁の裾の泥はね
+  tomyo: [['patch', 'STONE', 'KAYA', 0.18, 1], ['patch', 'STONE', 'ROCK', 0.2], ['plank', 'WOOD', 'BARK', 0.3], ['rain', 'ROCK', 'ROCK', 5, 2]],   // 潮風にさらされた年月。石垣と瓦の苔、褪せた板、生成りの壁の雨だれ
+  chaya: [['patch', 'THATCH', 'EARTH', 0.4, 1], ['patch', 'BARK', 'KAYA', 0.2, 1], ['plank', 'WOOD', 'BARK', 0.4]],   // 上塗りの剥げた土壁
+  pagoda: [['rain', 'STONE', 'ROCK', 6], ['patch', 'VERMILION', 'MOMIJI', 0.45]],   // 褪せた朱と、くすんだ白壁
+  yuya: [['rise', 'WOOD', 'BARK', 6], ['rain', 'STONE', 'ROCK', 9], ['patch', 'LACQUER', 'LACQUER', 0.34, 2]],   // 湯気で湿った板と、煤けた壁
+  chimney: [['rain', 'BARK', 'LACQUER', 16, 3]],   // 口から垂れる煤
+  yashiro: [['plank', 'WOOD', 'BARK', 0.2], ['rise', 'STONE', 'ROCK', 3]],   // 木の色の差。正月の晴れやかさを損なわないよう、鳥居とともにごく弱くする
+  torii: [['rise', 'VERMILION', 'BARK', 4], ['patch', 'VERMILION', 'MOMIJI', 0.22]],   // 雪解けに濡れて黒ずんだ足もとと、褪せた朱
+  teahouse: [['rise', 'EARTH', 'EARTH', 8, 1], ['rain', 'EARTH', 'THATCH', 5]],   // 雪の湿りを吸った土壁
+  // 石段（数字は月。3 月と 5 月は、地面と一緒に作る道）。段が見えなくなるほどは汚さない
+  steps4: [['plank', 'STONE', 'GRASS', 0.07], ['patch', 'STONE', 'ROCK', 0.3]],   // 所々の苔と、古い石
+  steps1: [['patch', 'STONE', 'ROCK', 0.24]],   // 掃き清めてあるので、石の色むらだけ
+  steps2: [['plank', 'STONE', 'ROCK', 0.16]],   // 雪に濡れた石
+  steps3: [['plank', 'STONE', 'GRASS', 0.05], ['patch', 'STONE', 'EARTH', 0.2]],   // 畑の土
+  steps5: [['plank', 'STONE', 'GRASS', 0.07]],   // 目地から伸びた草
+  steps6: [['plank', 'STONE', 'GRASS', 0.1], ['patch', 'STONE', 'PINE', 0.2]],   // 雨に育った苔
+  steps10: [['plank', 'STONE', 'KAYA', 0.07], ['patch', 'STONE', 'EARTH', 0.26]],   // 田の土
+  steps11: [['plank', 'STONE', 'GRASS', 0.1], ['patch', 'STONE', 'ROCK', 0.34]],   // 山の苔
+  steps12: [['plank', 'STONE', 'KAYA', 0.06], ['rise', 'STONE', 'ROCK', 2]],   // 湯気の湿り
+  stones: [['plank', 'ROCK', 'KAYA', 0.14, 1], ['patch', 'ROCK', 'ROCK', 0.4, 1]],   // 2 月の飛び石。冬枯れの苔と、濡れた石の濃淡
+};
+// 地面の凹凸と色むら（layGround）。月ごとに、付ける所の素材・付ける素材・割合（0..1）・まとまりの大きさ（ボクセル）・高さ（1: 1 段盛り上げる、0: 色だけ替える）・明るさの段のずれ（省くと元の塗り方のまま）を並べる。
+// 11 月の草は、面の向きによらず塗ってあり、盛り上げても陰影が出ないので、段のずれを必ず書く
+const GROUND = {
+  1: [['GRASS', 'KAYA', 0.42, 8, 0], ['STONE', 'ROCK', 0.3, 6, 0]],   // 冬枯れの芝の大きな色むらと、参道の石の色むら
+  2: [['YUKI', 'YUKI', 0.3, 3, 1]],   // 吹きだまり
+  3: [['GRASS', 'GRASS', 0.3, 2, 1], ['EARTH', 'EARTH', 0.35, 2, 0, 1]],   // 土手の草むらと、荷車のまわりの土の濃淡
+  4: [['GRASS', 'GRASS', 0.26, 2, 1], ['GRASS', 'EARTH', 0.15, 3, 0, 0]],   // 草むらと、踏まれて覗く土
+  5: [['GRASS', 'GRASS', 0.3, 1.5, 1]],   // あぜの草
+  6: [['STONE', 'PINE', 0.2, 2, 0], ['EARTH', 'EARTH', 0.35, 2, 0, 1]],   // 石畳の苔と、山門の前の砂の濃淡
+  7: [['STONE', 'ROCK', 0.3, 3, 0], ['STONE', 'PINE', 0.16, 1.5, 0]],   // 石畳の色むらと、目地の苔
+  8: [['GRASS', 'GRASS', 0.3, 2, 1], ['EARTH', 'ROCK', 0.2, 1.5, 1]],   // 坂の草むらと、浜の小石
+  9: [['KAYA', 'KAYA', 0.3, 2, 1], ['EARTH', 'EARTH', 0.34, 3, 0, 1]],   // 丘の草の株と、踏み固めた庭の土
+  10: [['KAYA', 'KAYA', 0.28, 2, 1], ['EARTH', 'EARTH', 0.35, 2, 0, 1]],   // 刈り跡の草と、土の道
+  11: [['GRASS', 'GRASS', 0.12, 2, 1, 0], ['EARTH', 'EARTH', 0.34, 2, 0, 1]],   // 苔の起伏と、踏まれた土の道
+  12: [['KAYA', 'KAYA', 0.26, 2, 1], ['EARTH', 'ROCK', 0.18, 1.5, 1]],   // 枯れ草と小石
+};
+
+// 風（枝の揺れ）
+const SWAY = { frames: 12, period: 7 };  // 枝の揺れのコマ数と、ひとめぐりの秒
+
+// 4 月: 桜の岩山と太鼓橋。奥の岩山の上から滝が中ほどの段へ落ち、橋の下を流れて、手前の池へもう一度落ちる
+const PEAK = { size: 24, top: 34 };      // 岩山（x・y が size より小さい所）と、その上面の高さ
+const TERRACE = { x1: 40, y1: 34, top: 16 };   // 中ほどの段の手前の端と、上面の高さ
+// 崖の右の面に沿って上る石段（上の段へ、中の段へ）。x0・x1: 幅、y: 上り口、z0・z1: 上り口と上り切る所の高さ
+const APRIL_STEPS = [{ x0: 24, x1: 29, y: 28, z0: TERRACE.top, z1: PEAK.top }, { x0: 40, x1: 45, y: 38, z0: 2, z1: TERRACE.top }];
+const RIVER = { x: 17, half: 6, z: -2, upper: 14, flow: 4 };   // 中ほどの段の流れの中心と半幅、池の水面と段の流れの水面の高さ（upper）、流れる速さ（ボクセル/秒）
+// 滝。x の範囲、落ちる面の y、水の落ちる先と落ち始めの高さ
+const FALLS = [{ x0: 13, x1: 21, y: PEAK.size, z0: RIVER.upper, z1: PEAK.top }, { x0: 12, x1: 22, y: TERRACE.y1, z0: RIVER.z, z1: RIVER.upper }];
+const FALL_SPEED = 26;                   // 滝の筋の落ちる速さ（ボクセル/秒）
+const BRIDGE = { x0: 7, x1: 28, y0: 26, y1: 32, rise: 6 };   // rise: 橋の反りの高さ
+// 木: 幹の根もと (x, y)、花や葉全体の中心 (cx, cy, cz) と半径 (rx, ry, rz)、小さなかたまりの半径 size と高さの割合 flat、幹の太さ、花や葉の素材 leaf（省くと桜）、明るさの加減 tone（段）、雪の割合 snow。
+// form: 樹形（HABITS の名前）、puffs: 枝先にまとめる木（松・柚子・杉）の、まとまり 1 つのかたまりの数
+const CHERRIES = [
+  { x: 8, y: 14, cx: 12, cy: 14, cz: 57, rx: 14.5, ry: 14, rz: 10.5, size: [1.6, 2.7], trunk: 3, seed: 11, flat: 0.5, form: 'sakura' },
+  { x: 51, y: 14, cx: 52, cy: 13, cz: 22, rx: 9.5, ry: 9.5, rz: 8, size: [1.2, 2], trunk: 1.6, seed: 23, flat: 0.5, form: 'sakura' },
+  { x: 3, y: 27, cx: 2, cy: 29, cz: 38, rx: 7.5, ry: 7.5, rz: 7, size: [1.1, 1.8], trunk: 1.6, seed: 37, flat: 0.5, form: 'sakura' },
+];
+const PETALS = { count: 100, period: 11, speed: 6, dots: 2, shade: 7 };   // 散る花びら（drawFalling）。period: 1 枚が繰り返す秒、speed: 落ちる速さ（ボクセル/秒）、dots: 1 枚のドット数、shade: 明るさの段
+const FLOATS = 26;                 // 池に浮かぶ花びらの数
+const DUCK = { period: 36, x: 20, y: 44.5, rx: 4, ry: 3.5 };   // 鴨。period: 池をひとめぐりする秒、x・y・rx・ry: めぐる楕円
+
+// 5 月: 棚田とこいのぼり。奥の高い段にこいのぼりの竿、手前へ、水を張った田が弧を描いて下りる
+// 段の境は、奥の点 (x, y) からの距離で決める。start: 段の始まる距離、z: 段の高さ（田の水面はこれより 1 低い）
+const FIELDS = { x: 4, y: 4, wobble: 4.5, start: [0, 22.5, 36, 49.5], z: [24, 17, 10, 3] };
+const FIELD_PATH = { angle: 0.4, half: 2.4 };   // 上の段へ登る石段の向き（奥の点から見た角度。ラジアン）と半幅
+const DIKES = [[], [0.95], [0.72, 1.3], [1.0]];   // 段ごとの、田を仕切る畦の向き
+const SPOUTS = [1.12, 0.84, 1.15];     // 段から下の段へ水を落とす口の向き（上の段から順に）
+const KEYAKI = [
+  { x: 5, y: 26, cx: 2.5, cy: 28, cz: 46, rx: 10, ry: 10, rz: 9, size: [1.2, 2], trunk: 1.7, seed: 41, flat: 0.7, form: 'keyaki', leaf: 'LEAF' },
+  { x: 47, y: 11, cx: 48, cy: 11, cz: 30, rx: 8.5, ry: 8.5, rz: 8, size: [1.1, 1.8], trunk: 1.4, seed: 53, flat: 0.7, form: 'keyaki', leaf: 'LEAF' },
+];
+// こいのぼり。竿の (x, y) と先の高さ。fish: 上から順に、竿に付く高さ z・長さ len・胴の高さ h・色
+const KOI = { x: 10, y: 17, top: 80, period: 2.2, fish: [
+  { z: 76, len: 20, h: 5, streamer: true },
+  { z: 67, len: 27, h: 8, mat: 'LACQUER' },
+  { z: 58, len: 23, h: 7, mat: 'CRIMSON' },
+  { z: 49, len: 17, h: 6, mat: 'INDIGO' },
+] };
+const JIZO = { x0: 16, x1: 24, y0: 5, y1: 11, wall: 10, roof: 4, eave: 1 };   // 竿の脇の地蔵堂の範囲、壁と屋根の高さ、手前の軒の出
+const BREEZE = { len: 15, speed: 9 };   // 早苗を渡る風の波の長さ（ボクセル）と速さ（ボクセル/秒）
+const SWALLOW = { perch: [4, 27, 55], period: 7 };   // つばめ。perch: 主役でない間に止まる若葉の木のてっぺん、period: ひとめぐりする秒
+
+// 6 月: 紫陽花の寺の石段。手前の石畳から奥の山門まで、紫陽花の斜面を石段が一息に登る
+const STAIRS = { x0: 18, x1: 28, y0: 10, y1: 48, top: 39, front: 79 };   // 石段の幅（x）、上り終わりと上り口の y、山門の立つ段の高さ、手前へ下りる斜面の位置（x + y）
+const GATE = { x0: 13, x1: 33, y0: 2, y1: 8, post: 18, roof: 13, eave: 4 };   // 山門の柱の範囲、柱と屋根の高さ、軒の出
+const AJISAI_GAP = 4.5;             // 紫陽花の花の玉の間隔（間から葉の緑を見せる）
+const PUDDLE = { x: 43, y: 43.5, rx: 6.5, ry: 5.5 };   // 水たまりの中心と半径
+const UMBRELLA = { at: [31, 51, 9.5], axis: [-0.5, 0.55, 0.62], r: 7, grip: 14 };   // 開いて寝かせた番傘。at: てっぺん、axis: 軸の向き、grip: てっぺんから柄の先まで
+const CEDARS = [
+  { x: 6, y: 20, cx: 6, cy: 20, cz: 54, rx: 7, ry: 7, rz: 19, puffs: 6, size: [2.4, 3.4], trunk: 1.7, seed: 61, flat: 0.7, form: 'sugi', leaf: 'PINE' },
+  { x: 44, y: 9, cx: 44, cy: 9, cz: 38, rx: 6, ry: 6, rz: 14, puffs: 6, size: [2.2, 3], trunk: 1.4, seed: 67, flat: 0.7, form: 'sugi', leaf: 'PINE' },
+];
+const RAIN = { count: 120, top: 78, speed: 75, len: 4, splash: 0.3 };   // 雨。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、len: 筋の長さ（ドット）、splash: 跳ねや波紋の続く秒
+const DRIP = { gravity: 90, period: [1.2, 2.8] };   // 軒・傘・花から落ちるしずく。period: 1 つの所から落ちる間隔（秒）
+const HERON = { x: 47, y: 42, z: 0, period: 11, peck: 3 };   // 水たまりに立つアオサギ（drawForager）。period 秒のうち peck 秒は、くちばしを水に入れる
+
+// 7 月: 七夕の町家。奥に 2 階建ての町家、右に朝顔の這う平屋、手前に水を打った石畳と、澄んだ水路
+const MACHIYA = { x0: 8, x1: 32, y0: 8, y1: 24, floor: 23, wall: 39, roof: 11, eave: 2 };   // 町家の範囲、1 階と 2 階の壁の上端の高さ、屋根の高さ、手前の軒の出
+const DOOR = { x0: 18, x1: 27, top: 14 };   // のれんの掛かる入口
+const HIRAYA = { x0: 32, x1: 47, y0: 11, y1: 23, wall: 20, roof: 8, eave: 3 };   // 平屋の範囲、壁と屋根の高さ、手前の軒の出
+const CANAL = { y0: 38, y1: 51, z: -2, flow: 5 };   // 手前の水路の範囲（y）、水面の高さ、右手前へ流れる速さ（ボクセル/秒）
+const SLAB = { x0: 19, x1: 26 };   // 入口の前に渡した石橋の範囲（x）
+const BAMBOO = { x: 9, y: 34, top: 80, bend: 16, branches: 8, period: 5.5 };   // 笹。bend: 先のしなり（ボクセル）、period: 揺れの秒
+// カワセミ。perch: 止まる石橋の端、water: 飛び込む所、stay・dive・under・rise: 止まっている・飛び込む・潜っている・戻る秒
+const KINGFISHER = { perch: [25, 47, 3], water: [35, 46, -2], stay: 5, dive: 0.4, under: 0.4, rise: 0.7 };
+
+// 8 月: 海辺の灯明堂。左奥の岩の岬に、石垣へ載せた瓦屋根の灯台（灯明堂）。左手前の砂浜から、草の坂を道が登る。右と手前は透き通った海
+const CAPE = { x: 15, y: 17, r: 16.5, top: 24, slope: 12 };   // 岬の中心と半径、上の高さ、左手前へ延びる坂の長さ
+const SHORE = { x: 7, y: 43, r: 12 };   // 砂浜の中心と半径
+const TOMYO = { x: 16, y: 16, base: 12, foot: 8, half: 5, wall: 25, roof: 9, eave: 8 };   // 灯明堂の中心、石垣の高さと裾の半幅、建物の半幅と高さ、屋根の高さと軒の半幅
+const SEA = { z: -2, swell: 7, gap: 8, speed: 1.3 };   // 海面の高さ、浜に波が寄せて返す秒、沖から寄せる白波の間隔（ボクセル）と速さ（ボクセル/秒）
+const SUNFLOWERS = { period: 4.5, at: [[4, 27, 16], [7, 38, 17], [17, 36, 17], [18, 30, 15]] };   // 向日葵。at: 根もと（x・y）と花の高さ、period: 揺れの秒
+const PILES = [[38, 42, 5], [46, 35, 8]];   // 海に立つ杭の位置と上端の高さ
+const GULL = { stay: 5, hop: 0.9, at: PILES.map(([x, y, z]) => [x + 1, y + 1, z]) };   // カモメ（drawHopper）。杭から杭へ渡る
+
+// 9 月: すすきの丘の茶屋。左奥の丘にすすきが生え、その少し上に昼の月が浮かぶ。右に茶屋、手前に月見団子の縁台
+const DUNE = { x: 10, y: 20, r: 35, h: 42 };   // 丘の頂の位置、裾までの半径、高さ
+const MOON = { x: 8, y: 16, z: 67, r: 9.3 };   // 昼の月の中心と半径（ドット）
+const SUSUKI = { gap: 7.3, stems: 2, tall: [13, 20], len: 30, speed: 9 };   // すすきの株の間隔、1 株の茎の数、茎の長さ（ドット）、穂を渡る風の波の長さ（ボクセル）と速さ（ボクセル/秒）
+const CHAYA = { x0: 35, x1: 49, y0: 13, y1: 24, z: 6, wall: 13, roof: 10, eave: 3 };   // 茶屋の範囲、地面・壁・屋根の高さ、手前の軒の出
+const BENCH = { x: 37, y: 42, w: 9, d: 5 };    // 縁台の中心と、幅・奥行きの半分
+const YARD_STONES = [[45, 27], [44.5, 31.5], [42.5, 35.5]];   // 茶屋の入口から縁台への飛び石
+const GOOSE = { perch: [51, 34, 1], period: 15 };   // 雁。perch: 主役でない間に降りている所、period: 丘の上を行き来する秒
+const FLUFF = { count: 9, period: 7 };         // 風に乗って飛ぶ穂の綿毛の数と、1 つが飛ぶ秒
+
+// 10 月: 実りの里。奥の高い段に合掌造りの家と柿の木、手前へ稲穂の田が 2 段下りる
+const TIERS = [{ y: 28, z: 24 }, { y: 41, z: 12 }, { y: 99, z: 1 }];   // 段の手前の端（y）と高さ。奥から順に
+const RICE = { h: 4, len: 22, speed: 10 };     // 稲の背の高さ、穂を渡る風の波の長さ（ボクセル）と速さ（ボクセル/秒）
+const LANE = { x0: 27, x1: 32 };               // 田の間を登る道の範囲（x）
+const GASSHO = { x: 15, half: 10, y0: 6, y1: 24, wall: 8, roof: 30 };   // 合掌造りの家の中心（x）と半幅、奥行き、壁と屋根の高さ
+const KAKI = [{ x: 43, y: 19, cx: 41, cy: 20, cz: 69, rx: 15, ry: 14, rz: 12, size: [1, 1.7], trunk: 2.1, seed: 151, flat: 0.6, form: 'kaki', leaf: 'KAYA' }];   // 柿の木
+const KAKI_FRUITS = { gap: 14, seed: 173 };   // 柿の実（pickFruits）。gap: 実のまとまりどうしを離す距離の目安（ドット）、seed: 配置を決める乱数の種
+const KAKI_LEAF = { count: 1, period: 5, speed: 11, dots: 3, shade: 5 };   // 落ちる柿の葉（drawFalling）
+const CROW = { stay: 6, hop: 1.5, rise: 12, at: [[15, 25, 64], [30, 53, 1]] };   // カラス（drawHopper）。家の棟の先と、手前の道を行き来する
+
+// 11 月: 紅葉の山寺。奥の山の上に三重塔、手前の庭から石段が登り、右手前で落ち葉を焚く
+const TEMPLE = { top: 23, y0: 28, y1: 50, x0: 13, x1: 21, front: 71 };   // 塔の立つ所の高さと石段。STAIRS と同じ
+const PAGODA = { x: 17, y: 16, storeys: 3, step: 14, body: 10, wall: [7, 4.8], roof: [11, 8.4] };   // 塔の中心、層の数と 1 層の高さ、壁の高さ、壁と屋根の半幅（いちばん下と、いちばん上の層）
+const MOMIJI = [
+  { x: 2, y: 32, cx: 0, cy: 33, cz: 43, rx: 7.5, ry: 7.5, rz: 8, size: [1.3, 2.2], trunk: 1.6, seed: 161, flat: 0.4, form: 'kaede', tone: 0.6, leaf: 'MOMIJI' },
+  { x: 46, y: 11, cx: 48, cy: 10, cz: 30, rx: 7.5, ry: 7.5, rz: 8.5, size: [1.3, 2.2], trunk: 1.7, seed: 173, flat: 0.4, form: 'kaede', tone: 1.5, leaf: 'MOMIJI' },
+  { x: 29, y: 34, cx: 29, cy: 34, cz: 22, rx: 7.5, ry: 7.5, rz: 8, size: [1.2, 1.9], trunk: 1.4, seed: 167, flat: 0.4, form: 'kaede', leaf: 'KAKI' },
+];
+const LEAVES = { count: 14, period: 9, speed: 7, dots: 3, shade: 5 };   // 散るもみじ（drawFalling）
+const BONFIRE = { x: 48, y: 37, z: 5, rise: 42, speed: 8, width: 3.5, drift: 2, tone: 6 };   // 落ち葉焚きの中心。煙（drawPlume）の出る高さ z、昇って消えるまでの高さ rise（ドット）、昇る速さ speed（ドット/秒）、広がり width、右へ流れる量 drift、濃い所の明るさの段 tone（省くと、湯気の白）
+const PHEASANT = { x: 19, y: 45.5, z: 5, period: 9, peck: 4 };   // 石段の上り口で餌をついばむ雉（drawForager）
+
+// 12 月: 冬至の柚子湯。手前に柚子の浮かぶ岩風呂、左に実った柚子の木、右奥の段に湯屋と煙突
+const YUBA = { y: 29, z: 17, ground: 3, steps: [42, 48] };   // 奥の段の手前の端（y）と高さ、手前の地面の高さ、登る石段の範囲（x）
+const BATH = { x: 25, y: 40.5, rx: 15, ry: 10, z: 3 };   // 岩風呂の中心、広さの半分、湯の高さ
+const YUYA = { x0: 21, x1: 44, y0: 8, y1: 21, wall: 17, roof: 11, eave: 3 };   // 湯屋の範囲、壁と屋根の高さ、手前の軒の出
+const CHIMNEY = { x: 26, y: 5, r: 2.7, top: 72 };   // 煙突の中心、半径、上端の高さ
+const YUZU = [{ x: 10, y: 23, cx: 9, cy: 23, cz: 51, rx: 11, ry: 11, rz: 13, puffs: 7, size: [2, 3.2], trunk: 1.8, seed: 193, flat: 0.6, form: 'yuzu', leaf: 'PINE' }];   // 柚子の木
+const YUZU_FRUITS = { gap: 19, seed: 191 };   // 木に付く柚子の実（pickFruits）
+const YUZU_BATH = [[16, 40], [25, 44], [33, 41]];   // 湯に浮かぶ柚子
+const YUGE = [{ x: 30, y: 35, z: 3, rise: 32, speed: 7, width: 5, drift: 4 }, { x: 26, y: 5, z: 72, rise: 16, speed: 8, width: 3.5, drift: 5, tone: 6 }];   // 湯気と煙突の煙（drawPlume）
+const MEJIRO = { stay: 2.6, hop: 0.35, at: [[9, 23, 65], [14, 18, 64], [4, 28, 65]] };   // めじろ（drawHopper）。柚子の木のてっぺんを渡る
+
+// 1 月: 正月の神社。手前の大きな鳥居をくぐり、石段の上の社へ向かう。左の空に凧が上がる
+const PRECINCT = { y: 24, z: 15, x0: 21, x1: 31 };   // 社の立つ段の手前の端（y）と高さ、参道と石段の幅（x）
+const YASHIRO = { x0: 16, x1: 36, y0: 5, y1: 16, floor: 3, wall: 12, roof: 13, eave: 4 };   // 社の範囲、床・壁・屋根の高さ、軒の出
+const TORII = { x0: 14, x1: 38, y: 45, h: 33, over: 5 };   // 鳥居の柱の中心（x）、y、柱の高さ、笠木の張り出し
+const SHRINE_PINE = [{ x: 45, y: 12, cx: 46, cy: 10, cz: 52, rx: 10, ry: 10, rz: 18, puffs: 20, size: [2.2, 3.3], trunk: 2.2, seed: 191, flat: 0.45, form: 'matsu', leaf: 'PINE', snow: 0.2 }];   // 社の脇の松
+const KITE = { at: [6, 34, 69], stake: [6, 43, 1], w: 13, h: 16, tail: 20, period: 7 };   // 凧の中心、糸を結ぶ杭、幅と丈・尾の長さ（ドット）、ひと揺れの秒
+const CRANE = { from: [56, 31], to: [51, 39], walk: 5, rest: 3.5 };   // 鶴。from と to の間を walk 秒で歩き、rest 秒たたずむ
+
+// 2 月: 雪の茶室と紅梅。奥の崖の上の右に茶室、左に紅梅の大木。手前の庭の飛び石から、雪の石段が登る
+const CLIFF = { y: 26, z: 22, steps: [16, 22] };   // 崖の手前の端（y）と高さ、石段の範囲（x）
+const TEAHOUSE = { x0: 25, x1: 45, y0: 6, y1: 18, wall: 18, roof: 11, eave: 3, window: 32 };   // 茶室の範囲、壁と屋根の高さ、手前の軒の出、丸窓の中心（x）
+const PLUM = [{ x: 9, y: 21, cx: 13, cy: 20, cz: 57, rx: 17, ry: 15, rz: 15, size: [1.1, 1.8], trunk: 2.5, seed: 211, flat: 0.8, form: 'ume', leaf: 'KOBAI', snow: 0.1 }];   // 紅梅
+const STONES = [[20, 51], [28, 50], [34, 45], [42, 43]];   // 庭の飛び石の中心（x・y）
+const YUKIUSAGI = { x: 43, y: 31, r: 5.5 };   // 雪うさぎを載せた朱塗りの盆の中心と半径
+const SNOW = { count: 80, top: 78, speed: 9, swing: 1.6 };   // 粉雪。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、swing: 揺れの振れ幅
+const PLUM_PETALS = { count: 7, period: 8, speed: 8, dots: 2, shade: 4 };   // 散る紅梅（drawFalling）
+const STEAM = { x: 41, y: 12, z: 53, rise: 26, speed: 6, width: 4, drift: 6 };   // 茶室の湯気（drawPlume）
+const UGUISU = { stay: 3.2, hop: 0.35, at: [[32, 20, 75], [16, 36, 68], [19.5, 32.5, 82]] };   // うぐいす（drawHopper）。紅梅の枝を渡る
+
+// 3 月: 菜の花畑と桃の花。画面の手前へ 3 段に下りる菜の花畑。いちばん上に茅葺きの農家、右の中ほどに桃の木、左手前に菜の花を積んだ荷車
+// 段の境は、奥からの距離 (x + y) / 2 で決める。edge: 段の終わる距離、z: 段の高さ、wobble: 境のうねり
+const SLOPE = { edge: [24, 33.5, 42], z: [31, 21, 11, 2], wobble: 3 };
+const NANOHANA = { h: 4, len: 20, speed: 8 };   // 菜の花の丈、花を渡る風の波の長さ（ボクセル）と速さ（ボクセル/秒）
+const FARMHOUSE = { x0: 7, y0: 8, x1: 25, y1: 20, wall: 9, roof: 15 };   // 農家の壁の範囲、壁と屋根の高さ
+const PEACH = [{ x: 47, y: 18, cx: 45, cy: 18, cz: 58, rx: 13, ry: 13, rz: 12.5, size: [1, 1.7], trunk: 1.9, seed: 233, flat: 0.9, form: 'momo', leaf: 'KOBAI', tone: 1.7 }];   // 桃の木
+const PEACH_PETALS = { count: 8, period: 7, speed: 7, dots: 2, shade: 6 };   // 散る桃の花（drawFalling）
+const CART = { x: 25, y: 42, w: 8, d: 4, r: 6.5, shaft: 7 };   // 荷車の中心、荷台の幅・奥行きの半分、車輪の半径、道の方へ伸びる引き手の長さ
+const LARK = { x: 5, y: 35, rise: 38, period: 12 };   // ひばり。飛び立つ所、舞い上がる高さ、上がって降りるまでの秒
+
+// 強度（季節の進む速さの倍率）
+const MIN_SPEED = 0.25, MAX_SPEED = 4, SPEED_STEP = 1.5;
+
+// ---- ユーティリティ ----
+const mod = (a, n) => ((a % n) + n) % n;
+// 整数の組から決まる 0..1 の乱数（見た目のばらつき用。Math.random を引かない）
+function hash3(x, y, z) {
+  let h = (Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ Math.imul(z | 0, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+// なめらかなノイズ（0..1）
+function noise2(x, y, seed = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash3(xi, yi, seed), b = hash3(xi + 1, yi, seed), c = hash3(xi, yi + 1, seed), d = hash3(xi + 1, yi + 1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+// ---- パレット ----
+// 画素の色は「素材」と「明るさの段（0..7）」で決まり、パレットの番号は 素材 × 8 + 段。素材 0 は背景。
+// 色は段 0..7 の順。日なたの上面は段 4、左の面は 3、右の面は 2 で、影の中は 2 段下がる
+const RAMPS = {
+  LACQUER: [0x0c0a10, 0x141118, 0x1c1820, 0x2a2430, 0x3c3442, 0x5a5062, 0x8a8094, 0xc4bccc],   // 黒漆
+  VERMILION: [0x5c1418, 0x7c1c1c, 0xa02a20, 0xc43c28, 0xdc5434, 0xec7248, 0xf49870, 0xfcc8a8],
+  GRASS: [0x35603e, 0x447444, 0x5a8c4a, 0x74a452, 0x92bc5c, 0xaccc6c, 0xc6dc84, 0xe0eca8],
+  EARTH: [0x5c4838, 0x745c46, 0x907456, 0xac9068, 0xc8ac80, 0xd8c098, 0xe6d4b2, 0xf4e8d0],
+  STONE: [0x4c5058, 0x60666c, 0x788082, 0x949c9a, 0xb2b8b2, 0xc8ccc4, 0xdcded6, 0xf0f0ea],
+  ROCK: [0x443e48, 0x565056, 0x6c6464, 0x867c74, 0xa29686, 0xb8ae9a, 0xd0c8b0, 0xe8e2ce],
+  FALL: [0x5a8cb0, 0x74a6c2, 0x92c0d4, 0xb0d6e2, 0xcce8ee, 0xe2f4f4, 0xf2fcfa, 0xffffff],   // 滝・雨・しずく
+  WATER: [0x2e5c80, 0x3c7096, 0x5088ac, 0x6aa2c0, 0x8abcd0, 0xacd4de, 0xd0eaec, 0xf4fcfa],
+  MIRROR: [0x7e6484, 0x946e86, 0xaa7c8c, 0xb88c98, 0x9898bc, 0xaea8c8, 0xc2bad4, 0xd6d0e2],   // 水面の映り込み（段 0..3 は朱の橋、4..7 は桜。水の色に寄せて、水面の物より控えめにする）
+  BARK: [0x2c2028, 0x3c2c30, 0x50393a, 0x684c46, 0x806054, 0x9a7866, 0xb49480, 0xd0b4a0],
+  BLOSSOM: [0xa86684, 0xc27e9a, 0xd996b0, 0xebaec4, 0xf6c4d4, 0xfcd8e2, 0xffe9ef, 0xfff8fa],
+  WOOD: [0x4a3026, 0x62402e, 0x7c5438, 0x986c48, 0xb4885c, 0xc8a074, 0xdcba92, 0xeed6b4],
+  LEAF: [0x3a6c40, 0x4c8644, 0x66a24a, 0x86bc52, 0xa6d062, 0xc4e07c, 0xdcee9c, 0xf2f8ca],   // 若葉・早苗・草花の葉
+  PINE: [0x1c3c34, 0x26503f, 0x32664a, 0x427c54, 0x569262, 0x72a876, 0x96c092, 0xc0dab4],   // 杉・松・柚子の葉
+  THATCH: [0x54462f, 0x6c5a3a, 0x887248, 0xa48c5a, 0xbca672, 0xd0be8c, 0xe2d4a8, 0xf2eaca],   // 茅と藁
+  INDIGO: [0x1a2246, 0x24305a, 0x304474, 0x40608e, 0x5a7ea8, 0x7ea0c0, 0xa6c2d6, 0xd2e2ec],
+  CRIMSON: [0x5e1020, 0x801828, 0xa42032, 0xc42e3c, 0xd8424a, 0xe66462, 0xf09088, 0xf8c4bc],   // 緋毛氈や番傘など、深い赤の物
+  GOLD: [0x6c4814, 0x8c601c, 0xac7c26, 0xcc9a34, 0xe4b84c, 0xf0d070, 0xf8e49c, 0xfef6d0],
+  AJISAI: [0x2c3a7c, 0x3c4e9a, 0x5066b8, 0x6c84d0, 0x8ca4e4, 0xaec2f2, 0xd0def8, 0xf0f6fe],   // 青い紫陽花
+  FUJI: [0x4a2c74, 0x603c90, 0x7c54ac, 0x9a70c4, 0xb890d8, 0xd2b2e8, 0xe8d4f4, 0xf8f0fc],   // 紫の紫陽花
+  KAWARA: [0x1e2640, 0x2a3654, 0x38486c, 0x4a5e84, 0x6078a0, 0x7e96b8, 0xa4b6ce, 0xd0dae6],   // 藍色の瓦
+  YAMABUKI: [0x8a4a10, 0xa86014, 0xc87c18, 0xe49a1c, 0xf4b428, 0xfcca4c, 0xffde84, 0xfff0c0],   // 菜の花と向日葵
+  KAKI: [0x7a3008, 0x9c4410, 0xc05c14, 0xdc7418, 0xf08c24, 0xf8a848, 0xfcc880, 0xffe6bc],   // 柿色
+  MOMIJI: [0x4a0c18, 0x66121e, 0x861a22, 0xa62626, 0xc23a2c, 0xd65236, 0xe47246, 0xf09c68],   // 深い赤の紅葉
+  KOBAI: [0x6a1038, 0x8a1848, 0xae2458, 0xcc3a6c, 0xe05884, 0xee7c9e, 0xf8a8bc, 0xfcd4dc],   // 紅梅と桃
+  YUKI: [0x7c90b0, 0x90a4c0, 0xa6b8d0, 0xbccce0, 0xd0dcea, 0xe2eaf2, 0xf2f6f8, 0xffffff],   // 雪（影は青い）
+  DUCK: [0x3c2c24, 0x54402f, 0x70563e, 0x8e7050, 0xaa8c68, 0xc4a884, 0xdcc6a6, 0xf0e4d0],   // 鳥の羽と、すすきの穂の付け根
+};
+// 水を透かして見た岩・草・水底の色（元の色を水の色へ寄せる）
+const tint = (ramp, color, t) => ramp.map((c) => [16, 8, 0].reduce((sum, b) => sum | Math.round(((c >> b) & 255) * (1 - t) + ((color >> b) & 255) * t) << b, 0));
+RAMPS.CLEAR_ROCK = tint(RAMPS.ROCK, 0x48c0e4, 0.52);
+RAMPS.CLEAR_GRASS = tint(RAMPS.GRASS, 0x48c0e4, 0.55);
+RAMPS.CLEAR_BED = tint(RAMPS.EARTH, 0x4cc4d8, 0.58);
+RAMPS.KAYA = tint(RAMPS.GRASS, 0xa08448, 0.5);   // 秋の色になりかけた草
+const M = Object.fromEntries(Object.keys(RAMPS).map((name, k) => [name, k + 1]));
+const FACE_SHADE = [4, 3, 2];      // 面の向きごとの段（上面・左の面 (+y)・右の面 (+x)）
+const UNDER_SHADE = [1, 3, 2];     // 映り込みでの段（上を向いて見えるのは、物の下の面）
+const SHADOW_DROP = 2;             // 影の中で下がる段
+
+// ボクセルの値: 下位 5 ビットが素材、次の 2 ビットが段のずれ（0..3 → VAR_SHADE）。FLAT を立てると、面の向きによらず上位の 3 ビットの段で塗り、影も受けない
+const VAR_SHADE = [0, -1, 1, 2];
+const FLAT = 0x80;
+const vox = (m, v = 0) => m | (v << 5);
+const flat = (m, s) => m | FLAT | (clamp(Math.round(s), 0, 7) << 8);
+
+const rgb = (c) => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+function buildPalette() {
+  const pal = new Uint8Array(256 * 4);
+  for (const [name, ramp] of Object.entries(RAMPS)) ramp.forEach((c, k) => pal.set([...rgb(c), 255], (M[name] * 8 + k) * 4));
+  return pal;
+}
+
+// ---- シェーダー ----
+// パレット番号の絵 1 枚（盆 1 つ）を、左上を origin に置き、1 ドットを scale 画素四方に拡大して描く。番号 0 は透ける。
+// 盆の底の縁より下は鏡面への映り込みで、深いほど背景へ寄せる。盆のすぐ下も淡くし、映った盆の側面を本物と見分けられるようにする
+// scale と origin は小数でもよい（輪が回る間）。ドットの境目の 1 画素だけ両隣の色を混ぜるので、幅の不揃いやちらつきが出ない。どちらも整数なら混ざらない
+const VERTEX_SHADER = /* glsl */`
+in vec3 position;
+uniform vec2 origin;
+uniform vec2 size;
+uniform vec2 screenSize;
+uniform float scale;
+void main() {
+  vec2 p = origin + position.xy * size * scale;
+  gl_Position = vec4(p.x / screenSize.x * 2.0 - 1.0, 1.0 - p.y / screenSize.y * 2.0, 0.0, 1.0);
+}`;
+const FRAGMENT_SHADER = /* glsl */`
+precision highp float;
+precision highp int;
+uniform sampler2D artTex;
+uniform sampler2D paletteTex;
+uniform sampler2D edgeTex;
+uniform vec2 origin;
+uniform vec2 screenSize;
+uniform float scale;
+uniform float fade;
+uniform vec3 background;
+out vec4 outColor;
+vec4 dotAt(ivec2 p) {
+  int i = int(texelFetch(artTex, p, 0).r * 255.0 + 0.5);
+  if (i == 0) return vec4(0.0);
+  ivec2 edge = ivec2(vec2(texelFetch(edgeTex, ivec2(p.x, 0), 0).r, texelFetch(edgeTex, ivec2(p.x, 1), 0).r) * 255.0 + 0.5);   // 盆の下端の行と、そこに引く線の上端の行
+  if (p.y >= edge.y && p.y <= edge.x && i / 8 == ${M.LACQUER}) i = ${M.LACQUER * 8 + 5};   // 盆の下端に明るい線を入れ、映り込みとの境目を見せる
+  float deep = float(p.y - edge.x) - 0.5;   // 盆の下端からの深さ
+  float show = (1.0 - fade) * (deep < 0.0 ? 1.0 : ${REFLECTION.strength.toFixed(2)} * min(1.0, 0.25 + deep / ${REFLECTION.near.toFixed(1)}) * max(0.0, 1.0 - deep / ${REFLECTION.depth.toFixed(1)}));
+  return vec4(mix(background, texelFetch(paletteTex, ivec2(i, 0), 0).rgb, show), 1.0);
+}
+void main() {
+  vec2 p = (vec2(gl_FragCoord.x, screenSize.y - gl_FragCoord.y) - origin) / scale;
+  vec2 edge = floor(p + 0.5), w = clamp((p - edge) * scale + 0.5, 0.0, 1.0);   // いちばん近いドットの境目と、その右・下の色を混ぜる割合
+  ivec2 b = ivec2(edge);
+  outColor = mix(mix(dotAt(b - 1), dotAt(b - ivec2(0, 1)), w.x), mix(dotAt(b - ivec2(1, 0)), dotAt(b), w.x), w.y);
+}`;
+
+// ---- three.js 初期化 ----
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? MAX_PIXEL_RATIO.touch : MAX_PIXEL_RATIO.pc));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(BACKGROUND);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const paletteTex = new THREE.DataTexture(buildPalette(), 256, 1, THREE.RGBAFormat);
+paletteTex.needsUpdate = true;
+const trayEdge = { value: null };   // 画面の列ごとの、盆の下端と線の行（「盆」の節で作る）
+const screenSize = new THREE.Vector2();   // 画面の大きさ（画素）
+const quad = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);
+// パレット番号の絵を入れるテクスチャ
+function makeArtTexture(w, h) {
+  const tex = new THREE.DataTexture(new Uint8Array(w * h), w, h, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+// 絵を 1 枚描く板
+function makeSprite() {
+  const material = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    uniforms: {
+      artTex: { value: null }, paletteTex: { value: paletteTex }, edgeTex: trayEdge, origin: { value: new THREE.Vector2() }, size: { value: new THREE.Vector2() },
+      screenSize: { value: screenSize }, scale: { value: 1 }, fade: { value: 0 }, background: { value: new THREE.Vector3(...rgb(BACKGROUND)).divideScalar(255) },
+    },
+    vertexShader: VERTEX_SHADER,
+    fragmentShader: FRAGMENT_SHADER,
+    side: THREE.DoubleSide,
+    transparent: true,
+    premultipliedAlpha: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(quad, material);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return mesh;
+}
+function setSprite(mesh, tex, x, y, scale, fade = 0) {
+  const u = mesh.material.uniforms;
+  u.artTex.value = tex;
+  u.origin.value.set(x, y);
+  u.size.value.set(tex.image.width, tex.image.height);
+  u.scale.value = scale;
+  u.fade.value = fade;
+}
+const SLOTS = [-2, -1, 0, 1, 2, 3];   // 描く盆の、主役からの月の差（輪が 1 か月ぶん回り終えるまでに画面に入る物）
+const traySprites = SLOTS.map(makeSprite);
+
+// ---- 状態 ----
+let time = 0;              // 描いている月の時計（秒）。主役でない間は止まり、次に主役になったときに続きから進む
+let speed = 1;             // 季節の進む速さ（倍率）
+let monthIndex = 0;        // 主役の月
+let stay = 0;              // 主役の月が留まっている間の進み（0..1。1 で次の月へ移り始める）
+let turn = null;           // 次の月へ移っている間の状態 { age, time }（age: 始まってからの秒、time: 掛かる秒）
+let queued = false;        // 輪が回っている間に受けた、次の月へ進む操作（1 回分だけ覚える）
+let dotScale = 1;          // 主役の 1 ドットの大きさ（画素）
+
+// ---- ボクセル ----
+function makeVolume(x0, y0, z0, x1, y1, z1) {
+  const nx = x1 - x0, ny = y1 - y0, nz = z1 - z0;
+  return { x0, y0, z0, nx, ny, nz, data: new Uint16Array(nx * ny * nz) };
+}
+function vIndex(v, x, y, z) {
+  x -= v.x0; y -= v.y0; z -= v.z0;
+  return x < 0 || y < 0 || z < 0 || x >= v.nx || y >= v.ny || z >= v.nz ? -1 : (z * v.ny + y) * v.nx + x;
+}
+function vset(v, x, y, z, c) { const i = vIndex(v, x, y, z); if (i >= 0) v.data[i] = c; }
+function vget(v, x, y, z) { const i = vIndex(v, x, y, z); return i < 0 ? 0 : v.data[i]; }
+// 箱 [x0, x1) × [y0, y1) × [z0, z1) を埋める。c は値か、(x, y, z) から値を返す関数（0 なら空ける）
+function fill(v, x0, y0, z0, x1, y1, z1, c) {
+  for (let z = z0; z < z1; z++) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) vset(v, x, y, z, typeof c === 'function' ? c(x, y, z) : c);
+}
+// 楕円体
+function blob(v, cx, cy, cz, rx, ry, rz, c) {
+  for (let z = Math.floor(cz - rz); z <= cz + rz; z++) for (let y = Math.floor(cy - ry); y <= cy + ry; y++) for (let x = Math.floor(cx - rx); x <= cx + rx; x++) {
+    if (((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 + ((z + 0.5 - cz) / rz) ** 2 < 1) vset(v, x, y, z, typeof c === 'function' ? c(x, y, z) : c);
+  }
+}
+// (x, y) の柱のうち、高さ z より下で、いちばん上にあるボクセルの z
+function topZ(v, x, y, z = v.z0 + v.nz) {
+  do z--; while (z > v.z0 && !vget(v, x, y, z));
+  return z;
+}
+// 太さが r0 から r1 へ変わる棒（幹と枝）
+function limb(v, [ax, ay, az], [bx, by, bz], r0, r1, c) {
+  const n = Math.ceil(Math.hypot(bx - ax, by - ay, bz - az) * 1.5);
+  for (let k = 0; k <= n; k++) {
+    const t = k / n, r = Math.max(0.75, r0 + (r1 - r0) * t);
+    blob(v, ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t, r, r, r, c);
+  }
+}
+
+// ---- 盆の絵（画素ごとの結果）----
+// 絵の左上の画素は、点 (0, 0, 0) が映る所から (bx, by) ドットの所
+function makeLayer(bx, by, w, h) {
+  const n = w * h;
+  return { bx, by, w, h, mat: new Uint8Array(n), shade: new Int8Array(n), depth: new Float32Array(n).fill(-Infinity), pos: new Float32Array(n * 3) };
+}
+// 日の当たらない所か。面から日の向きへたどり、ボクセルに当たれば影
+function inShadow(solid, x, y, z) {
+  for (let k = 1; k <= SHADOW_STEPS; k++) {
+    const s = k * 0.5;
+    if (vget(solid, Math.floor(x + SUN[0] * s), Math.floor(y + SUN[1] * s), Math.floor(z + 0.01 + SUN[2] * s))) return true;
+  }
+  return false;
+}
+// 体積を層に描く。画素ごとに視線を手前から奥へたどり、最初に当たったボクセルの面を描く。solid は影を落とす物の体積（null なら影を付けない）、faces は面の向きごとの段
+function castVolume(v, L, solid, faces = FACE_SHADE) {
+  const { data, nx, ny } = v, sz = nx * ny;
+  const vx1 = v.x0 + nx, vy1 = v.y0 + ny, vz1 = v.z0 + v.nz;
+  for (let py = 0, j = 0; py < L.h; py++) for (let px = 0; px < L.w; px++, j++) {
+    const sx = L.bx + px + 0.5, sy = L.by + py + 0.5;
+    // 視線は (x0 + t, y0 + t, t)。t が大きいほど手前
+    const x0 = sy + sx / 2, y0 = sy - sx / 2;
+    const tx1 = vx1 - x0, ty1 = vy1 - y0;
+    let t = Math.min(tx1, ty1, vz1);
+    if (t <= Math.max(v.x0 - x0, v.y0 - y0, v.z0)) continue;
+    let face = t === vz1 ? 0 : t === tx1 ? 2 : 1;
+    let ix = Math.floor(x0 + t - 1e-6) - v.x0, iy = Math.floor(y0 + t - 1e-6) - v.y0, iz = Math.floor(t - 1e-6) - v.z0;
+    if (ix < 0 || iy < 0 || iz < 0) continue;
+    let i = (iz * ny + iy) * nx + ix, c = 0;
+    while (!(c = data[i])) {
+      const tx = ix + v.x0 - x0, ty = iy + v.y0 - y0, tz = iz + v.z0;
+      if (tx >= ty && tx >= tz) { if (--ix < 0) break; t = tx; i--; face = 2; }
+      else if (ty >= tz) { if (--iy < 0) break; t = ty; i -= nx; face = 1; }
+      else { if (--iz < 0) break; t = tz; i -= sz; face = 0; }
+    }
+    if (!c) continue;
+    L.mat[j] = c & 31;
+    L.depth[j] = x0 + y0 + 3 * t;
+    L.pos.set([x0 + t, y0 + t, t], j * 3);
+    if (c & FLAT) { L.shade[j] = c >> 8; continue; }
+    // 右の面は日に背を向けているので、影を重ねない
+    const shadow = solid && face !== 2 && inShadow(solid, x0 + t, y0 + t + (face === 1 ? 0.01 : 0), t);
+    L.shade[j] = Math.max(0, faces[face] + VAR_SHADE[(c >> 5) & 3] - (shadow ? SHADOW_DROP : 0));
+  }
+}
+// 体積が映る範囲の層を作って描く
+function castSprite(v) {
+  const bx = v.x0 - v.y0 - v.ny - 1, by = Math.floor((v.x0 + v.y0) / 2 - v.z0 - v.nz) - 1;
+  const L = makeLayer(bx, by, v.nx + v.ny + 2, Math.ceil((v.nx + v.ny) / 2 + v.nz) + 3);
+  castVolume(v, L, v);
+  return L;
+}
+
+// ---- 作業用の絵 ----
+// 盆 1 つぶんの絵をここに組み立ててから、画面の盆の位置へ写す
+const HALF_WIDTH = Math.ceil(TRAY.r * Math.SQRT2) + MARGIN.side;
+const frame = makeLayer(-HALF_WIDTH, -MARGIN.top, HALF_WIDTH * 2, Math.ceil(TRAY.c + TRAY.r * Math.SQRT1_2 - TRAY_BOTTOM) + MARGIN.top + MARGIN.bottom);
+function put(px, py, m, s, d) {
+  if (px < 0 || py < 0 || px >= frame.w || py >= frame.h) return;
+  const i = py * frame.w + px;
+  if (d <= frame.depth[i]) return;
+  frame.mat[i] = m; frame.shade[i] = s; frame.depth[i] = d;
+}
+// 盆の上の点を、鏡面への映り込みと合わせて 1 ドットずつ描く。bias は、乗っている面に隠れないよう手前へ寄せる量。(dx, dy) はドットのずれ
+function plot(x, y, z, m, s, bias = 1.5, dx = 0, dy = 0) {
+  const px = Math.floor(x - y) - frame.bx + dx, under = 2 * MIRROR_Z - z;
+  put(px, Math.floor((x + y) / 2 - z) - frame.by + dy, m, s, x + y + z + bias);
+  put(px, Math.floor((x + y) / 2 - under) - frame.by - dy, m, s, x + y + under + Math.min(bias, 8) - MIRROR_BACK);
+}
+// 層を重ねる。back: 奥行きを下げる量
+function blit(L, back = 0) {
+  for (let py = 0, j = 0; py < L.h; py++) for (let px = 0; px < L.w; px++, j++) {
+    if (L.mat[j]) put(L.bx + px - frame.bx, L.by + py - frame.by, L.mat[j], L.shade[j], L.depth[j] - back);
+  }
+}
+// 文字で描いた絵を、点 (x, y, z) を下端の中央にして描く。colors は文字ごとの [素材, 段]、bias は plot と同じ
+function drawBitmap(rows, x, y, z, colors, flip, bias = 3) {
+  const w = rows[0].length;
+  rows.forEach((row, r) => {
+    for (let c = 0; c < w; c++) {
+      const color = colors[row[flip ? w - 1 - c : c]];
+      if (color) plot(x, y, z, color[0], color[1], bias, c - (w >> 1), r - rows.length + 1);
+    }
+  });
+}
+
+// 建物や石段を build で作り、作った所にだけ WEAR[name] の汚れと傷みを付ける。素材だけを替え、縦の筋や明暗は残す。並びの順に付け、先に替えた所は後の対象から外れる
+function weather(v, name, build) {
+  const before = v.data.slice(), out = build(v), layer = v.nx * v.ny, order = Object.keys(WEAR).indexOf(name);
+  WEAR[name].forEach(([way, on, to, amount, tone], k) => {
+    const seed = 248 + order * 8 + k, hits = [], step = way === 'rain' ? layer : -layer;
+    const target = (i) => v.data[i] !== before[i] && (v.data[i] & 31) === M[on];
+    // 同じ素材が続く所の、上の端（rain）か下の端（rise）からの距離
+    const run = (i) => { let n = 0; while (n <= amount && target(i + step * (n + 1))) n++; return n; };
+    for (let i = 0; i < v.data.length; i++) {
+      if (!target(i)) continue;
+      const x = i % v.nx, y = Math.floor(i / v.nx) % v.ny, z = Math.floor(i / layer) + v.z0 + 8;   // z は盆の厚みによらない高さ（盆の厚みを変えても、模様を変えない）
+      if (way === 'patch' ? noise2((x - y) / 3.2, z / 2.6, seed) > 1 - amount : way === 'plank' ? hash3(x >> 1, y >> 1, seed) < amount : run(i) < amount * hash3(x, y, seed) ** 1.5) hits.push(i);
+    }
+    for (const i of hits) v.data[i] = tone === undefined ? v.data[i] & ~31 | M[to] : vox(M[to], tone);
+  });
+  return out;
+}
+
+// ---- 盆 ----
+const edgeD = (x, y) => TRAY.r - Math.hypot(x + 0.5 - TRAY.c, y + 0.5 - TRAY.c);   // 盆の外周からの距離（内側が正）
+const onScene = (x, y) => edgeD(x, y) >= RIM;   // 縁の内側（景色を置ける所）か
+// 縁の内側の (x, y) ごとに fn を呼ぶ
+function eachCell(fn) {
+  for (let y = TRAY_MIN; y < TRAY_MAX; y++) for (let x = TRAY_MIN; x < TRAY_MAX; x++) if (onScene(x, y)) fn(x, y);
+}
+const RIM_SHINE = flat(M.LACQUER, 5);   // 縁の上面の、磨いた漆の照り
+// 盆だけを組んだ体積を作る。この上に、月ごとの景色を組む。top: 景色の上端の高さ
+function buildTray(top) {
+  const v = makeVolume(TRAY_MIN, TRAY_MIN, TRAY_BOTTOM, TRAY_MAX, TRAY_MAX, top);
+  fill(v, TRAY_MIN, TRAY_MIN, TRAY_BOTTOM, TRAY_MAX, TRAY_MAX, RIM_TOP, (x, y, z) => {
+    const e = edgeD(x, y), h = z - TRAY_BOTTOM;
+    if (e < Math.max(0, TRAY_ROUND - h)) return 0;   // 底は丸くすぼめる
+    if (e >= RIM) return h < 2 ? M.LACQUER : 0;
+    const side = ((x - y) / Math.SQRT2) / TRAY.r;   // -1（画面の左端）..1（右端）
+    // 縁の上面は磨いた漆の照り、内側を細い朱の線にする。同じ幅でも画面では左右の端ほど太く見えるので、端ほど細くして揃える
+    if (z === RIM_TOP - 1) return e >= RIM - 1.4 + 0.7 * Math.abs(side) ? flat(M.VERMILION, 3) : RIM_SHINE;
+    // 側面は、面の向きでなく円周の向きで塗る（ボクセルの面ごとに塗ると、縦縞になる）。左手前に縦の照りを入れる
+    return flat(M.LACQUER, side < -0.35 && side > -0.6 ? 4 : side < 0.1 ? 2 : 1);
+  });
+  return v;
+}
+
+// 縁の内側の地面を積み、いちばん上の面に GROUND[month] の凹凸と色むらを付ける。cell(x, y): マスごとの [上端の高さ, 値を返す関数]
+function layGround(v, month, cell) {
+  eachCell((x, y) => { const [top, paint] = cell(x, y); fill(v, x, y, TRAY_BOTTOM + 2, x + 1, y + 1, top, paint); });
+  GROUND[month].forEach(([on, to, amount, size, rise, tone], k) => eachCell((x, y) => {
+    const z = topZ(v, x, y), c = vget(v, x, y, z);
+    if ((c & 31) !== M[on] || edgeD(x, y) < RIM + 1 || noise2(x / size, y / size, 400 + month * 8 + k) < 1 - amount) return;
+    vset(v, x, y, z + rise, tone === undefined ? c & ~31 | M[to] : vox(M[to], tone));
+  }));
+}
+
+// 画面の列ごとに、盆の下端の行（0 行目）と、そこに引く線の上端の行（1 行目）を調べ、シェーダーに渡す。盆の無い列は、盆の端の高さにする
+{
+  const w = frame.w, tray = makeLayer(frame.bx, frame.by, w, frame.h), bottom = new Array(w).fill(0);
+  castVolume(buildTray(RIM_TOP), tray, null);
+  tray.mat.forEach((m, i) => { if (m) bottom[i % w] = Math.floor(i / w); });
+  const tip = bottom.find((row) => row), rows = bottom.map((row) => row || tip);
+  trayEdge.value = makeArtTexture(w, 2);
+  trayEdge.value.image.data.set([...rows, ...rows.map((row, k) => Math.min(row, (bottom[k < w / 2 ? k - 1 : k + 1] || row) + 1))]);   // 両端の急な所でも線が途切れないよう、外側の列の下端まで伸ばす
+}
+
+// ---- 木 ----
+// かたまりの中心からの向き (x, y, z) の、光の当たり具合
+const leafLight = (x, y, z) => x * LEAF_LIGHT[0] + y * LEAF_LIGHT[1] + z * LEAF_LIGHT[2];
+// 木は、幹と枝を先に作り、枝に沿って花や葉を付ける（花のかたまりを幹に載せると、棒付き飴に見える）
+//   stem: 幹の高さ（木の高さに対する割合）、first: いちばん下の枝の出る所（幹の割合。1 なら幹の先で分かれる）、bend: 幹のうねり、limbs: 太い枝の数、up: 枝先の高さの範囲（花の範囲の -1..1）、
+//   arch: 枝の反り（正: 上へ張って先が下がる、負: 先ほど立つ）、kink: 枝の折れ曲がり、twigs: 太い枝 1 本から出る小枝の数、rise: 小枝の立ち方（0: 外へ、1: 真上へ）、bare: 花の付かない付け根の割合、gap: 花の間隔、pad: 花や葉を枝先だけにまとめるときの、まとまりの半径（rx に対する割合）、taper: 上ほど細くする割合（1 で円錐）
+const HABITS = {
+  ume: { stem: 0.42, first: 0.8, bend: 1.8, limbs: 9, up: [-0.55, 0.5], arch: 0.15, kink: 2.4, twigs: 3, rise: 0.8, bare: 0.35, gap: 2.9 },
+  momo: { stem: 0.3, first: 1, bend: 0.6, limbs: 16, up: [-0.45, 0.85], arch: 0.05, kink: 1.2, twigs: 6, rise: 0.38, bare: 0.55, gap: 2.8 },
+  sakura: { stem: 0.34, first: 0.85, bend: 1, limbs: 13, up: [-0.6, 0.35], arch: 0.5, kink: 1.2, twigs: 6, rise: 0.15, bare: 0.42, gap: 2 },
+  keyaki: { stem: 0.3, first: 0.85, bend: 0.5, limbs: 13, up: [-0.35, 0.9], arch: -0.05, kink: 0.8, twigs: 5, rise: 0.35, bare: 0.5, gap: 2.4 },
+  kaede: { stem: 0.3, first: 0.8, bend: 1, limbs: 11, up: [-0.6, 0.75], arch: 0.25, kink: 0.8, twigs: 4, rise: 0.05, bare: 0.45, gap: 2.2 },
+  kaki: { stem: 0.4, first: 0.75, bend: 1.4, limbs: 11, up: [-0.5, 0.75], arch: 0.15, kink: 1.8, twigs: 4, rise: 0.4, bare: 0.5, gap: 4.2 },
+  matsu: { stem: 0.95, first: 0.42, bend: 2.6, limbs: 8, up: [-0.75, 0.95], arch: 0.1, kink: 0.8, twigs: 0, pad: 0.36 },
+  yuzu: { stem: 0.4, first: 0.8, bend: 0.5, limbs: 20, up: [-0.45, 0.85], arch: 0.1, kink: 0.5, twigs: 0, pad: 0.4 },
+  sugi: { stem: 0.8, first: 0.3, bend: 0, limbs: 22, up: [-0.85, 0.85], arch: 0, kink: 0, twigs: 0, pad: 0.38, taper: 1 },
+};
+// 枝（[折れ線の点, 根もとの太さ, 先の太さ]）と、花や葉のかたまりを作る。baseZ: 根もとの地面の高さ
+function growTree(t, baseZ) {
+  const h = HABITS[t.form], rnd = seededRandom(t.seed), branches = [], puffs = [], z0 = baseZ - 1, height = t.cz + t.rz - z0;
+  const stemAt = (q) => { const b = h.bend * Math.sin(q * 5.5); return [t.x + (t.cx - t.x) * q + b, t.y + (t.cy - t.y) * q - b, z0 + height * h.stem * q]; };
+  const mix = (a, b, q) => a.map((v, k) => v + (b[k] - v) * q);
+  const addPuff = ([x, y, z], scale = 1) => puffs.push({ x, y, z, r: scale * (t.size[0] + rnd() * (t.size[1] - t.size[0])), mat: M[t.leaf ?? 'BLOSSOM'], phase: (x - y) / 9 + rnd() * 0.8 });
+  const addBranch = (pts, r0, r1, bare) => {
+    if (pts.length > 2 || h.rise > 0.4) branches.push([pts, r0, r1]);   // 横へ出る小枝は、花に隠れるので描かない
+    if (h.pad) return;
+    const len = pts.slice(1).reduce((sum, b, k) => sum + Math.hypot(...b.map((v, i) => v - pts[k][i])), 0);
+    for (let d = bare * len; d <= len; d += h.gap * (0.7 + 0.6 * rnd())) { const q = d / len * (pts.length - 1), k = Math.min(pts.length - 2, Math.floor(q)); addPuff(mix(pts[k], pts[k + 1], q - k).map((v) => v + (rnd() - 0.5) * 1.6)); }
+  };
+  branches.push([Array.from({ length: 9 }, (_, k) => stemAt(k / 8)), t.trunk, t.trunk * (h.stem > 0.5 ? 0.45 : 0.75)]);
+  for (let n = 0; n < h.limbs; n++) {
+    const f = (n + 0.5) / h.limbs, a = n * 2.4 + rnd() * 0.5, u = h.up[0] + (h.up[1] - h.up[0]) * f, thin = 1 - (h.taper ?? 0) * f, reach = thin * Math.sqrt(1 - 0.75 * u * u) * (0.85 + 0.25 * rnd());
+    const from = stemAt(h.first + (1 - h.first) * f), to = [t.cx + Math.cos(a) * t.rx * reach, t.cy + Math.sin(a) * t.ry * reach, t.cz + t.rz * u];
+    const pts = Array.from({ length: 6 }, (_, k) => mix(from, to, k / 5).map((v, i) => v + (i === 2 ? h.arch * t.rz * Math.sin(Math.PI * k / 5) : 0) + (k % 5 ? (rnd() - 0.5) * 2 * h.kink : 0)));
+    addBranch(pts, t.trunk * 0.5, 0.75, h.bare);
+    for (let k = 0; k < h.twigs; k++) {
+      const root = pts[2 + Math.floor(rnd() * 4)], b = a + (k % 2 ? 1 : -1) * (0.5 + 0.6 * rnd()), len = t.rx * (0.3 + 0.2 * rnd());
+      addBranch([root, [root[0] + Math.cos(b) * len * (1 - h.rise), root[1] + Math.sin(b) * len * (1 - h.rise), root[2] + len * (0.15 + h.rise)]], 0.75, 0.75, 0.2);
+    }
+    // 枝先を中心に、平たく寄せる（松の葉の棚、柚子と杉の葉の房）
+    if (h.pad) for (let k = 0; k < t.puffs; k++) { const b = rnd() * TAU, q = Math.sqrt(rnd()) * t.rx * h.pad * thin * (1.15 - 0.4 * f); addPuff([to[0] + Math.cos(b) * q, to[1] + Math.sin(b) * q, to[2] + 1 - q * 0.12], 0.45 + 0.55 * thin); }
+  }
+  return { branches, puffs };
+}
+const barkAt = (x, y, z) => vox(M.BARK, hash3(x + y, z >> 1, 7) < 0.25 ? 1 : 0);
+// 花や葉の体積。コマごとに、風の通ったかたまりを 1 ボクセルだけ右へずらす。flat: かたまりの高さの割合
+function buildCanopy(t, puffs, k) {
+  const pad = t.size[1] + t.rx * 0.2 + 2;   // 房は楕円体の外へ少しはみ出す
+  const v = makeVolume(...[t.cx - t.rx, t.cy - t.ry, t.cz - t.rz].map((a) => Math.floor(a - pad)), ...[t.cx + t.rx, t.cy + t.ry, t.cz + t.rz].map((a) => Math.ceil(a + pad)));
+  const near = new Float32Array(v.data.length).fill(9);
+  for (const p of puffs) {
+    const shift = Math.sin(TAU * k / SWAY.frames - p.phase) > 0.35 ? 1 : 0, px = p.x + shift, r = p.r, rz = r * t.flat;
+    for (let z = Math.floor(p.z - rz); z <= p.z + rz; z++) for (let y = Math.floor(p.y - r); y <= p.y + r; y++) for (let x = Math.floor(px - r); x <= px + r; x++) {
+      const nx = (x + 0.5 - px) / r, ny = (y + 0.5 - p.y) / r, nz = (z + 0.5 - p.z) / rz, d = nx * nx + ny * ny + nz * nz;
+      // 葉の粒。輪郭は粒ごとに欠けさせ、明暗も粒で付ける（滑らかな丸のままだと、綿や雲に見える）
+      const leaf = hash3((x - shift) >> 1, y >> 1, z * 7 + t.seed), i = vIndex(v, x, y, z);
+      if (d >= 0.5 + 0.6 * leaf || i < 0 || d >= near[i]) continue;
+      near[i] = d;
+      const g = leafLight((x - t.cx) / t.rx, (y - t.cy) / t.ry, (z - t.cz) / t.rz);
+      const lb = leafLight(x - p.x, y - p.y, z - p.z) / (t.rx * 0.45);
+      v.data[i] = flat(p.mat, clamp(3 + (t.tone ?? 0) + 0.5 * nz + 1.0 * g + 1.1 * lb + (leaf > 0.7 ? 1 : leaf < 0.25 ? -1 : 0), 1, 7));
+    }
+  }
+  // 雪の付いた木（snow: 割合）。葉の層ごとに、上の空いた粒を白くする
+  if (t.snow) for (let i = 0, up = v.nx * v.ny; i < v.data.length - up; i++) {
+    if (v.data[i] && !v.data[i + up] && hash3((i % v.nx) >> 1, Math.floor(i / v.nx) % v.ny >> 1, Math.floor(i / up) + t.seed) < t.snow) v.data[i] = flat(M.STONE, 7);
+  }
+  return v;
+}
+
+// ---- 月の盆（共通） ----
+// 木の実の位置。葉のかたまりのうち手前寄りの物から、画面で gap ドットほど離れた所を選ぶ。間隔と、隣にもう 1 つ寄せるかどうか・その向きは、不揃いにする（揃えると、模様のように見える）
+function pickFruits(puffs, { gap, seed }) {
+  const fruits = [], rnd = seededRandom(seed), add = (x, y, z) => fruits.push({ u: x - y, w: (x + y) / 2 - z, x, y, z });
+  for (const { x, y, z } of puffs.map((p) => ({ ...p, near: p.x + p.y + p.z + 14 * rnd() })).sort((a, b) => b.near - a.near)) {
+    const room = gap * (0.7 + 0.7 * rnd());
+    if (fruits.some((f) => Math.hypot(f.u - x + y, f.w - (x + y) / 2 + z) <= room)) continue;
+    add(x, y, z);
+    const side = rnd() < 0.5 ? 2 : -2.5;
+    if (rnd() < 0.3) add(x + side, y - side, z - 1 - 3 * rnd());
+  }
+  return fruits;
+}
+// 崖や石垣の岩肌。縦に流れる濃淡を付ける
+const rock = (x, y, z) => { const n = noise2((x - y) / 2.6 + 90, z / 4, 12); return vox(M.ROCK, n > 0.66 ? 2 : n < 0.34 ? 1 : 0); };
+const drip = (x, y) => Math.floor(3.8 * noise2((x - y) / 2.5, 0, 51));   // 崖の縁から、草が不揃いに垂れる長さ
+const PLASTER = vox(M.STONE, 3);   // 白壁
+// 石畳の目地と、石ごとの色むら
+const paving = (x, y) => vox(M.STONE, mod(y, 5) === 0 || mod(x + (mod(Math.floor(y / 5), 2) ? 3 : 0), 7) === 0 ? 1 : noise2(x / 3, y / 3, 83) > 0.6 ? 2 : 0);
+// 石段（1 段の高さと奥行きは 2）。崖に沿って、x0..x1 の幅で、手前の y（高さ z0）から奥へ上り、高さ z1 に着く。wear: 汚れの付け方（WEAR の名前）
+function buildSteps(v, wear, x0, x1, y, z0, z1) {
+  weather(v, wear, () => {
+    for (let z = z0; z < z1; z += 2) fill(v, x0, y - (z - z0) - 2, z0 - 1, x1, y - (z - z0), z + 2, (a, b, c) => (c === z + 1 ? vox(M.STONE, 2) : c > z - 2 ? vox(M.STONE, 1) : rock(a, b, c)));
+  });
+}
+// 石段のある山の高さ（6 月と 11 月）。石段に沿って奥へ登り、右と手前へなだらかに下りる
+function climbZ({ x1, y0, y1, top, front }, x, y) {
+  return Math.max(1, Math.round(Math.min(y < y0 ? top : 1 + y1 - y, top - (x - x1 - 7.5) * 1.45, front - x - y) - (y < y0 && x < x1 + 8 ? 0 : 1.5 * noise2(x / 5, y / 5, 81))));
+}
+// 屋根の斜面の値。素材 m に縦の筋を付け、縁（edge）を明るくする
+const tile = (m, x, edge) => vox(m, edge ? 2 : mod(x, 3) === 0 ? 1 : 0);
+// 切妻の屋根。棟は x の向き。家の範囲と屋根の高さ roof・手前の軒の出 eave は、家の定数から取る（奥の軒の出は 3）。
+// side: 左右への張り出し、curve: 反り（1 でまっすぐ）、paint(x, u): 屋根の面の値（u は 0: 軒先..1: 棟）、gable: 妻の壁の値
+function buildRoof(v, { x0, x1, y0, y1, roof, eave }, base, side, curve, paint, gable = PLASTER) {
+  const cy = (y0 + y1) / 2;
+  for (let y = y0 - 3; y < y1 + eave; y++) {
+    const half = y < cy ? cy - y0 + 3 : y1 + eave - cy, u = 1 - Math.abs(y + 0.5 - cy) / half, top = base + 1 + Math.round(roof * u ** curve);
+    fill(v, x0 - side, y, base, x1 + side, y + 1, top, (x, b, z) => (z > top - 3 ? paint(x, u) : x >= x0 && x < x1 ? gable : 0));
+  }
+}
+// 雪。上の空いた面のうち、模様の濃い所だけを白くする。amount(x, y, z): 積もる割合の目安（0: 積もらない）、snow: 雪の値（省くと、影を受けない白）
+function laySnow(v, amount, snow) {
+  for (let y = v.y0; y < v.y0 + v.ny; y++) for (let x = v.x0; x < v.x0 + v.nx; x++) {
+    const z = topZ(v, x, y);
+    if (onScene(x, y) && noise2((x - y) / 7, (x + y) / 11, 207) + 0.1 * (hash3(x, y, 208) - 0.5) < amount(x, y, z)) vset(v, x, y, z, snow ?? flat(M.STONE, hash3(x, y, 209) < 0.25 ? 6 : 7));
+  }
+}
+// 1 つの月の体積 vol から、止まっている物の絵・水面と滝の画素・木の揺れる絵を作る。baseZ(t): 木の根もとの高さ、fallRange(x, y, z): 滝の画素の [落ちる先の高さ, 落ち始めの高さ]（滝の無い月は省く）
+function makeStage(vol, trees = [], baseZ, fallRange) {
+  const grown = trees.map((t) => growTree(t, baseZ(t)));
+  for (const [pts, r0, r1] of grown.flatMap((g) => g.branches)) for (let k = 1; k < pts.length; k++) limb(vol, pts[k - 1], pts[k], r0 + (r1 - r0) * (k - 1) / (pts.length - 1), r0 + (r1 - r0) * k / (pts.length - 1), barkAt);
+  const canopies = trees.map((t, k) => Array.from({ length: SWAY.frames }, (_, f) => buildCanopy(t, grown[k].puffs, f)));
+  // 影と水面の映り込みには、花や葉も数える。滝は光を通すので数えない
+  const solid = makeVolume(TRAY_MIN - 8, TRAY_MIN - 8, vol.z0, TRAY_MAX + 8, TRAY_MAX + 8, 86);
+  for (const v of [vol, ...canopies.map((c) => c[0])]) {
+    for (let z = 0, i = 0; z < v.nz; z++) for (let y = 0; y < v.ny; y++) for (let x = 0; x < v.nx; x++, i++) if (v.data[i] && v.data[i] !== M.FALL) vset(solid, x + v.x0, y + v.y0, z + v.z0, v.data[i]);
+  }
+  const still = makeLayer(frame.bx, frame.by, frame.w, frame.h);
+  castVolume(vol, still, solid);
+  // 崖の上の縁に、明るい線を 1 本入れる
+  const rim = (i) => still.pos[i * 3 + 2] % 1 === 0, rocky = (i) => still.mat[i] === M.ROCK && !rim(i);
+  for (let i = 0; i < still.mat.length - 5 * frame.w; i++) if (still.mat[i] && rim(i) && !rim(i + frame.w) && [1, 2, 3, 4].some((k) => rocky(i + k * frame.w))) still.shade[i] = Math.min(7, still.shade[i] + 1);
+  // 滝の後ろに透ける物は、滝を除いた体積を描いて調べる
+  const behind = makeLayer(frame.bx, frame.by, frame.w, frame.h);
+  castVolume({ ...vol, data: vol.data.map((c) => (c === M.FALL ? 0 : c)) }, behind, solid);
+  // 水面の画素ごとに、水面で跳ね返った視線の先にある物を覚えておく
+  const water = [], fall = [], mirror = new Uint8Array(still.mat.length);
+  for (let i = 0; i < still.mat.length; i++) {
+    const [x, y, z] = still.pos.subarray(i * 3, i * 3 + 3);
+    if (still.mat[i] === M.FALL) {
+      const [z0, z1] = fallRange(x, y, z), edge = still.mat[i - 1] !== M.FALL || still.mat[i + 1] !== M.FALL;
+      const c = Math.floor(x - 0.01) - Math.floor(y - 0.01), relief = noise2(c / 2.4 + 50, z / 2.6, 27);   // 透けて見える岩の凹凸
+      fall.push({ i, c, z, z0, z1, edge, mat: behind.mat[i] === M.GRASS ? M.CLEAR_GRASS : M.CLEAR_ROCK, shade: behind.shade[i] + (relief > 0.62 ? 1 : relief < 0.36 ? -1 : 0) });
+    }
+    if (still.mat[i] !== M.WATER) continue;
+    let hit = 0;
+    for (let s = 0.5; s < 70 && !hit; s += 0.5) hit = vget(solid, Math.floor(x - s), Math.floor(y - s), Math.floor(z + 0.01 + s));
+    water.push({ i, x, y, shadow: still.shade[i] < FACE_SHADE[0] });
+    mirror[i] = hit & 31;
+  }
+  // 鏡面への映り込み。MIRROR_Z を境に上下を返した体積を、同じ向きから描く（影は省く）
+  const under = { ...solid, z0: 2 * MIRROR_Z - solid.z0 - solid.nz, data: new Uint16Array(solid.data.length) }, size = solid.nx * solid.ny;
+  for (let z = 0; z < solid.nz; z++) under.data.set(solid.data.subarray(z * size, (z + 1) * size), (solid.nz - 1 - z) * size);
+  under.data.forEach((c, i) => { if (c === RIM_SHINE) under.data[i] = flat(M.LACQUER, 2); });   // 縁の照りは映さない（盆の両端からはみ出し、点線のように見える）
+  const reflection = makeLayer(frame.bx, frame.by, frame.w, frame.h);
+  castVolume(under, reflection, null, UNDER_SHADE);
+  return { still, reflection, water, fall, mirror, puffs: grown.flatMap((g) => g.puffs), canopies: canopies.map((c) => c.map((v) => castSprite(v))) };
+}
+function drawStill(a) {
+  frame.mat.set(a.still.mat); frame.shade.set(a.still.shade); frame.depth.set(a.still.depth);
+  blit(a.reflection, MIRROR_BACK);
+}
+function drawCanopies(a) {
+  for (const c of a.canopies) blit(c[Math.floor(mod(time / SWAY.period, 1) * SWAY.frames)]);
+}
+// 水面の映り込みの色（素材ごとの [素材, 段]）。無い素材は、水を 1 段暗くするだけにする
+const MIRRORS = { [M.BLOSSOM]: [M.MIRROR, 5], [M.AJISAI]: [M.MIRROR, 5], [M.FUJI]: [M.MIRROR, 4], [M.VERMILION]: [M.MIRROR, 2] };
+// 水面の画素の [素材, 段]。映り込みは、横の列ごとに 1 ドットずつ左右へ揺らす
+function mirrorAt(a, w) {
+  const row = Math.floor(w.i / frame.w), m = a.mirror[w.i + Math.round(1.2 * Math.sin(row * 1.1 + Math.floor(time * 3) * 0.9))];
+  const [mat, s] = MIRRORS[m] ?? [M.WATER, m ? 3 : 4];
+  return [mat, s - (w.shadow ? 1 : 0)];
+}
+// 滝: 後ろの岩や草が水の色に染まって透け、その上を細い光の筋が落ちる。白くするのは、落ち口の縁と、砕ける下の端だけ
+function drawFall(a) {
+  const t = Math.floor(time * 10);
+  for (const { i, c, z, z0, z1, edge, mat, shade } of a.fall) {
+    const h = z1 - z0, low = (z1 - z) / h, len = h < 10 ? 4 : 9;
+    const fallen = z + time * FALL_SPEED * (0.85 + 0.3 * hash3(c, 0, 71)) * (h < 10 ? 0.6 : 1);   // 列ごとに速さを変える
+    const n = Math.floor(fallen / len), pick = hash3(c, n, 73), long = fallen / len - n < 0.35 + 0.65 * hash3(c, n, 74);
+    let m = mat, s = clamp(shade + (noise2(c / 2.2, fallen / 14, 75) > 0.55 ? 1 : 0) + (edge ? 1 : 0), 1, 6);   // 水の厚い所と縁は、少し明るい
+    if (long && pick < 0.1 + 0.16 * low) { m = M.FALL; s = 6; }
+    else if (long && pick < 0.3 + 0.16 * low) { m = M.FALL; s = 3; }
+    if (low < 1.6 / h) { if (hash3(c, t >> 1, 76) < 0.45) { m = M.FALL; s = 6; } else s = Math.min(7, s + 2); }   // 落ち口の縁の照り
+    else if (z - z0 < Math.min(3, h * 0.25) && hash3(c, Math.floor(z), t) < 0.55) { m = M.FALL; s = 7; }
+    frame.mat[i] = m; frame.shade[i] = s;
+  }
+}
+// 素材 m の、上を向いた面の画素。s: 明るさの段
+function topPixels({ mat, shade, pos }, m) {
+  const list = [];
+  for (let i = 0; i < mat.length; i++) if (mat[i] === m && pos[i * 3 + 2] % 1 === 0) list.push({ i, x: pos[i * 3], y: pos[i * 3 + 1], s: shade[i] });
+  return list;
+}
+// 濡れて空を映す石
+function drawWet(a) {
+  const t = Math.floor(time * 5);
+  for (const { i, x, y } of a.wet) {
+    if (noise2(x / 3.5, y / 2.5, 87) > 0.58) { frame.mat[i] = M.WATER; frame.shade[i] = hash3(i, t, 88) < 0.06 ? 7 : 5; }
+  }
+}
+// +y を向いた布。上の端 (x0, y, top) から、幅 w・丈 h。裾ほど風で揺れる。color(u, v): 布の左上からの位置ごとの [素材, 段]
+function drawCloth(x0, y, top, w, h, color) {
+  for (let v = 0; v < h; v++) {
+    const dx = Math.round(1.3 * v / h * Math.sin(time * 1.5 + x0 * 0.35 - v * 0.15));
+    // 1 つ下にも奥へ重ねて描き、揺れで行がずれた所に隙間を作らない
+    for (let u = 0; u < w; u++) for (const down of [0, 1]) plot(x0 + u + 0.5, y, top - v, ...color(u, v), 2 - down * 0.5, dx, down);
+  }
+}
+// 煙と湯気。根もとは細く濃く、昇るほどうねって広がり、上でちぎれて消える。揺らぎの模様ごと上へ流す
+function drawPlume({ x, y, z, rise, speed, width, drift, tone = 7 }, live) {
+  for (let h = 0; h < rise; h++) {
+    const q = h / rise, up = h - time * speed, half = 1.4 + width * Math.sqrt(q) * (0.7 + 0.6 * noise2(up / 7, 0, 142));
+    const cx = Math.round(drift * q * q + (0.6 + 2.8 * q) * Math.sin(up * 0.17) * Math.min(1, h / 6));
+    for (let dx = -Math.ceil(half); dx <= half; dx++) {
+      const thick = 1 - (dx / half) ** 2 + 2.2 * (noise2(dx / 2.8 + 50, up / 4.5, 141) - 0.5) * Math.min(1, q * 2.5) - 0.9 * q - (1 - live) * 2;
+      if (thick > 0.1) plot(x, y, z, M.STONE, tone - (thick > 0.75 ? 0 : thick > 0.4 ? 1 : 2), 60, cx + dx, -h);
+    }
+  }
+}
+// 木から散る花びらと葉。右へ流れ、左右に揺れて裏返りながら落ちる。景色の中に入った物は、奥行きで隠れる
+function drawFalling(a, live, { count, period, speed, dots, shade }) {
+  for (let k = 0; k < count * live; k++) {
+    const t = time / period + k / count, n = Math.floor(t), age = (t - n) * period, from = a.puffs[Math.floor(hash3(n, k, 173) * a.puffs.length)];
+    const x = from.x + 1.2 * age + 2, y = from.y - 0.6 * age + 2, z = from.z - speed * age, sway = Math.round(2 * Math.sin(age * 2.6 + k));
+    if (z < 1 || edgeD(x, y) < RIM) continue;
+    const shape = Math.floor(age * 4 + k) % 2 ? [[0, 0], [1, 0], [0, 1]] : [[0, 0], [0, -1], [1, -1]];
+    shape.slice(0, dots).forEach(([dx, dy], j) => plot(x, y, z, from.mat, shade - (j ? 1 : 0), 4, sway + dx, dy));
+  }
+}
+// 草や稲を渡る風の波（-1..1）。左から右へ進む
+const gustAt = (x, y, { len, speed }) => Math.sin(TAU * mod((x - y * 0.4 - time * speed) / len, 1));
+// 風の渡る早苗・稲・菜の花。波が通ると、面の画素 field は 1 段明るくなり、穂先 heads は右へ 1 ドットずれる。m・s: 穂先の素材と段
+function drawCrop(field, heads, wave, m, s) {
+  for (const p of field) frame.shade[p.i] = p.s + (gustAt(p.x, p.y, wave) > 0.3 ? 1 : 0);
+  for (const { x, y, z } of heads) { const gust = gustAt(x, y, wave) > 0.3 ? 1 : 0; plot(x, y, z, m, s + gust, 2, gust); }
+}
+// 地面にいる鳥。ふだんは立ち、period 秒のうち peck 秒は、頭を下げて餌をついばむ
+function drawForager({ x, y, z, period, peck }, art, colors) {
+  const busy = mod(time / period, 1) * period > period - peck && Math.floor(time * 3) % 4;   // ついばむ間も、ときどき頭を上げる
+  drawBitmap(busy ? art.peck : art.stand, x, y, z, colors, false, 8);
+}
+// 決まった所 at を順に渡る鳥。とまっている間に、ときどき art.act の姿（ついばむ・さえずる）になる。rise: 渡る道のふくらみ
+// 鳥だけの時計で動かし、主役でない間は新しく飛び立たず、飛んでいる途中なら着くまで進める（宙で止まらないように）
+function drawHopper(a, live, { stay, hop, at, rise = 3 }, art, colors) {
+  const c = a.bird ??= { clock: 0, last: 0 }, beat = stay + hop;
+  if (time < c.last) c.clock = 0;   // 月を選び直した
+  else if (live === 1 || c.clock % beat > stay) c.clock += time - c.last;
+  c.last = time;
+  const n = Math.floor(c.clock / beat), age = c.clock - n * beat, q = Math.max(0, (age - stay) / hop), flap = Math.floor(time * 7) % 2;
+  const from = at[n % at.length], to = at[(n + 1) % at.length], [x, y, z] = from.map((v, k) => v + (to[k] - v) * q);
+  const pose = q && art.up ? (flap ? art.up : art.down) : !q && age > 0.5 && age < 1.9 && Math.floor(age * 5) % 2 ? art.act : art.stand;
+  drawBitmap(pose, x, y, z + 4 * rise * q * (1 - q), colors, to[0] - to[1] > from[0] - from[1], 20);
+}
+// 輪を描いて飛ぶ鳥の、いまの位置と画面での向き (dx, dy)。pathAt(a): 角度 a の位置。主役でなくなる（live が 0 へ向かう）ときは、perch へ降りる
+function orbit(pathAt, perch, period, live) {
+  const a = TAU * mod(time / period, 1), near = THREE.MathUtils.smoothstep(live, 0, 1);
+  const at = (b) => pathAt(b).map((v, k) => perch[k] + (v - perch[k]) * near);
+  const [x, y, z] = at(a), [x1, y1, z1] = at(a + 0.05);
+  return { x, y, z, dx: x1 - y1 - x + y, dy: (x1 + y1) / 2 - z1 - (x + y) / 2 + z };
+}
+
+// ---- 4 月: 桜の岩山と太鼓橋 ----
+// 水の流れ: 中ほどの段では細く、段の手前では広い池になる
+const isPond = (y) => y >= TERRACE.y1;
+const riverX = (y) => RIVER.x + (isPond(y) ? 2.5 : 0);
+const riverHalf = (y) => (isPond(y) ? 13 - 3 * clamp((38 - y) / 4, 0, 1) : RIVER.half);
+const riverD = (x, y) => (y < PEAK.size ? 9 : Math.abs(x + 0.5 - riverX(y)) - riverHalf(y));   // 岸からの距離（水の上が負）
+const cliffX = (edge, { x1, y: foot, z0, z1 }, y) => (y < foot + z0 - z1 ? x1 + 1 : edge);   // 崖の右の端。石段を上り切った奥は、石段の幅まで張り出させて、踏み込む地面を作る
+const peakD = (x, y) => Math.max(x + 1 - cliffX(PEAK.size, APRIL_STEPS[0], y), y + 1 - PEAK.size, (x + y - 44) * 0.7);   // 岩山の縁からの距離（内側が 0 以下）
+const terraceD = (x, y) => Math.max(x + 1 - cliffX(TERRACE.x1, APRIL_STEPS[1], y), y + 1 - TERRACE.y1, (x + y - 69) * 0.7, y < PEAK.size || isPond(y) ? -9 : -riverD(x, y));
+// 地面の高さ（地面のボクセルの上端）
+function groundZ(x, y) {
+  if (peakD(x, y) <= 0) return PEAK.top + Math.round(1.5 * Math.exp(-(((x - CHERRIES[0].x) ** 2 + (y - CHERRIES[0].y) ** 2) / 40)));
+  return terraceD(x, y) <= 0 ? TERRACE.top : 1;
+}
+function buildGround(v) {
+  layGround(v, 4, (x, y) => {
+    const d = riverD(x, y), pond = isPond(y), top = d < 0 ? (pond ? RIVER.z : RIVER.upper) : groundZ(x, y), high = top > 1;
+    // 散り敷いた花びら。木の下ほど多い
+    const near = Math.max(0, ...CHERRIES.map((t) => 1 - Math.hypot((x - t.cx - 3) / t.rx, (y - t.cy) / t.ry) * 0.75));
+    const petal = hash3(x, y, 21) < 0.03 + 0.26 * near * noise2(x / 4, y / 4, 6), n = noise2(x / 6, y / 6, 2);
+    return [top, (a, b, z) => {
+      if (d < 0) return pond || z === top - 1 ? M.WATER : rock(x, y, z);
+      if (z < top - 1 - drip(x, y)) return high ? rock(x, y, z) : vox(M.EARTH, 1);
+      return z === top - 1 && petal ? flat(M.BLOSSOM, 4) : vox(M.GRASS, z < top - 1 ? 0 : n > 0.62 ? 2 : n < 0.3 ? 1 : 0);
+    }];
+  });
+  // 池の岸の石
+  const rnd = seededRandom(5);
+  for (const side of [-1, 1]) for (let y = TERRACE.y1 + 1; y < TRAY_MAX - RIM; y += 2.5 + rnd() * 2.5) {
+    const r = 1.1 + rnd() * 1.1, x = riverX(y) + side * (riverHalf(y) + 0.3);
+    if (edgeD(x, y) > RIM + r) blob(v, x, y, -0.6, r, r * 1.2, r * 1.1, vox(M.STONE, rnd() < 0.4 ? 1 : 0));
+  }
+}
+// 岩山の上の泉から流れ出る水と、2 段の滝
+function buildFalls(v) {
+  const { x0, x1, y } = FALLS[0];
+  fill(v, x0, 6, PEAK.top - 1, x1, y, PEAK.top, M.WATER);
+  for (let a = 6; a < y; a++) for (const x of [x0 - 1, x1]) if (hash3(x, a >> 1, 61) < 0.7) fill(v, x, a, PEAK.top - 1, x + 1, a + 1, PEAK.top + 1, vox(M.STONE, a & 2 ? 1 : 0));
+  for (const f of FALLS) {
+    fill(v, f.x0, f.y, f.z0, f.x1, f.y + 1, f.z1, M.FALL);
+    for (const [x, b, r] of [[f.x0 - 1, f.y + 2.5, 2], [f.x1 + 0.5, f.y + 2, 1.7]]) blob(v, x, b, f.z0, r, r, r * 1.3, vox(M.STONE, 0));   // 滝つぼの岩
+  }
+}
+// 太鼓橋。x の向きに渡り、左手前の面に反りが見える。欄干は手前だけに付け、反りの線を 2 本に絞る（奥の欄干も描くと、滝と重なって絡んで見える）
+const deckZ = (x) => TERRACE.top + BRIDGE.rise * Math.max(0, 1 - ((x + 0.5 - (BRIDGE.x0 + BRIDGE.x1) / 2) / ((BRIDGE.x1 - BRIDGE.x0) / 2)) ** 2);
+function buildBridge(v) {
+  const { x0, x1, y0, y1 } = BRIDGE;
+  for (let x = x0; x < x1; x++) {
+    const z = Math.round(deckZ(x)), post = (x - x0) % 5 === 0;
+    fill(v, x, y0, z - 2, x + 1, y1, z, (a, b, c) => (b === y1 - 1 || c < z - 1 ? M.VERMILION : vox(M.WOOD, 2)));
+    fill(v, x, y1 - 1, post ? z : z + 4, x + 1, y1, z + 5, vox(M.VERMILION, 2));
+  }
+}
+
+// 4 月の盆の、止まっている物の絵・水面の画素・動く物の絵を作る
+function buildApril() {
+  const vol = buildTray(76);
+  buildGround(vol);
+  buildBridge(vol);
+  buildFalls(vol);
+  for (const { x0, x1, y, z0, z1 } of APRIL_STEPS) buildSteps(vol, 'steps4', x0, x1, y, z0, z1);
+  return makeStage(vol, CHERRIES, (t) => groundZ(t.x, t.y), (x, y) => { const f = FALLS[y > TERRACE.y1 ? 1 : 0]; return [f.z0, f.z1]; });
+}
+
+// 池と流れの水面: 岸辺の物の映り込みの上を、明るい筋が流れる
+function drawRiver(a) {
+  const wave = Math.floor(time * 3);
+  for (const w of a.water) {
+    const y = Math.floor(w.y - time * RIVER.flow), x = Math.floor(w.x), d = riverD(w.x - 0.5, w.y);
+    let [mat, s] = mirrorAt(a, w);
+    // 岸に近い浅瀬は、底の小石が透ける
+    if (mat === M.WATER && d > -2.2 - 2.5 * noise2(w.x / 4, w.y / 4, 24)) {
+      const stone = hash3(x >> 1, Math.floor(w.y) >> 1, 25);
+      mat = M.CLEAR_BED; s = (w.shadow ? 3 : 4) + (stone < 0.22 ? 1 : stone > 0.8 ? -1 : 0);
+    } else if (mat === M.WATER && noise2(w.x / 2.4, w.y / 2.4, 28) > 0.68) s--;   // 深みに沈んだ石
+    if (hash3(x, Math.floor(y / 6), 13) < 0.07 && mod(y, 6) < 4) { mat = M.WATER; s = w.shadow ? 5 : 6; }   // 流れの筋
+    else if (d > -1.3 && d < 1 && hash3(x, Math.floor(w.y / 2) + wave, 17) < 0.18) { mat = M.WATER; s = 6; }   // 岸に寄せる波
+    frame.mat[w.i] = mat; frame.shade[w.i] = s;
+  }
+}
+// 滝つぼに広がる泡
+function drawFoam() {
+  const t = Math.floor(time * 8);
+  for (const f of FALLS) for (let k = 0; k < 20; k++) {
+    const u = hash3(k, t, 77 + f.y), d = hash3(k, t, 78) ** 2;
+    plot(f.x0 - 1 + u * (f.x1 - f.x0 + 2), f.y + 1 + d * 5, f.z0 + (1 - d) * 2.5 * hash3(k, t, 79), M.FALL, d < 0.3 ? 7 : 5);
+  }
+}
+// 池に浮かんで流れる花びら。岸に近いほど多い
+function drawFloats() {
+  const y0 = TERRACE.y1 + 4, len = TRAY_MAX - RIM - y0;
+  for (let k = 0; k < FLOATS; k++) {
+    const y = y0 + mod(hash3(k, 1, 31) * len + time * RIVER.flow * 0.7, len), u = hash3(k, 2, 31) * 2 - 1;
+    const x = riverX(y) + Math.sign(u) * Math.sqrt(Math.abs(u)) * (riverHalf(y) - 1.5) + 0.6 * Math.sin(time * 0.8 + k);
+    if (edgeD(x, y) < RIM + 1) continue;
+    plot(x, y, RIVER.z, M.BLOSSOM, 6, 1);
+    if (k % 3) plot(x, y, RIVER.z, M.BLOSSOM, 5, 1, 1);
+  }
+}
+// 鴨。橋の手前の池をひとりでめぐる。雄のマガモの緑の頭と白い首輪に、水から浮いて見える濃い茶色の体（淡い体は、水のきらめきに混ざる）
+const DUCK_ART = ['...hhh.......', '..hhehh......', 'ooohhhh......', '...hhh......k', '...www....bkk', '..ccccbbbbkk.', '.cccddddddbk.', '.ccdddddddd..', '..cbbbbbbb...'];
+const DUCK_COLORS = { h: [M.PINE, 1], e: [M.STONE, 7], b: [M.DUCK, 6], d: [M.BARK, 3], c: [M.BARK, 1], w: [M.STONE, 7], k: [M.LACQUER, 1], o: [M.YAMABUKI, 4] };
+function drawDuck() {
+  const a = mod(time / DUCK.period + 0.9, 1) * TAU;
+  const x = DUCK.x + DUCK.rx * Math.cos(a), y = DUCK.y + DUCK.ry * Math.sin(a);
+  const flip = -DUCK.rx * Math.sin(a) - DUCK.ry * Math.cos(a) > 0;   // 画面の右へ進む間は、右を向く
+  drawBitmap(DUCK_ART, x, y, RIVER.z, DUCK_COLORS, flip);
+  // 水を引く筋
+  for (let j = 0; j < 3; j++) if (hash3(j, Math.floor(time * 4), 0) < 0.8) plot(x, y, RIVER.z, M.WATER, 7, 1, (flip ? -1 : 1) * (7 + j * 2), 1 - (j >> 1));
+}
+
+function drawApril(a, live) {
+  drawRiver(a);
+  drawFall(a);
+  drawFoam();
+  drawFloats();
+  drawDuck();
+  drawCanopies(a);
+  drawFalling(a, live, PETALS);
+}
+
+// ---- 5 月: 棚田とこいのぼり ----
+// 点 (x, y) の地面: 段の番号 k、段の始まりからの距離 o、地面の高さ top、種類 kind（top: 竿の立ついちばん上の段、path・dike・tree・spout・water）
+function fieldAt(x, y) {
+  const px = x + 0.5 - FIELDS.x, py = y + 0.5 - FIELDS.y, angle = Math.atan2(py, px);
+  const r = Math.hypot(px, py), d = r + FIELDS.wobble * (noise2(x / 10 + 30, y / 10, 71) - 0.5);
+  const k = FIELDS.start.findLastIndex((a) => d >= a), z = FIELDS.z[k], o = d - FIELDS.start[k];
+  const side = Math.abs(r * (angle - FIELD_PATH.angle));
+  const last = FIELDS.start.length - 1, slope = clamp((d - FIELDS.start[1] + 1) / (FIELDS.start[last] + 2 - FIELDS.start[1]), 0, 1);
+  if (side < FIELD_PATH.half && d > FIELDS.start[1] - 2 && d < FIELDS.start[last] + 2) {
+    return { k, o, kind: 'path', top: 2 * Math.round((FIELDS.z[0] + (FIELDS.z[last] - FIELDS.z[0]) * slope) / 2) + 1 };
+  }
+  if (k === 0) {
+    // 竿の脇から、最初の落ち口へ水を引く細い水路
+    const ditch = d > 16 && Math.abs(r * (angle - SPOUTS[0])) < 1.5;
+    return { k, o: 0, kind: ditch ? 'water' : 'top', top: ditch ? z - 1 : z };
+  }
+  if (KEYAKI.some((t) => Math.hypot(x - t.x, y - t.y) < 3.2)) return { k, o, kind: 'tree', top: z };
+  if (o < 1.3 && SPOUTS[k - 1] !== undefined && Math.abs(r * (angle - SPOUTS[k - 1])) < 1.5) return { k, o, kind: 'spout', top: FIELDS.z[k - 1] - 1 };
+  const out = k < last ? FIELDS.start[k + 1] - d : 99;   // 段の外側の縁まで
+  const lip = SPOUTS[k] !== undefined && k > 0 && Math.abs(r * (angle - SPOUTS[k])) < 1.5;   // 水の落ち口では、畦を切る
+  const dike = (out < 1.7 && !lip) || edgeD(x, y) < RIM + 1.6 || side < FIELD_PATH.half + 1.4 || DIKES[k].some((a) => Math.abs(r * (angle - a)) < 0.8);
+  return { k, o, kind: dike ? 'dike' : 'water', top: dike ? z : z - 1 };
+}
+function buildFields(v) {
+  const sprouts = [];
+  layGround(v, 5, (x, y) => {
+    const c = fieldAt(x, y), n = noise2(x / 5, y / 5, 2);
+    // 早苗は、5 ボクセルおきの列に植える（詰めると、水面が見えずざわつく）
+    if (c.kind === 'water' && mod(x, 5) === 0 && mod(y, 5) === 0 && c.o > 1.5) {
+      vset(v, x, y, c.top, flat(M.LEAF, 2));
+      sprouts.push({ x: x + 0.5, y: y + 0.5, z: c.top + 1 });
+    }
+    // 段の側面は、草の土手に、ところどころ石をのぞかせる
+    return [c.top, (a, b, z) => {
+      if (c.kind === 'path') return z >= c.top - 1 ? vox(M.STONE, 2) : vox(M.STONE, 1);
+      if (c.kind === 'spout') return z < FIELDS.z[c.k] - 1 ? vox(M.EARTH, 1) : M.FALL;
+      if (c.kind === 'water' && z >= c.top - 1) return M.WATER;
+      if (z >= c.top - 1) return vox(M.GRASS, c.kind === 'dike' ? 2 : n > 0.6 ? 2 : n < 0.3 ? 1 : 0);
+      const m = noise2((a - b) / 6 + 60, z / 3, 15);
+      return m > 0.8 ? vox(M.STONE, 1) : vox(M.GRASS, m < 0.3 ? 1 : 0);
+    }];
+  });
+  return sprouts;
+}
+// 地蔵堂。前の開いた小さなお堂に、赤い前掛けの石を納める（人に見えないよう、顔は描かない）
+function buildJizo(v) {
+  const { x0, x1, y0, y1, wall } = JIZO, z = FIELDS.z[0], base = z + wall, cx = (x0 + x1) / 2;
+  fill(v, x0 - 1, y0 - 1, z, x1 + 1, y1 + 2, z + 1, vox(M.STONE, 2));
+  fill(v, x0, y0, z + 1, x1, y1, base, (x, y, c) => (y > y0 + 1 && x > x0 && x < x1 - 1 && c < base - 1 ? 0 : x > x0 && x < x1 - 1 && c < base - 1 ? flat(M.LACQUER, 2) : vox(M.WOOD, 1)));
+  buildRoof(v, JIZO, base, 2, 1.15, (x, u) => tile(M.BARK, x, u < 0.15));
+  blob(v, cx, y1 - 0.5, z + 2.5, 1.8, 1.8, 2.6, (x, y, c) => (c > z + 2 ? flat(M.CRIMSON, 4) : vox(M.STONE, 3)));
+  blob(v, cx, y1 - 0.5, z + 5.8, 1.6, 1.6, 1.7, vox(M.STONE, 3));
+}
+function buildMay() {
+  const vol = buildTray(KOI.top + 1);
+  const sprouts = weather(vol, 'steps5', buildFields);
+  weather(vol, 'jizo', buildJizo);
+  fill(vol, KOI.x, KOI.y, FIELDS.z[0], KOI.x + 1, KOI.y + 1, KOI.top, vox(M.WOOD, 2));
+  for (let k = 0; k < 8; k++) for (const side of [-1, 1]) { const d = side * Math.round(k * 0.4); vset(vol, KOI.x + d, KOI.y - d, FIELDS.z[0] + 7 - k, vox(M.WOOD, 1)); }   // 竿の根もとの、短い支え木
+  const stage = makeStage(vol, KEYAKI, (t) => fieldAt(t.x, t.y).top, (x, y, z) => { const k = FIELDS.z.findIndex((a) => z > a - 1.01); return [FIELDS.z[k] - 1, FIELDS.z[Math.max(0, k - 1)]]; });
+  return { ...stage, sprouts };
+}
+// 田の水面: 空の明るさがゆっくり流れ、ときどき光る
+function drawPaddies(a) {
+  const t = Math.floor(time * 4);
+  for (const w of a.water) {
+    let [mat, s] = mirrorAt(a, w);
+    if (noise2((w.x - w.y) / 7 - time * 0.35, (w.x + w.y) / 5, 23) > 0.6) s++;
+    else if (mat === M.WATER && noise2(w.x / 7, w.y / 7, 26) > 0.68) { mat = M.CLEAR_BED; s = w.shadow ? 3 : 4; }   // 浅い水に、底の土が透ける
+    if (hash3(Math.floor(w.x), Math.floor(w.y), t) < 0.002) s = 7;
+    frame.mat[w.i] = mat; frame.shade[w.i] = s;
+  }
+}
+// こいのぼり。竿から右へ、うねりながら泳ぐ。画面の向きの絵を、うねりに合わせて縦の列ごとに上下させて描く
+const STREAMER_COLORS = [[M.CRIMSON, 4], [M.GOLD, 5], [M.STONE, 7], [M.LEAF, 3], [M.INDIGO, 3]];
+function drawKoi() {
+  const { x, y, top, fish } = KOI;
+  fish.forEach((f, n) => {
+    const phase = TAU * mod(time / KOI.period, 1) + n * 1.3;
+    for (let u = 0; u < f.len; u++) {
+      const q = u / f.len, wave = Math.round((0.3 + 2 * q) * Math.sin(phase - u * 0.42) + 1.5 * q * q);
+      // 胴の幅は口から尾へ細くなり、尾で広がる
+      const h = f.streamer ? f.h : Math.max(2, Math.round(f.h * (q < 0.12 ? 0.8 : q < 0.8 ? 1 - 0.62 * ((q - 0.12) / 0.68) ** 1.6 : 0.42 + 2.8 * (q - 0.8))));
+      for (let k = 0; k < h; k++) {
+        const v = (k + 0.5) / h;   // 0: 背、1: 腹
+        let c;
+        if (f.streamer) {
+          if (q > 0.75 && (k + u) % 2) continue;   // 吹き流しの先は裂ける
+          c = STREAMER_COLORS[k];
+        } else {
+          if (q > 0.88 && Math.abs(v - 0.5) < 0.2) continue;   // 尾の切れ込み
+          const dark = f.mat === 'LACQUER' ? 2 : 3, m = M[f.mat];
+          c = v > 0.72 && q < 0.8 ? [M.STONE, 7] : q > 0.25 && q < 0.8 && (u + (k % 2) * 2) % 4 === 0 ? [m, dark + 2] : [m, dark + (v < 0.3 ? 1 : 0)];
+          if (u < 1) c = [M.STONE, 7];   // 口の輪
+          if (u >= 2 && u <= 4 && k >= 1 && k <= 2) c = u === 3 && k === 2 ? [M.LACQUER, 0] : [M.STONE, 7];   // 目
+        }
+        plot(x, y, f.z, c[0], c[1], 4, u + 1, k + wave - (h >> 1));
+      }
+    }
+  });
+  // 竿の先の矢車
+  const turn = Math.floor(time * 6) % 2;
+  for (const [dx, dy] of turn ? [[0, -2], [0, 2], [-2, 0], [2, 0], [0, -1], [0, 1], [-1, 0], [1, 0]] : [[-2, -2], [2, 2], [-2, 2], [2, -2], [-1, -1], [1, 1], [-1, 1], [1, -1]]) plot(x, y, top, M.GOLD, 5, 4, dx, dy - 1);
+  plot(x, y, top, M.GOLD, 7, 5, 0, -1);
+}
+// つばめ。竿の左の、何も無い空で輪を描く（田の上を飛ばすと、水面と早苗に紛れる）
+const SWALLOW_ART = {
+  up: ['......##......', '......####....', '.......####...', '.###########..', '###wwww######.', '.rrwwwww...###', '............##'],
+  down: ['.###########..', '###wwww######.', '.rrw####w..###', '.....####...##', '.....###......', '......#.......'],
+  away: ['...#...', '#..#..#', '.#####.', '..###..', '..###..', '..#.#..', '.#...#.'],
+  perch: ['..##....', '.####...', '#r###...', '.rw###..', '..ww###.', '...w.###', '......##'],
+};
+const SWALLOW_COLORS = { '#': [M.INDIGO, 4], w: [M.STONE, 7], r: [M.CRIMSON, 3] };
+const swallowAt = (a) => [1 + 6 * Math.cos(a), 29 - 6 * Math.cos(a), 69 + 7 * Math.sin(a)];
+function drawSwallow(live) {
+  if (live < 0.02) return drawBitmap(SWALLOW_ART.perch, ...SWALLOW.perch, SWALLOW_COLORS, false);
+  const { x, y, z, dx, dy } = orbit(swallowAt, SWALLOW.perch, SWALLOW.period, live);
+  const art = Math.abs(dx) < Math.abs(dy) * 0.25 ? (dy < 0 ? SWALLOW_ART.away : [...SWALLOW_ART.away].reverse()) : Math.floor(time * 7) % 3 ? SWALLOW_ART.up : SWALLOW_ART.down;
+  drawBitmap(art, x, y, z, SWALLOW_COLORS, dx > 0);
+}
+function drawMay(a, live) {
+  drawPaddies(a);
+  drawFall(a);
+  drawCrop([], a.sprouts, BREEZE, M.LEAF, 3);
+  drawCanopies(a);
+  drawKoi();
+  drawSwallow(live);
+}
+
+// ---- 6 月: 紫陽花の寺の石段 ----
+const hillZ = (x, y) => climbZ(STAIRS, x, y);   // 斜面の高さ
+const inPuddle = (x, y) => ((x + 0.5 - PUDDLE.x) / PUDDLE.rx) ** 2 + ((y + 0.5 - PUDDLE.y) / PUDDLE.ry) ** 2 + 0.5 * (noise2(x / 3, y / 3, 82) - 0.5) < 1;
+function buildHill(v) {
+  const { x0, x1, y0, y1, top } = STAIRS;
+  layGround(v, 6, (x, y) => {
+    const h = hillZ(x, y), water = inPuddle(x, y), n = noise2(x / 3, y / 3, 83);
+    return [water ? 0 : h, (a, b, z) => {
+      if (water) return z > -2 ? M.WATER : M.EARTH;
+      if (h === 1 && z === 0) return paving(x, y);
+      if (y < y0 && h === top && z === h - 1) return vox(M.EARTH, n > 0.6 ? 2 : 0);   // 山門の前の砂
+      return flat(M.LEAF, n * 2.6 - 0.5);   // 紫陽花の葉の茂み
+    }];
+  });
+  buildSteps(v, 'steps6', x0, x1, y1, 1, top);
+  for (let y = y0; y < y1; y++) for (const x of [x0 - 1, x1]) fill(v, x, y, 1, x + 1, y + 1, 3 + y1 - y, vox(M.STONE, 2));   // 石段の両脇の縁石
+}
+// 紫陽花の花の玉を、葉の見える間隔で斜面に並べる。青と紫は、かたまりごとに入れ替わる。花の玉の位置を返す
+function buildAjisai(v) {
+  const rnd = seededRandom(85), heads = [];
+  for (let gy = TRAY_MIN; gy < TRAY_MAX; gy += AJISAI_GAP) for (let gx = TRAY_MIN; gx < TRAY_MAX; gx += AJISAI_GAP) {
+    const x = gx + rnd() * 2.6, y = gy + rnd() * 2.6, r = 1.7 + rnd() * 1.6, pick = rnd(), pale = rnd() < 0.15 ? 1.5 : 0;
+    const h = hillZ(Math.floor(x), Math.floor(y)), z = h + r * 0.5;
+    if (h < 2 || edgeD(x, y) < RIM + 1 || (x > STAIRS.x0 - 1 - r && x < STAIRS.x1 + 1 + r * 0.5) || (y < STAIRS.y0 + 1 && h > STAIRS.top - 2)) continue;
+    const up = (x + y - HERON.x - HERON.y) / 2 - z;   // アオサギの足もとから見た、画面の上下のドット
+    if (Math.abs(x - y - HERON.x + HERON.y) < 9 && up > -22) continue;   // アオサギの後ろは、形が見えるよう葉だけにする
+    const m = noise2(x / 9, y / 9, 84) + (pick - 0.5) * 0.25 < 0.5 ? M.AJISAI : M.FUJI;
+    heads.push({ x, y, z, r, m, pale });
+  }
+  // 玉を受ける大きな葉を、画面の左・右・手前の地面に沿って広げる。玉を隠さないよう、先に低く置く
+  for (const { x, y, r } of heads) for (const [i, j] of [[-1, 1], [1, -1], [1, 1]]) {
+    const a = x + i * r, b = y + j * r;
+    if (edgeD(a, b) > RIM + 2) blob(v, a, b, hillZ(Math.floor(a), Math.floor(b)), 1.7, 1.7, 1, flat(M.PINE, 1 + 2 * hash3(a * 9, b * 9, i)));
+  }
+  // 小花の粒。明るい花びらと、粒の隙間の影を散らし、輪郭も所々欠けさせる
+  for (const { x, y, z, r, m, pale } of heads) blob(v, x, y, z, r, r, r, (a, b, c) => {
+    const i = a + 0.5 - x, j = b + 0.5 - y, k = c + 0.5 - z, grain = hash3(a, b, c);
+    if (Math.hypot(i, j, k) > r - 0.5 && grain < 0.3) return vget(v, a, b, c);
+    return flat(m, 3 + 1.7 * leafLight(i, j, k) / r + pale + (grain > 0.68 ? 1 : grain < 0.42 ? -0.6 : 0));
+  });
+  return heads;
+}
+// 山門。柱の間から奥が見え、反りのある入母屋の屋根を載せる
+function buildGate(v) {
+  const { x0, x1, y0, y1, post, roof, eave } = GATE, z = STAIRS.top, cy = (y0 + y1) / 2, eaveZ = z + post;
+  fill(v, x0 - 1, y0 - 1, z, x1 + 1, y1 + 1, z + 1, M.STONE);
+  for (const y of [y0, y1 - 2]) {
+    for (const x of [x0, STAIRS.x0 - 1, STAIRS.x1 - 1, x1 - 2]) fill(v, x, y, z + 1, x + 2, y + 2, eaveZ, M.WOOD);
+    fill(v, x0, y, eaveZ - 5, x1, y + 2, eaveZ, (a, b, c) => (c === eaveZ - 5 || c === eaveZ - 1 ? vox(M.WOOD, 2) : mod(a - x0, 4) < 2 ? vox(M.WOOD, 1) : PLASTER));   // 梁と、白い小壁
+  }
+  // 両脇の間の白壁
+  for (const [a, b] of [[x0 + 2, STAIRS.x0 - 1], [STAIRS.x1 + 1, x1 - 2]]) fill(v, a, y1 - 2, z + 1, b, y1 - 1, eaveZ - 5, (x, y, c) => (c < z + 4 ? vox(M.WOOD, 1) : PLASTER));
+  fill(v, x1 - 2, y0 + 2, z + 1, x1 - 1, y1 - 2, eaveZ, (x, y, c) => (c < z + 4 ? vox(M.WOOD, 1) : PLASTER));
+  const halfY = (y1 - y0) / 2 + eave, curve = (t) => roof * clamp(t, 0, 1) ** 1.45;
+  for (let y = Math.floor(cy - halfY); y < cy + halfY; y++) for (let x = x0 - eave; x < x1 + eave; x++) {
+    const end = Math.min(x + 1 - x0 + eave, x1 + eave - x), side = halfY - Math.abs(y + 0.5 - cy) + 0.5;   // 妻の端と、軒先からの距離
+    const lift = 1.6 * Math.max(0, 1 - end / 9) * Math.max(0, 1 - side / 7), h = Math.round(eaveZ + 1 + lift + Math.min(curve(side / halfY), end <= 5 ? curve(end / halfY) : roof));
+    fill(v, x, y, Math.round(eaveZ + lift), x + 1, y + 1, h, (a, b, c) => (side < 1.6 || end < 1.6 ? vox(M.BARK, 2) : c < h - 3 && end <= 7 ? vox(M.STONE, 2) : vox(M.BARK, mod(x - x0, 3) === 0 ? 1 : 0)));
+  }
+  const top = eaveZ + roof;
+  fill(v, x0 - eave + 5, cy - 1, top, x1 + eave - 5, cy + 1, top + 2, vox(M.BARK, 1));
+  for (const x of [x0 - eave + 5, x1 + eave - 7]) fill(v, x, cy - 1, top + 2, x + 2, cy + 1, top + 3, vox(M.BARK, 1));
+  // 軒先のしずくの落ちる点
+  return Array.from({ length: 9 }, (_, k) => ({ x: x0 - eave + 2 + k * (x1 - x0 + 2 * eave - 4) / 8, y: cy + halfY, z: eaveZ }));
+}
+// 開いて寝かせた番傘。縁と柄の先で地面に着く。軸を横へ倒し、柄を見せる（軸を手前へ向けると柄が隠れ、輪の模様が目玉に見える）。しずくの落ちる縁の点を返す
+function buildUmbrella(v) {
+  const { at, axis, r, grip } = UMBRELLA, [ax, ay, az] = axis.map((a) => a / Math.hypot(...axis));
+  fill(v, ...at.map((a) => Math.floor(a - grip)), ...at.map((a) => Math.ceil(a + grip)), (x, y, z) => {
+    const p = [x + 0.5 - at[0], y + 0.5 - at[1], z + 0.5 - at[2]], h = -(p[0] * ax + p[1] * ay + p[2] * az), q = [p[0] + h * ax, p[1] + h * ay, p[2] + h * az], d = Math.hypot(...q);   // h: てっぺんから軸に沿った長さ、q: 軸からの向き
+    if (z < 1) return vget(v, x, y, z);
+    if (d < 0.75 && h > -0.8 && h < grip) return h < 0.6 ? flat(M.LACQUER, 2) : flat(M.WOOD, 4);
+    if (d > r || Math.abs(h - d * 0.5) > 0.75) return vget(v, x, y, z);
+    const lit = 3.4 + leafLight(...q) / r * 1.6;
+    return d > 4.2 && d < 5.7 ? flat(M.STONE, lit + 2.5) : flat(M.CRIMSON, lit);
+  });
+  return [-3.5, 0, 3.5].map((a) => ({ x: at[0] + a, y: at[1] + 2, z: 3 }));
+}
+function buildJune() {
+  const vol = buildTray(76);
+  buildHill(vol);
+  const heads = buildAjisai(vol), drips = [...weather(vol, 'gate', buildGate), ...buildUmbrella(vol)];
+  for (let k = 0; k < heads.length; k += 5) { const { x, y, z, r } = heads[k]; drips.push({ x: x + r, y: y + r, z }); }
+  // 雨としずくの落ちる先の高さ
+  const ground = (x, y, z) => topZ(vol, Math.floor(x), Math.floor(y), z) + 1;
+  for (const d of drips) d.end = ground(d.x, d.y, Math.floor(d.z));
+  const spots = [], rnd = seededRandom(91);
+  while (spots.length < 400) {
+    const x = TRAY_MIN + rnd() * (TRAY_MAX - TRAY_MIN), y = TRAY_MIN + rnd() * (TRAY_MAX - TRAY_MIN);
+    if (edgeD(x, y) > RIM) { const z = ground(x, y); spots.push({ x, y, z, water: z === 0 }); }
+  }
+  const stage = makeStage(vol, CEDARS, (t) => hillZ(t.x, t.y));
+  return { ...stage, drips, spots, wet: topPixels(stage.still, M.STONE).filter((p) => p.y > STAIRS.y0 && p.s > 1) };
+}
+// 雨の筋。落ちた所で、水たまりなら波紋が広がり、ほかは小さく跳ねる
+function drawRain(a, live) {
+  for (let k = 0; k < RAIN.count * live; k++) {
+    const period = RAIN.top / RAIN.speed + RAIN.splash, t = time / period + hash3(k, 0, 92), n = Math.floor(t), age = (t - n) * period;
+    const { x, y, z, water } = a.spots[Math.floor(hash3(k, n, 93) * a.spots.length)], h = RAIN.top - age * RAIN.speed, q = (h - z) / -RAIN.speed / RAIN.splash;
+    if (q < 0) for (let j = 0; j < RAIN.len; j++) plot(x, y, h + j, M.FALL, j < 2 ? 6 : 3, 2);
+    else if (q < 1 && water) for (let j = k % 3 ? 12 : 0; j < 12; j++) plot(x + Math.cos(j / 12 * TAU) * q * 3, y + Math.sin(j / 12 * TAU) * q * 3, z, M.WATER, 6, 1);   // 重なって泡に見えないよう、3 粒に 1 つだけ
+    else if (q < 0.5) for (const dx of [-1, 1]) plot(x, y, z, M.FALL, 6, 2, dx * (q < 0.25 ? 1 : 2), q < 0.25 ? -1 : 0);
+  }
+}
+// しずく。縁でふくらんでから落ちる
+function drawDrips(a, live) {
+  for (let k = 0; k < Math.floor(a.drips.length * live); k++) {   // live は丸め誤差で 1 をわずかに超えることがある
+    const d = a.drips[k], period = DRIP.period[0] + hash3(k, 1, 94) * (DRIP.period[1] - DRIP.period[0]), age = (mod(time / period + hash3(k, 2, 94), 1) - 0.4) * period;
+    const z = d.z - (age > 0 ? DRIP.gravity / 2 * age * age : 0);
+    if (z < d.end) continue;
+    plot(d.x, d.y, z, M.FALL, 7, 3);
+    if (age > 0.1) plot(d.x, d.y, z + 1, M.FALL, 4, 3);
+  }
+}
+// アオサギ。雨の水たまりに立ち、ときどき首を下ろす
+const HERON_ART = {
+  stand: ['.....wwkkk.....', 'yyyyywkwwkkk...', '.....wwwd......', '......wwd......', '.....wwd.......', '....wwd........', '....wwd........', '....wwwd.......', '....wwwgggg....', '.....wwggggg...', '.....wwgggggg..', '......wggggddd.', '.......ggdddddd', '........gg..ddd', '........l.l....', '........l.l....', '........l.l....', '........l.l....', '.......ll.ll...'],
+  peck: ['......gggg.....', '....dggggggg...', '...wwdggggggg..', '..wwd.gggggddd.', '..wwd..ggdddddd', '..wwd...gg..ddd', '..wwd...l.l....', '.kwwd...l.l....', '.wkw....l.l....', '.ywk....l.l....', '.y.....ll.ll...'],
+};
+const HERON_COLORS = { g: [M.KAWARA, 3], d: [M.KAWARA, 0], w: [M.STONE, 7], k: [M.KAWARA, 0], y: [M.GOLD, 4], l: [M.BARK, 2] };
+function drawJune(a, live) {
+  for (const w of a.water) [frame.mat[w.i], frame.shade[w.i]] = mirrorAt(a, w);
+  drawWet(a);
+  drawCanopies(a);
+  drawForager(HERON, HERON_ART, HERON_COLORS);
+  drawDrips(a, live);
+  drawRain(a, live);
+}
+
+// ---- 7 月: 七夕の町家 ----
+function buildMachiya(v) {
+  const { x0, x1, y0, y1, floor, wall, roof } = MACHIYA, post = (x) => mod(x - x0, 8) === 0 || x === x1 - 1;
+  // 1 階: 格子と、のれんの奥の暗い入口
+  fill(v, x0, y0, 1, x1, y1, floor, (x, y, z) => {
+    if (y < y1 - 1) return z < 4 ? vox(M.WOOD, 1) : PLASTER;
+    if (x > DOOR.x0 - 1 && x < DOOR.x1 && z < DOOR.top) return 0;
+    if (z < 3 || post(x) || z === DOOR.top || z === floor - 1) return vox(M.WOOD, 1);
+    return z > DOOR.top ? PLASTER : mod(x, 2) ? M.WOOD : flat(M.LACQUER, 2);
+  });
+  fill(v, DOOR.x0, y1 - 2, 1, DOOR.x1, y1 - 1, DOOR.top, flat(M.LACQUER, 2));
+  // 2 階: 白壁に、簾を下ろした窓
+  fill(v, x0 + 1, y0 + 1, floor, x1 - 1, y1 - 2, wall, (x, y, z) => {
+    if (y < y1 - 3) return PLASTER;
+    if (z > wall - 3 || z < floor + 5 || post(x - 1)) return vox(M.WOOD, 1);
+    return mod(x - x0 - 1, 8) < 2 || mod(x - x0 - 1, 8) > 6 ? PLASTER : vox(M.THATCH, mod(z, 2) ? 2 : 0);
+  });
+  // 1 階の庇と、大屋根
+  for (let y = y1 - 3; y < y1 + 7; y++) {
+    const z = floor + 4 - Math.round((y - y1 + 3) * 0.55);
+    fill(v, x0 - 1, y, z - 2, x1 + 2, y + 1, z, (x) => tile(M.KAWARA, x, y === y1 + 6));
+  }
+  buildRoof(v, MACHIYA, wall, 2, 1.15, (x, u) => tile(M.KAWARA, x, u < 0.12 || x === x1 + 1));
+  const rz = wall + roof, ry = (y0 + y1) / 2 - 1;
+  fill(v, x0 - 2, ry, rz, x1 + 2, ry + 2, rz + 3, vox(M.KAWARA, 1));
+  for (const x of [x0 - 2, x1]) fill(v, x, ry, rz + 3, x + 2, ry + 2, rz + 4, M.KAWARA);
+}
+// 平屋。手前の壁は朝顔が覆う
+function buildHiraya(v) {
+  const { x0, x1, y0, y1, wall } = HIRAYA;
+  fill(v, x0, y0, 1, x1, y1, wall, (x, y, c) => (c < 5 || c > wall - 3 || y === y1 - 1 && x === x1 - 1 ? vox(M.WOOD, 1) : y > y0 + 3 && y < y1 - 3 && c > 8 && c < 15 ? (mod(y, 2) ? vox(M.WOOD, 1) : flat(M.LACQUER, 2)) : PLASTER));
+  buildRoof(v, HIRAYA, wall, 2, 1.15, (x, u) => tile(M.KAWARA, x, u < 0.12));
+}
+// 朝顔。白い壁の前に立てた支柱へ、3 株を軒の近くまで登らせ、葉と白い芯の花を左右へ互い違いに付ける（葉で壁を埋めると、緑の板に見える）
+function buildAsagao(v) {
+  const { x0, y1, wall } = HIRAYA, y = y1 + 1;
+  const put = (x, c, cells, paint) => { for (const [a, b] of cells) vset(v, x + a, y, c + b, paint(a, b)); };
+  [17, 17, 14].forEach((top, k) => {
+    const x = x0 + 3 + k * 4;
+    fill(v, x, y1, 1, x + 1, y, wall - 2, vox(M.THATCH, 2));
+    fill(v, x, y, 1, x + 1, y + 1, top + 1, flat(M.LEAF, 0));   // つる
+    for (let c = 2, n = k; c <= top; c += 3, n++) {
+      const side = n % 2 ? 1 : -1, tone = 0.8 + 1.8 * hash3(k, c, 105);
+      put(x + side, c, [[-1, 1], [1, 1], [-1, 0], [0, 0], [1, 0], [0, -1]], (a, b) => flat(M.LEAF, tone + b));
+    }
+    for (let c = 4 + k * 2 % 3, n = k; c <= top + 1; c += 5, n++) {
+      const [m, s] = [[M.CRIMSON, 5], [M.INDIGO, 4], [M.FUJI, 4]][n % 3];
+      put(x + (n % 2 ? -1 : 1), c, [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]], (a, b) => (a || b ? flat(m, s + (b > 0 ? 1 : 0)) : flat(M.STONE, 7)));
+    }
+  });
+}
+function buildJuly() {
+  const vol = buildTray(60);
+  layGround(vol, 7, (x, y) => {
+    if (y >= CANAL.y0 && y < CANAL.y1) return [CANAL.z, M.WATER];
+    return [1, (a, b, z) => (z < 0 ? rock(x, y, z) : y === CANAL.y0 - 1 || y === CANAL.y1 ? vox(M.STONE, 2) : paving(x, y))];   // 岸の縁石と、石畳
+  });
+  fill(vol, SLAB.x0, CANAL.y0 - 2, 1, SLAB.x1, CANAL.y1 + 2, 3, (x, y, z) => vox(M.STONE, z === 1 ? 1 : y % 5 ? 3 : 2));
+  weather(vol, 'machiya', buildMachiya);
+  weather(vol, 'hiraya', buildHiraya);
+  buildAsagao(vol);
+  // 笹の根もとを押さえる石
+  for (const [dx, dy, q] of [[-2, 1, 2], [2, 1.5, 1.8], [0.5, -2, 1.6]]) blob(vol, BAMBOO.x + dx, BAMBOO.y + dy, 1, q, q, q, M.ROCK);
+  const stage = makeStage(vol);
+  return { ...stage, wet: topPixels(stage.still, M.STONE).filter((p) => p.y > MACHIYA.y1 + 7 && p.y < CANAL.y0 - 2 && p.s > 1) };
+}
+// 笹の幹の、根もとから割合 t の点。先ほど右へしなう
+function caneAt(t) {
+  const b = BAMBOO.bend * t ** 3 * 0.7;
+  return [BAMBOO.x + b, BAMBOO.y - b, 1 + (BAMBOO.top - 1) * t];
+}
+// 高さ z の所の揺れ（ドット）。上ほど大きく揺れる
+const bambooSway = (z, phase = 0) => Math.round(1.7 * (z / BAMBOO.top) ** 2 * Math.sin(TAU * mod(time / BAMBOO.period, 1) - phase));
+const STRIP_COLORS = [[M.CRIMSON, 4], [M.GOLD, 5], [M.INDIGO, 4], [M.STONE, 7], [M.FUJI, 4]];   // 下の枝から順に。藍は、瓦の前に来ない左の枝に下げる
+// 葉の房。1 枚ずつ散らすと細かい点の集まりに見えるので、5 枚ほどの葉をまとめた形で描く
+const SPRAY_ART = ['.....ll......', '..llllldlll..', '.lll.lld.lll.', 'lll..lld..lll', 'l....ld.....l', '.....l.......'];
+// 笹: 幹から左右交互に枝を出し、枝の途中と先に葉の房、先に短冊を下げる
+function drawBamboo() {
+  for (let k = 0; k <= 90; k++) {
+    const [x, y, z] = caneAt(k / 90), joint = k % 9 === 0;
+    for (const d of [0, 1]) plot(x, y, z, M.LEAF, (joint ? 5 : 3) - 2 * d, 2, bambooSway(z) + d);
+  }
+  for (let n = 0; n < BAMBOO.branches; n++) {
+    const t = 0.5 + 0.5 * n / (BAMBOO.branches - 1), [x, y, z] = caneAt(t), side = n % 2 ? 1 : -1, len = 24 - 14 * t, dx = bambooSway(z, 0.4);
+    const at = (u) => [x + (side * len * u + dx) / 2, y - (side * len * u + dx) / 2, z + 5 * u - 8 * u * u];   // 画面の左右へ伸びる枝
+    for (let j = 0; j <= len; j++) plot(...at(j / len), M.LEAF, 1, 2);
+    for (const u of [0.45, 1]) { const [a, b, c] = at(u); drawBitmap(SPRAY_ART, a, b, c - 4, { l: [M.LEAF, side < 0 ? 4 : 3], d: [M.LEAF, 1] }, side < 0); }
+    if (n === BAMBOO.branches - 1) continue;
+    const [a, b, c] = at(1), [m, s] = STRIP_COLORS[n % 5];
+    for (let j = 0; j < 9; j++) {
+      const swing = Math.round(j / 8 * 1.3 * Math.sin(time * 2.1 + n * 1.9));   // 先ほど遅れて揺れる
+      for (let w = 0; w < 3; w++) plot(a, b, c, m, w === 2 ? s - 1 : s, 6, swing + w - 1, j + 3);
+    }
+  }
+}
+// のれん。3 枚に割れ、裾の近くに白い帯が入る
+function drawNoren() {
+  for (let k = 0; k < 3; k++) drawCloth(DOOR.x0 + k * 3, MACHIYA.y1 + 0.5, DOOR.top, 3, 8, (u, v) => (v === 5 ? [M.STONE, 7] : [M.INDIGO, u === 2 ? 1 : 2]));
+}
+// 水路: 底の小石と、流れになびく水草が透け、光の筋が流れる
+function drawCanal(a) {
+  for (const w of a.water) {
+    const y = Math.floor(w.y), stone = hash3(Math.floor(w.x) >> 1, y >> 1, 111), x = Math.floor(w.x - time * CANAL.flow);
+    const weed = noise2(w.x / 7 + 0.25 * Math.sin(time * 1.2 + w.x * 0.3), w.y / 1.8, 112) > 0.74;
+    const shoal = noise2(w.x / 5, w.y / 3, 114) > 0.66;   // 底が浅く、小石の透ける所
+    let mat = weed ? M.CLEAR_GRASS : shoal ? M.CLEAR_BED : M.WATER, s = (w.shadow ? 2 : 3) + (stone < 0.12 ? 1 : 0);
+    if (hash3(Math.floor(x / 7), y, 113) < 0.08 && mod(x, 7) < 5) { mat = M.WATER; s = w.shadow ? 5 : 6; }
+    frame.mat[w.i] = mat; frame.shade[w.i] = s;
+  }
+}
+// カワセミ。石橋の端から水路へ飛び込み、飛んで戻る
+const KINGFISHER_ART = {
+  perch: ['....bbbb...', '...bbabbb..', 'kkkkokowbb.', '...owwobbb.', '...ooobbab.', '...oooobbbb', '....ooo.bbb', '.....r.r..b'],
+  dive: ['.......bbb.', '......babbb', '.....bbbbb.', '...ooobbb..', '..okobbb...', '..oowob....', '.kk........', 'kk.........', 'k..........'],
+};
+const KINGFISHER_COLORS = { b: [M.AJISAI, 2], a: [M.AJISAI, 4], o: [M.KAKI, 4], w: [M.STONE, 7], k: [M.LACQUER, 1], r: [M.CRIMSON, 4] };
+function drawKingfisher(live) {
+  const { perch, water, stay, dive, under, rise } = KINGFISHER, t = mod(time, stay + dive + under + rise) - stay, up = t - dive - under;
+  const q = live * (t < 0 ? 0 : t < dive ? t / dive : up < 0 ? 1 : 1 - up / rise);
+  if (t > dive && live === 1) for (let k = 0; k < 12; k++) plot(water[0] + Math.cos(k / 12 * TAU) * (t - dive) * 4, water[1] + Math.sin(k / 12 * TAU) * (t - dive) * 4, water[2], M.WATER, 7, 1);   // 飛び込んだ所に広がる輪
+  if (q === 0) return drawBitmap(KINGFISHER_ART.perch, ...perch, KINGFISHER_COLORS, hash3(Math.floor(time / 1.5), 0, 115) < 0.7, 8);
+  if (q === 1) return;   // 潜っている
+  const [x, y, z] = perch.map((v, k) => v + (water[k] - v) * q);
+  drawBitmap(up < 0 ? KINGFISHER_ART.dive : [...KINGFISHER_ART.dive].reverse(), x, y, z + 28 * q * (1 - q), KINGFISHER_COLORS, up < 0, 8);
+}
+function drawJuly(a, live) {
+  drawWet(a);
+  drawCanal(a);
+  drawNoren();
+  drawKingfisher(live);
+  drawBamboo();
+}
+
+// ---- 8 月: 海辺の灯明堂 ----
+// 岬の断崖から坂への移り変わり（0: 海へ落ちる崖、1: 左手前の浜へ下る坂）と、岬の裾からの距離（内側が負）
+const capeSide = (x, y) => clamp((y - CAPE.y - x + CAPE.x) / 18, 0, 1);
+const capeD = (x, y) => Math.hypot(x - CAPE.x, y - CAPE.y) - CAPE.r - CAPE.slope * capeSide(x, y) + 4 * (noise2(x / 5, y / 5, 121) - 0.5);
+const seaD = (x, y) => Math.min(capeD(x, y), Math.hypot(x - SHORE.x, y - SHORE.y) - SHORE.r + 2 * (noise2(x / 6, y / 6, 122) - 0.5));   // 岸からの距離（海の上が正）
+function capeZ(x, y) {
+  const d = seaD(x, y);
+  return d > 0 ? SEA.z : Math.max(Math.min(1, SEA.z + 1 - Math.floor(d / 2)), Math.round(CAPE.top * clamp(-capeD(x, y) / (2.5 + 15 * capeSide(x, y)), 0, 1)));
+}
+function buildCape(v) {
+  layGround(v, 8, (x, y) => {
+    const top = capeZ(x, y);
+    if (top === SEA.z) return [top, M.WATER];
+    if (top < 3 && capeSide(x, y) > 0.3) return [top, vox(M.EARTH, noise2(x / 3, y / 3, 123) > 0.6 ? 0 : 2)];   // 砂浜
+    return [top, (a, b, z) => {
+      if (z < top - 1 - drip(x, y) || (capeSide(x, y) < 0.35 && top < CAPE.top - 1)) return rock(x, y, z);
+      return Math.abs(x - 13 - 2.5 * Math.sin(y / 5)) < 2 && y > CAPE.y ? vox(M.EARTH, 2) : vox(M.GRASS, noise2(x / 5, y / 5, 124) > 0.55 ? 2 : 0);   // 坂の道と草
+    }];
+  });
+  for (const [x, y, z] of PILES) fill(v, x, y, SEA.z - 2, x + 2, y + 2, z, (a, b, c) => vox(M.WOOD, c === z - 1 ? 2 : c < 1 ? 1 : 0));
+}
+// 灯明堂。裾の広がる石垣に、腰板と生成りに焼けた壁の建物を載せ、上の階の格子窓に灯りをともす。屋根は灰色の瓦を 1 段だけ葺く
+function buildTomyo(v) {
+  const { x, y, base, foot, half, wall, roof, eave } = TOMYO, z0 = CAPE.top, z1 = z0 + base, z2 = z1 + wall;
+  const box = (h, a, b, c) => fill(v, x - h, y - h, a, x + h, y + h, b, c);
+  for (let k = 0; k < base; k++) box(Math.round(foot - (foot - half - 1.5) * Math.sqrt(k / base)), z0 + k, z0 + k + 1, (a, b, z) => {
+    const row = z >> 2, joint = mod(a + b + row * 3, 6) === 0 || z % 4 === 0;
+    return k === base - 1 ? vox(M.STONE, 2) : vox(M.STONE, joint ? 1 : hash3((a + b + row * 3) / 6 | 0, row, 125) < 0.4 ? 2 : 0);
+  });
+  box(half, z1, z2, (a, b, z) => {
+    const u = b === y + half - 1 ? a - x + half : b - y + half, h = z - z1, post = u === 0 || u === half * 2 - 1;
+    if (h < 6) return vox(M.WOOD, u % 3 === 0 ? 1 : 0);
+    if (post || h === 12 || h > wall - 3) return vox(M.WOOD, 1);
+    return h < 12 ? flat(M.ROCK, b === y + half - 1 ? 6 : 5) : u % 3 === 0 ? vox(M.WOOD, 1) : flat(M.GOLD, h < 15 ? 5 : 6);
+  });
+  for (let k = 0; k < roof; k++) {
+    const h = Math.round(eave * (1 - k / roof) ** 0.85 + 0.5);
+    box(h, z2 + k, z2 + k + 1, (a, b) => {
+      const dx = a + 0.5 - x, dy = b + 0.5 - y, right = dx > dy;
+      return k === 0 ? flat(M.STONE, right ? 1 : 3) : flat(M.STONE, (right ? 0 : 1) + (Math.abs(dx - dy) < 1 || mod(right ? b : a, 3) === 0 ? 1 : 0));
+    });
+  }
+  box(1, z2 + roof, z2 + roof + 3, flat(M.STONE, 2));
+}
+function buildAugust() {
+  const vol = buildTray(CAPE.top + TOMYO.base + TOMYO.wall + TOMYO.roof + 3);
+  buildCape(vol);
+  weather(vol, 'tomyo', buildTomyo);
+  const stage = makeStage(vol);
+  return { ...stage, water: stage.water.map((w) => ({ ...w, d: seaD(w.x - 0.5, w.y - 0.5), ripple: noise2(w.x / 3.5, w.y / 3.5, 126) })) };
+}
+// 海。岸の近くは底の砂と岩が透け、沖ほど濃い青にする。白波は、浮世絵のように縁のくっきりした線で、弧を連ねて寄せる
+function drawSea(a) {
+  const reach = 2.2 + 1.5 * Math.sin(TAU * mod(time / SEA.swell, 1));
+  for (const { i, x, y, d, ripple, shadow } of a.water) {
+    const line = d + 2.4 * ripple, far = mod(line + time * SEA.speed, SEA.gap);
+    let mat = d < 7 ? (ripple > 0.62 ? M.CLEAR_ROCK : M.CLEAR_BED) : M.WATER, s = d < 7 ? (d < 3 ? 4 : 3) : d < 13 ? 2 : 1;
+    if (shadow) s = Math.max(0, s - 1);
+    if (line < reach + 1.6) { mat = M.WATER; s = line > reach + 0.5 ? 7 : line > reach - 0.6 ? 5 : 6; }   // 岸に寄せて返す波
+    else if (d > 5 && far < 0.9 && noise2(x / 6, y / 6 + Math.floor((line + time * SEA.speed) / SEA.gap) * 5, 127) > 0.5) { mat = M.WATER; s = 6; }   // 沖から寄せる白波
+    frame.mat[i] = mat; frame.shade[i] = s;
+  }
+}
+// 向日葵。大きな花を 1 本の茎に 1 つずつ付け、ゆっくり揺らす
+const SUNFLOWER_ART = ['..y.y..', '.yyyyy.', 'yykkkyy', '.ykbkd.', 'yykkkyd', '.yydyd.', '..y.d..'];
+const SUNFLOWER_LEAF = ['..ll..', '.lllll', 'glgglp', '.pppp.'];   // 右へ張る葉
+const SUNFLOWER_COLORS = { l: [M.PINE, 4], g: [M.PINE, 3], p: [M.PINE, 0], y: [M.YAMABUKI, 5], d: [M.YAMABUKI, 3], k: [M.BARK, 1], b: [M.BARK, 3] };
+function drawSunflowers() {
+  SUNFLOWERS.at.forEach(([x, y, h], n) => {
+    const z0 = capeZ(x, y);
+    const sway = (z) => Math.round(1.4 * (z / h) ** 2 * Math.sin(TAU * mod(time / SUNFLOWERS.period, 1) + n * 1.7));
+    for (let z = 0; z < h; z++) for (const d of [0, 1]) plot(x, y, z0 + z, d ? M.PINE : M.LEAF, d ? 1 : 3, 4, sway(z) + d);   // 茎。草の坂に紛れないよう、明るい筋と濃い影の 2 ドットで描く
+    for (const [q, side] of [[0.22, 1], [0.4, -1]]) drawBitmap(SUNFLOWER_LEAF, x + side * 1.5 + sway(h * q) / 2, y - side * 1.5 - sway(h * q) / 2, z0 + h * q, SUNFLOWER_COLORS, side < 0, 5);
+    drawBitmap(SUNFLOWER_ART, x + sway(h) / 2, y - sway(h) / 2, z0 + h - 3, SUNFLOWER_COLORS, false, 8);
+  });
+}
+// カモメ。白い体に灰色の翼、黒い翼の先
+const GULL_ART = {
+  stand: ['...www.......', '..wwkww......', 'yywwwww......', '...wwww......', '..wwwwgggg...', '..wwwggggggg.', '..wwwwgggggkk', '...wwwwwww..k', '......y.y....', '......y.y....'],
+  act: ['.y..www......', '..ywwkww.....', '.yywwwww.....', '....wwww.....', '..wwwwgggg...', '..wwwggggggg.', '..wwwwgggggkk', '...wwwwwww..k', '......y.y....', '......y.y....'],
+};
+const GULL_COLORS = { w: [M.STONE, 7], g: [M.STONE, 3], k: [M.LACQUER, 1], y: [M.YAMABUKI, 4] };
+function drawAugust(a, live) {
+  drawSea(a);
+  drawSunflowers();
+  drawHopper(a, live, GULL, GULL_ART, GULL_COLORS);
+}
+
+// ---- 9 月: すすきの丘の茶屋 ----
+// 地面の高さ。左は丘、右は茶屋から縁台へ下る庭
+function duneZ(x, y) {
+  if (x >= CHAYA.x0 - 4) return 1 + Math.round((CHAYA.z - 1) * clamp((BENCH.y - BENCH.d - y) / 9, 0, 1));   // 庭
+  const d = Math.hypot(x - DUNE.x, y - DUNE.y) / DUNE.r, side = Math.sqrt(clamp((edgeD(x, y) - RIM) / 9, 0, 1));   // 盆の縁へは丸く下ろす
+  const bench = Math.max(Math.abs(x + 0.5 - BENCH.x) - BENCH.w, Math.abs(y + 0.5 - BENCH.y) - BENCH.d);   // 縁台からの距離。まわりをならし、縁台と団子が丘に埋まらないようにする
+  return 1 + Math.round(Math.min(DUNE.h * Math.max(0, 1 - d ** 1.5) * side, Math.max(0, bench - 1) * 1.4));
+}
+// 茶屋。左手前の面に、障子と、のれんの掛かる入口がある
+function buildChaya(v) {
+  const { x0, x1, y0, y1, z, wall } = CHAYA, door = x0 + 7, base = z + wall;
+  fill(v, x0, y0, z, x1, y1, base, (x, y, c) => {
+    if (c < z + 2 || c > base - 3 || x === x1 - 1 && (y === y1 - 1 || y === y0) || y === y1 - 1 && (x === x0 || x === door)) return vox(M.WOOD, 1);
+    if (y < y1 - 1) return vox(M.THATCH, 2);   // 土壁
+    return x > door ? flat(M.LACQUER, 2) : (x - x0) % 3 === 0 || c === z + 6 ? vox(M.WOOD, 2) : vox(M.STONE, 3);
+  });
+  buildRoof(v, CHAYA, base, 2, 1, (x, u) => tile(M.BARK, x, u < 0.12), vox(M.THATCH, 2));
+}
+function buildSeptember() {
+  const vol = buildTray(DUNE.h + 8);
+  layGround(vol, 9, (x, y) => {
+    const h = duneZ(x, y), n = noise2(x / 5, y / 5, 131);
+    return [h, YARD_STONES.some(([a, b]) => Math.hypot(x + 0.5 - a, y + 0.5 - b) < 1.9) ? vox(M.STONE, 2) : h <= CHAYA.z ? vox(M.EARTH, n > 0.66 ? 2 : 0) : flat(M.KAYA, 0.8 + 2.2 * n + (x - y > DUNE.x - DUNE.y + 4 ? -0.6 : 0.4))];   // 面の向きで塗ると細かい縞になるので、左右の明暗だけにする
+  });
+  weather(vol, 'chaya', buildChaya);
+  // 緋毛氈を掛けた縁台
+  const { x, y, w, d } = BENCH;
+  for (const a of [x - w + 1, x + w - 3]) fill(vol, a, y - d + 1, 1, a + 2, y + d - 1, 5, vox(M.WOOD, 1));
+  fill(vol, x - w, y - d, 4, x + w, y + d, 7, (a, b, z) => (z < 6 && a < x + w - 1 && b < y + d - 1 ? 0 : vox(M.CRIMSON, z === 6 ? 0 : 2)));
+  // すすきの株
+  const rnd = seededRandom(133), plumes = [];
+  let clumps = 0;
+  for (let gy = TRAY_MIN; gy < TRAY_MAX; gy += SUSUKI.gap) for (let gx = TRAY_MIN; gx < TRAY_MAX; gx += SUSUKI.gap) {
+    const px = gx + rnd() * 4, py = gy + rnd() * 4, h = duneZ(Math.floor(px), Math.floor(py));
+    if (h <= CHAYA.z || edgeD(px, py) < RIM + 1.5 || (px > CHAYA.x0 - 6 && py < CHAYA.y1 + 5)) continue;
+    if (px - py > BENCH.x - BENCH.y - 13 && px - py < BENCH.x - BENCH.y + 16 && h < 12) continue;   // 白い団子の後ろに、白い穂を置かない
+    // 茎は株の左右へ分け、それぞれの足もとの地面から生やす（株の中心の高さに揃えると、丘の端で宙に浮く）
+    for (let i = 0, n = clumps++; i < SUSUKI.stems; i++) {
+      const sx = Math.floor(px + 2.5 * i - 1) + 0.5, sy = Math.floor(py - 2.5 * i + 1) + 0.5;
+      if (edgeD(sx, sy) > RIM + 1) plumes.push({ x: sx, y: sy, z: duneZ(Math.floor(sx), Math.floor(sy)), tall: SUSUKI.tall[0] + hash3(n, i, 138) * (SUSUKI.tall[1] - SUSUKI.tall[0]), lean: 4 + 3 * hash3(n, i, 139) });
+    }
+  }
+  return { ...makeStage(vol), plumes };
+}
+// 昼の月。白い円に、うっすら模様がある。丘の上に、穂から少し離して浮かべる
+function drawMoon() {
+  const { x, y, z, r } = MOON, R = Math.ceil(r);
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    if (Math.hypot(dx, dy) < r) plot(x, y, z, M.STONE, noise2(dx / 4 + 20, dy / 4 + 20, 135) > 0.6 ? 6 : 7, 0, dx, dy);
+  }
+}
+// すすき。株ごとに、高さの違う茎を出す。茎の上半分が、先の垂れる細長い穂になる。風の波が通ると、深くしなって明るくなる
+function drawSusuki(a) {
+  for (const { x, y, z, tall, lean } of a.plumes) {
+    const gust = 0.5 + 0.5 * gustAt(x, y, SUSUKI);
+    for (let k = 0; k <= 40; k++) {
+      const t = k / 40, px = Math.round((lean + 4 * gust) * t * t), py = -Math.round(tall * (t - 0.24 * t ** 5)), q = (t - 0.5) / 0.5;
+      if (q < 0) { plot(x, y, z, M.THATCH, 5, 6, px, py); continue; }
+      // 穂は、付け根の薄茶から先の銀へ。中ほどを太くし、両端を細くする
+      plot(x, y, z, q < 0.25 ? M.DUCK : M.STONE, q < 0.25 ? 6 : gust > 0.6 ? 7 : 6, 7, px, py);
+      if (q > 0.1 && q < 0.9) plot(x, y, z, M.DUCK, 6, 6, px + 1, py + 1);
+      if (q > 0.3 && q < 0.7) plot(x, y, z, M.STONE, gust > 0.6 ? 7 : 6, 7, px - 1, py);
+    }
+  }
+}
+// 風に乗って、丘から右上へ飛ぶ綿毛
+function drawFluff(live) {
+  for (let k = 0; k < FLUFF.count * live; k++) {
+    const t = time / FLUFF.period + k / FLUFF.count, n = Math.floor(t), q = t - n, u = hash3(k, n, 137), d = 42 * q;
+    if (q < 0.9) plot(4 + u * 14 + d / 2, 30 - u * 8 - d / 2, 40 - u * 14 + 16 * q + 2 * Math.sin(q * 14 + k), M.STONE, 7, 20);
+  }
+}
+// 縁台の月見団子。三方に 3 段に積む
+const DANGO_ART = [
+  '......www......',
+  '.....wwwww.....',
+  '.....wwwws.....',
+  '.....wwwss.....',
+  '...wwwsssww....',
+  '..wwwwwwwwww...',
+  '..wwwwswwwws...',
+  '..wwwsswwwss...',
+  '.wwssswwssswww.',
+  'wwwwwwwwwwwwwww',
+  'wwwwswwwwswwwws',
+  'wwwsswwwsswwwss',
+  '.sssoosssoosss.',
+  'ttttttttttttttt',
+  '.uuuuuuuuuuuuu.',
+  '..uuuudddduuu..',
+  '..uuuuuuuuuuu..',
+];
+const DANGO_COLORS = { w: [M.STONE, 7], s: [M.STONE, 3], o: [M.STONE, 1], t: [M.WOOD, 6], u: [M.WOOD, 4], d: [M.WOOD, 1] };
+// 雁。丘の上を左右へ行き来し、そのたびに月の前を横切る。主役でない間は、手前の地面に降りている
+const GOOSE_ART = {
+  up: ['..........ddd....', '.........dddb....', '........dddbb....', '.......dddbbb....', '.......ddbbb.....', '.bb....ddbbb.....', 'okbbbbbbbbbbbb...', '..bbbbbbbbbbbbddd', '.....wwwwwwwwdd..'],
+  down: ['.bb..............', 'okbbbbbbbbbbbb...', '..bbbbddbbbbbbddd', '.....wdddbwwwdd..', '.......dddbb.....', '........dddbb....', '.........dddb....', '..........ddd....'],
+  perch: ['.bb.........', 'okbb........', '..bb........', '..bb........', '..bbbbbbb...', '..bbbddbbbb.', '...bbbdddddd', '...wwwwwwdd.', '....wwww....', '.....o.o....', '....oo.oo...'],
+};
+const GOOSE_COLORS = { b: [M.BARK, 5], d: [M.BARK, 2], w: [M.DUCK, 7], k: [M.LACQUER, 0], o: [M.KAKI, 4] };
+const gooseAt = (a) => [14 + 12 * Math.sin(a) - 8 * Math.cos(a), 22 - 12 * Math.sin(a) - 8 * Math.cos(a), 70 - 10 * Math.cos(a)];   // 画面では、いつも穂より上を左右へ行き来する。a が 0 と π のとき、月の前
+function drawGoose(live) {
+  if (live < 0.02) return drawBitmap(GOOSE_ART.perch, ...GOOSE.perch, GOOSE_COLORS, false, 8);
+  const { x, y, z, dx } = orbit(gooseAt, GOOSE.perch, GOOSE.period, live);
+  drawBitmap(Math.floor(time * 4) % 2 ? GOOSE_ART.up : GOOSE_ART.down, x, y, z, GOOSE_COLORS, dx > 0, 20);
+}
+function drawSeptember(a, live) {
+  drawMoon();
+  drawSusuki(a);
+  const { x0, y1, z } = CHAYA;
+  drawCloth(x0 + 8.5, y1 + 1.5, z + 12, 6, 5, () => [M.VERMILION, 3]);   // 柿色ののれん
+  drawBitmap(DANGO_ART, BENCH.x, BENCH.y, 7, DANGO_COLORS, false, 8);
+  drawGoose(live);
+  drawFluff(live);
+}
+
+// ---- 10 月: 実りの里 ----
+const tierAt = (y) => TIERS.findIndex((t) => y < t.y);
+// 稲の植わる所か。段の縁と道は空ける
+function isPaddy(x, y) {
+  const k = tierAt(y);
+  return k > 0 && edgeD(x, y) > RIM + 1.5 && y > TIERS[k - 1].y + 0.5 && y < TIERS[k].y - 2 && (x < LANE.x0 - 1 || x > LANE.x1);
+}
+// 合掌造りの家。急な茅葺き屋根の、三角の妻を左手前へ向ける。長く住まれた家に見えるよう、壁は茶色の板に障子をはめ、茅は色むらと欠けを付けて所々に苔をのせる
+function buildGassho(v) {
+  const { x, half, y0, y1, wall, roof } = GASSHO, z = TIERS[0].z, base = z + wall, board = (a) => flat(M.WOOD, a % 3 === 0 ? 1 : 2), shoji = flat(M.STONE, 5);
+  fill(v, x - half, y0, z, x + half, y1, base, (a, b, c) => {
+    const front = b === y1 - 1, u = front ? a - x + half : b;
+    if (u % 5 === 0 || c === base - 1) return vox(M.WOOD, 1);
+    return front && c > z + 1 && (u < 5 || u > 15) ? shoji : front && u > 10 && u < 15 ? flat(M.LACQUER, 2) : board(u);   // 両脇の障子と、暗い戸口
+  });
+  for (let k = 0; k < roof; k++) {
+    const h = (half + 3.5) * (1 - k / roof) + 0.5, inner = h - 3;
+    fill(v, Math.round(x - h), y0 - 2, base + k, Math.round(x + h), y1 + 2, base + k + 1, (a, b) => {
+      const d = Math.abs(a + 0.5 - x), worn = hash3(b >> 1, k >> 1, 158);
+      if (d > h - 0.9 && worn < 0.3) return 0;   // 茅の欠け
+      if (d > inner && b > y1) return flat(M.THATCH, 4 + 1.6 * (hash3(a, b, k) - 0.5));   // 茅の切り口
+      if (d > inner) return noise2(b / 4, k / 5, 159) > 0.78 ? flat(M.KAYA, 1) : flat(M.THATCH, 1.6 + 1.2 * noise2(b / 1.5, k / 6, 160) + 0.8 * (worn - 0.5));   // 雨の流れる向きに、色むらが付く
+      if (b >= y1) return 0;
+      return k % 9 === 0 ? vox(M.WOOD, 1) : d < Math.min(6, inner - 1.5) && k % 9 > 3 && k % 9 < 8 ? ((a - x) % 3 === 0 ? vox(M.WOOD, 0) : shoji) : board(a);   // 妻の板壁と、障子の窓
+    });
+  }
+  // 棟に載せた茅の束と、押さえの木
+  fill(v, x - 2, y0 - 2, base + roof - 1, x + 2, y1 + 2, base + roof + 1, (a, b) => flat(M.THATCH, 1.5 + 2 * hash3(a, b >> 1, 161)));
+  for (let b = y0; b < y1 + 1; b += 5) fill(v, x - 3, b, base + roof, x + 3, b + 1, base + roof + 1, vox(M.BARK, 1));
+}
+function buildOctober() {
+  const vol = buildTray(80);
+  const ears = [];
+  layGround(vol, 10, (x, y) => {
+    const h = TIERS[tierAt(y)].z, top = h + (isPaddy(x, y) ? RICE.h : 0), m = x >= LANE.x0 && x < LANE.x1 ? M.EARTH : M.KAYA, n = noise2(x / 5, y / 5, 152);
+    if (top > h && mod(x, 2) === 0 && mod(y, 3) === 0) ears.push({ x: x + 0.5, y: y + 0.5, z: top + 1 });
+    return [top, (a, b, z) => {
+      if (z < h) return z < h - 1 - drip(x, y) ? rock(a, b, z) : vox(m, n > 0.6 ? 2 : 0);
+      return z === top - 1 && noise2(a / 2, b / 2, 157) > 0.45 || z === top - 2 && mod(a + b, 2) ? vox(M.GOLD, 1) : flat(M.KAYA, mod(a + b, 2) ? 3 : 5);   // 稲
+    }];
+  });
+  buildSteps(vol, 'steps10', LANE.x0, LANE.x1, TIERS[0].y + TIERS[0].z + 1 - TIERS[1].z, TIERS[1].z, TIERS[0].z + 1);
+  buildSteps(vol, 'steps10', LANE.x0, LANE.x1, TIERS[1].y + TIERS[1].z - 1, 1, TIERS[1].z);
+  buildGassho(vol);
+  const stage = makeStage(vol, KAKI, () => TIERS[0].z);
+  return { ...stage, ears, field: topPixels(stage.still, M.GOLD), fruits: pickFruits(stage.puffs, KAKI_FRUITS) };
+}
+// 柿の実。平たい丸に、濃い緑のへたを載せる
+const KAKI_ART = ['..t..', '.ggg.', 'owooo', 'ooood', '.odd.'], KAKI_COLORS = { t: [M.BARK, 1], o: [M.KAKI, 4], w: [M.KAKI, 6], d: [M.KAKI, 2], g: [M.GRASS, 0] };
+// カラス。act は、首を下げた姿
+const CROW_ART = {
+  stand: ['..kkk.........', '.kwkkk........', 'yykkkkk.......', '..kkkkkkk.....', '...kkbbbkkk...', '...kkkbbbbkkk.', '....kkkkkkkkkk', '.....kkkk..kkk', '.....l.l......'],
+  act: ['..............', '..............', '..kkkkkkk.....', '.kwkkkkkkkk...', 'yykkkbbbbkkk..', '..kkkkbbbbkkk.', '....kkkkkkkkkk', '.....kkkk..kkk', '.....l.l......'],
+  up: ['.......bb.......', '......kbbb......', '......kkbbb.....', '..kkk.kkkbb.....', '.kwkkkkkkkkk....', 'yykkkkkkkkkkkkk.', '....kkkkkkk..kkk'],
+  down: ['..kkk...........', '.kwkkkkkkkkk....', 'yykkkkkkkkkkkkk.', '....kkkkkkk..kkk', '......kkkbb.....', '......kbbb......', '.......bb.......'],
+};
+const CROW_COLORS = { k: [M.LACQUER, 1], b: [M.INDIGO, 1], w: [M.STONE, 7], y: [M.LACQUER, 5], l: [M.LACQUER, 3] };
+function drawOctober(a, live) {
+  drawCrop(a.field, a.ears, RICE, M.GOLD, 5);
+  drawCanopies(a);
+  for (const { x, y, z } of a.fruits) drawBitmap(KAKI_ART, x, y, z - 5, KAKI_COLORS, false, 12);
+  drawFalling(a, live, KAKI_LEAF);
+  drawHopper(a, live, CROW, CROW_ART, CROW_COLORS);
+}
+
+// ---- 11 月: 紅葉の山寺 ----
+const templeZ = (x, y) => climbZ(TEMPLE, x, y);   // 山の高さ
+// 三重塔。層ごとに、朱の柱と白壁、四隅の反った屋根を重ね、先に金の相輪を立てる
+function buildPagoda(v) {
+  const { x, y, storeys, step, body, wall, roof } = PAGODA, mix = ([a, b], k) => Math.round(a + (b - a) * k / (storeys - 1));
+  fill(v, x - 9, y - 9, TEMPLE.top, x + 9, y + 9, TEMPLE.top + 1, M.STONE);
+  for (let k = 0; k < storeys; k++) {
+    const z = TEMPLE.top + 1 + k * step, w = mix(wall, k), h = mix(roof, k), eave = z + body;
+    fill(v, x - w, y - w, z, x + w, y + w, eave, (a, b, c) => {
+      const left = b === y + w - 1, u = Math.abs((left ? a - x : b - y) + 0.5);   // 面の中央からの距離
+      return u < 2 ? flat(M.LACQUER, 2) : u < 3 || u > w - 1 || c === eave - 5 ? vox(M.VERMILION) : flat(M.STONE, left ? 7 : 5);   // 扉と、朱の柱・梁、白壁
+    });
+    for (let b = y - h; b < y + h; b++) for (let a = x - h; a < x + h; a++) {
+      const dx = Math.abs(a + 0.5 - x), dy = Math.abs(b + 0.5 - y), m = Math.max(dx, dy) / h, corner = Math.min(dx, dy) / h;
+      const lift = m > 0.7 && corner > 0.78 ? 1 : 0, top = eave + Math.round((k === storeys - 1 ? 7 : 4.5) * (1 - m) ** 1.1) + lift;
+      fill(v, a, b, eave - 1 + lift, a + 1, b + 1, top + 1, tile(M.KAWARA, dx > dy ? b : a, m > 0.91));
+    }
+  }
+  const z = TEMPLE.top + 1 + storeys * step;
+  fill(v, x - 1, y - 1, z + 1, x + 1, y + 1, z + 11, (a, b, c) => (c % 2 ? vox(M.GOLD, 2) : a === x && b === y ? vox(M.GOLD, 1) : 0));
+}
+function buildNovember() {
+  const vol = buildTray(80), { top, x0, x1, y0, y1 } = TEMPLE;
+  layGround(vol, 11, (x, y) => {
+    // 苔の緑の上に、木の下ほど多く、落ち葉が散る（面で塗ると、赤い地面に見える）
+    const h = templeZ(x, y), n = noise2(x / 4, y / 4, 172), fallen = MOMIJI.map((t) => Math.max(0, 1 - Math.hypot(x - t.cx - 2, y - t.cy) / (t.rx * 1.5))), near = Math.max(...fallen);
+    // 焚き火から石段の上り口までは、土の細い道。q: 上り口（0）から焚き火（1）への割合
+    const q = clamp(((x - x1) * (BONFIRE.x - x1) + (y - y1) * (BONFIRE.y - y1)) / ((BONFIRE.x - x1) ** 2 + (BONFIRE.y - y1) ** 2), 0, 1);
+    const bare = Math.hypot(x - x1 - q * (BONFIRE.x - x1), y - y1 - q * (BONFIRE.y - y1)) + 3 * (noise2(x / 3, y / 3, 183) - 0.5) < 3 + 4.5 * q, leafy = q < 0.75 || !bare;
+    return [h, (a, b, z) => (leafy && z === h - 1 && hash3(x, y, 181) < 0.34 * near ? flat(M[MOMIJI[fallen.indexOf(near)].leaf], 5) : bare ? flat(M.EARTH, 1.6 + 1.6 * n) : flat(M.GRASS, 0.6 + 2.2 * n))];
+  });
+  buildSteps(vol, 'steps11', x0, x1, y1, 1, top);
+  weather(vol, 'pagoda', buildPagoda);
+  blob(vol, BONFIRE.x, BONFIRE.y, 1, 4.5, 4.5, 3.4, (x, y, z) => flat(hash3(x, y, z) < 0.5 ? M.KAKI : M.MOMIJI, z > 2 ? 3 : 2));
+  return makeStage(vol, MOMIJI, (t) => templeZ(t.x, t.y));
+}
+// 落ち葉焚きの火の粉と煙
+function drawBonfire(live) {
+  const { x, y } = BONFIRE, t = Math.floor(time * 6);
+  for (let k = 0; k < 5; k++) if (hash3(k, t, 174) < 0.5) plot(x, y, 4, M.YAMABUKI, 5, 8, Math.floor(hash3(k, t, 175) * 7) - 3, Math.floor(hash3(k, t, 176) * 3));
+  drawPlume(BONFIRE, live);
+}
+// 雉。赤い顔、緑の胸、縞のある長い尾
+const PHEASANT_ART = {
+  stand: ['..nn................', '.rrrn...............', 'yrkrh...............', '.rrhh...............', '...hh...............', '...whbbb............', '...nnbsbbb..........', '..nnnnbbsbbb........', '..nnnnnbbsbbtt......', '...nnnnnnbbbtttdt...', '....nnnnnnn..tttdttt', '......nnn.......tttd', '......l.l...........', '......l.l...........', '.....ll.ll..........'],
+  peck: ['......bbb...........', '.....bsbbbb.........', '....nnbbsbbbb.......', '...nnnnbbsbbtt......', '..hnnnnnnbbbtttdt...', '.whhnnnnnnn..tttdttt', '.hh...nnn.......tttd', 'rrn...l.l...........', 'rkr...l.l...........', 'yr...ll.ll..........'],
+};
+const PHEASANT_COLORS = { n: [M.PINE, 0], h: [M.INDIGO, 2], r: [M.CRIMSON, 4], b: [M.WOOD, 3], s: [M.WOOD, 6], t: [M.WOOD, 5], d: [M.BARK, 1], w: [M.STONE, 7], k: [M.LACQUER, 0], y: [M.DUCK, 6], l: [M.BARK, 1] };
+function drawNovember(a, live) {
+  drawCanopies(a);
+  drawForager(PHEASANT, PHEASANT_ART, PHEASANT_COLORS);
+  drawFalling(a, live, LEAVES);
+  drawBonfire(live);
+}
+
+// ---- 12 月: 冬至の柚子湯 ----
+// 湯屋。左手前の面の中ほどに入口があり、のれんを掛ける
+function buildYuya(v) {
+  const { x0, x1, y0, y1, wall, roof } = YUYA, z = YUBA.z, base = z + wall, cy = Math.floor((y0 + y1) / 2), door = (x0 + x1) >> 1;
+  fill(v, x0, y0, z, x1, y1, base, (x, y, c) => {
+    if (c < z + 2) return vox(M.STONE, 1);
+    if (y < y1 - 1) return c < z + 8 ? vox(M.WOOD, (y - y0) % 4 === 0 ? 1 : 0) : PLASTER;
+    if (Math.abs(x - door) < 6) return flat(M.GOLD, 2);
+    return (x - x0) % 4 === 0 || c > base - 3 ? vox(M.WOOD, 1) : c < z + 7 ? vox(M.WOOD, 0) : flat(M.GOLD, c < z + 11 ? 5 : 6);   // 灯りのともる格子窓
+  });
+  buildRoof(v, YUYA, base, 2, 1.15, (x, u) => vox(M.LACQUER, u < 0.1 || x % 3 ? 3 : 0));
+  fill(v, x0 - 2, cy - 1, base + roof, x1 + 2, cy + 2, base + roof + 2, vox(M.LACQUER, 3));
+}
+function buildDecember() {
+  const vol = buildTray(76);
+  layGround(vol, 12, (x, y) => {
+    const h = y < YUBA.y ? YUBA.z : YUBA.ground, n = noise2(x / 5, y / 5, 182), bath = Math.hypot((x + 0.5 - BATH.x) / BATH.rx, (y + 0.5 - BATH.y) / BATH.ry) < 1;
+    return [bath ? BATH.z : h, (a, b, z) => (bath ? M.WATER : z < h - 1 - drip(x, y) ? rock(a, b, z) : n > 0.5 ? vox(M.KAYA, n > 0.68 ? 2 : 0) : vox(M.EARTH, 1))];
+  });
+  buildSteps(vol, 'steps12', ...YUBA.steps, YUBA.y + YUBA.z - YUBA.ground, YUBA.ground, YUBA.z);
+  weather(vol, 'yuya', buildYuya);
+  const { x, y, r, top } = CHIMNEY;
+  weather(vol, 'chimney', () => fill(vol, x - 4, y - 4, YUBA.z, x + 4, y + 4, top, (a, b, z) => (Math.hypot(a + 0.5 - x, b + 0.5 - y) > r ? vget(vol, a, b, z) : z > top - 3 ? vox(M.LACQUER, 2) : vox(M.BARK, z % 5 === 0 ? 1 : 2))));
+  // 湯のふちの岩
+  for (let k = 0; k < 17; k++) {
+    const a = k / 17 * TAU, q = 1.8 + 0.8 * hash3(k, 0, 194), tone = vox(M.ROCK, [2, 0, 1][k % 3]);
+    blob(vol, BATH.x + Math.cos(a) * (BATH.rx + 1), BATH.y + Math.sin(a) * (BATH.ry + 1), YUBA.ground - 0.5, q + 0.9, q + 0.9, q, tone);
+  }
+  const stage = makeStage(vol, YUZU, () => YUBA.z);
+  return { ...stage, fruits: pickFruits(stage.puffs, YUZU_FRUITS) };
+}
+// 湯。底の岩が透け、明るい筋がゆっくり流れる
+function drawBath(a) {
+  for (const w of a.water) {
+    const glint = noise2(w.x / 5 + time * 0.25, w.y / 1.6 - time * 0.12, 195) > 0.7, stone = noise2(w.x / 3, w.y / 3, 196);
+    frame.mat[w.i] = glint ? M.WATER : M.CLEAR_BED;
+    frame.shade[w.i] = glint ? 6 : (w.shadow ? 2 : 3) + (stone > 0.6 ? 1 : 0);
+  }
+}
+// 柚子の実。YUZU_ART: 湯に浮かぶ、へたを上にした実、YUZU_HUNG: 枝に下がる、葉を 1 枚かぶった実
+const YUZU_ART = ['.ygy.', 'ywyyy', 'yyyyo', '.yoo.'], YUZU_HUNG = ['.ld..', '.lyy.', 'ywyyy', 'yyyyo', '.yoo.'], YUZU_COLORS = { l: [M.PINE, 4], d: [M.PINE, 1], y: [M.GOLD, 5], w: [M.GOLD, 7], o: [M.GOLD, 3], g: [M.PINE, 1] };
+// めじろ。黄緑の体に、目のまわりの白い輪
+const MEJIRO_ART = {
+  stand: ['...ggg.....', '..gwwgg....', 'kkwkkwgg...', '..ywwgggg..', '..yyygggddd', '...wwwgg.dd', '....ww.....', '....l.l....'],
+  act: ['...........', '....ggg....', '...gggggg..', '.gwwgggggdd', '.wkkwggg.dd', 'kkwwyww....', 'k.yy.ww....', '....l.l....'],
+};
+const MEJIRO_COLORS = { g: [M.LEAF, 3], d: [M.LEAF, 1], y: [M.YAMABUKI, 5], w: [M.STONE, 7], k: [M.LACQUER, 1], l: [M.BARK, 2] };
+function drawDecember(a, live) {
+  drawBath(a);
+  drawCanopies(a);
+  a.fruits.forEach(({ x, y, z }, k) => drawBitmap(YUZU_HUNG, x, y, z - 4, YUZU_COLORS, k % 2 > 0, 36));
+  YUZU_BATH.forEach(([x, y], k) => drawBitmap(YUZU_ART, x + Math.sin(time * 0.5 + k * 2), y, BATH.z - Math.round(0.5 + 0.5 * Math.sin(time * 1.3 + k * 2.4)), YUZU_COLORS, false, 6));
+  drawCloth(((YUYA.x0 + YUYA.x1) >> 1) - 4, YUYA.y1 + 0.5, YUBA.z + YUYA.wall - 3, 9, 10, (u, v) => (u % 3 === 1 && v > 0 ? [M.STONE, 7] : [M.INDIGO, 2]));   // 白い縦縞ののれん
+  drawHopper(a, live, MEJIRO, MEJIRO_ART, MEJIRO_COLORS);
+  for (const p of YUGE) drawPlume(p, live);
+}
+
+// ---- 1 月: 正月の神社 ----
+// 社。反りのある屋根に千木と鰹木を載せ、正面に紅白の幕を張る
+function buildYashiro(v) {
+  const { x0, x1, y0, y1, floor, wall, roof } = YASHIRO, z = PRECINCT.z + floor, base = z + wall, cy = (y0 + y1) / 2;
+  fill(v, x0 - 2, y0, PRECINCT.z, x1 + 2, y1 + 3, z, (x, y, c) => (c === z - 1 ? vox(M.WOOD, 3) : vox(M.WOOD, 1)));   // 高床と縁側
+  fill(v, x0, y0, z, x1, y1, base, (x, y, c) => {
+    const u = y === y1 - 1 ? x - x0 : y - y0;
+    return u % 5 === 0 || x === x1 - 1 && y === y1 - 1 || c > base - 3 ? vox(M.VERMILION) : PLASTER;
+  });
+  buildRoof(v, YASHIRO, base, 3, 1.5, (x, u) => vox(M.BARK, u < 0.1 ? 3 : x % 4 === 0 ? 0 : 2));   // 檜皮葺き。緑にすると、隣の松とつながって見える
+  const ridge = base + roof, ry = Math.floor(cy);
+  fill(v, x0 - 3, ry - 1, ridge, x1 + 3, ry + 2, ridge + 2, vox(M.WOOD, 1));
+  for (let x = x0 + 1; x < x1 - 1; x += 5) fill(v, x, ry - 2, ridge + 2, x + 2, ry + 3, ridge + 4, vox(M.GOLD, 1));   // 鰹木
+  for (const x of [x0 - 3, x1 + 1]) for (let k = -2; k < 6; k++) for (const way of [-1, 1]) fill(v, x, ry + way * k, ridge + k, x + 2, ry + way * k + 1, ridge + k + 2, vox(M.WOOD, 2));   // 千木
+}
+// 鳥居。反り上がる笠木の上だけを黒くする
+function buildTorii(v) {
+  const { x0, x1, y, h, over } = TORII, cx = (x0 + x1) / 2;
+  for (const x of [x0, x1]) for (let z = 1; z < h; z++) for (let b = -3; b < 3; b++) for (let a = -3; a < 3; a++) {
+    if (Math.hypot(a + 0.5, b + 0.5) < (z < 4 ? 2.7 : 2.1)) vset(v, x + a, y + b, z, z < 4 ? vox(M.LACQUER, 2) : flat(M.VERMILION, 3.6 - 0.45 * (a - b)));
+  }
+  fill(v, x0 - 3, y - 1, h - 8, x1 + 3, y + 1, h - 5, vox(M.VERMILION));   // 貫
+  fill(v, cx - 1, y - 1, h - 5, cx + 1, y + 1, h, vox(M.VERMILION));
+  fill(v, cx - 2, y + 1, h - 5, cx + 2, y + 2, h, vox(M.GOLD, 2));   // 額
+  for (let x = x0 - over - 2; x < x1 + over + 2; x++) {
+    const lift = Math.round(3 * (Math.abs(x + 0.5 - cx) / (cx - x0 + over)) ** 3);
+    fill(v, x, y - 2, h + lift, x + 1, y + 2, h + lift + 5, (a, b, z) => (z > h + lift + 2 ? vox(M.LACQUER, 2) : vox(M.VERMILION, 2)));
+  }
+}
+function buildJanuary() {
+  const vol = buildTray(76), { y: edge, z: top, x0, x1 } = PRECINCT;
+  layGround(vol, 1, (x, y) => {
+    const h = y < edge ? top : 1, n = noise2(x / 6, y / 6, 205), path = x >= x0 && x < x1;
+    return [h, (a, b, z) => (z < h - 1 - (path ? 0 : drip(x, y)) ? rock(a, b, z) : path ? paving(x, y) : flat(M.GRASS, 1 + 1.8 * n))];
+  });
+  buildSteps(vol, 'steps1', x0, x1, edge + top - 1, 1, top);
+  weather(vol, 'yashiro', buildYashiro);
+  weather(vol, 'torii', buildTorii);
+  // 屋根と鳥居に多めに積もらせる。参道と石段は雪かきしてあり、鶴の歩く所は、白い体が紛れるので積もらせない
+  const eaves = top + YASHIRO.floor + YASHIRO.wall;
+  laySnow(vol, (x, y, z) => (z > top + 2 ? (y > edge ? 1 : 0.3 + 0.6 * (z - eaves) / YASHIRO.roof) : x >= x0 - 1 && x <= x1 || x > x1 && y > edge - 2 ? 0 : 0.5));
+  const [sx, sy] = KITE.stake;
+  fill(vol, sx, sy, 1, sx + 1, sy + 1, 5, vox(M.WOOD, 1));
+  return makeStage(vol, SHRINE_PINE, (t) => (t.y < edge ? top : 1));
+}
+// 社の正面の紅白の幕
+function drawCurtain() {
+  const { x0, x1, y1, floor, wall } = YASHIRO;
+  drawCloth(x0, y1 + 1, PRECINCT.z + floor + wall - 3, x1 - x0, 6, (u) => (Math.floor(u / 3) % 2 ? [M.STONE, 7] : [M.CRIMSON, 3]));
+}
+// 凧。角凧に日の丸と波の模様を描き、長い尾を 2 本なびかせる。糸は左手前の杭へ伸びる
+function drawKite() {
+  const { at, stake, w, h, tail, period } = KITE, a = TAU * mod(time / period, 1);
+  const dx = Math.round(3 * Math.sin(a)), dy = Math.round(2 * Math.sin(a * 2 + 1)), lean = 0.16 * Math.sin(a + 0.8), [x, y, z] = at;
+  // 糸。たるませて杭へ下ろす
+  const ex = stake[0] - stake[1] - x + y, ey = (stake[0] + stake[1]) / 2 - stake[2] - 4 - (x + y) / 2 + z;
+  for (let j = 0; j <= ey - dy; j++) { const q = j / (ey - dy); plot(x, y, z, M.STONE, 7, 2, Math.round(dx + (ex - dx) * q - 7 * q * (1 - q)), dy + j); }
+  for (const side of [-1, 1]) for (let j = 0; j < tail; j++) {
+    const wave = Math.round(j / tail * 3.5 * Math.sin(time * 3 - j * 0.35 + side) + j * 0.25);
+    for (const u of [0, 1]) plot(x, y, z, side < 0 ? M.CRIMSON : M.STONE, side < 0 ? 4 : 7, 20, dx + side * 4 + wave + u - Math.round(lean * h / 2), dy + (h >> 1) + j);
+  }
+  for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
+    const p = u - (w >> 1), q = v - (h >> 1) + 1, edge = u === 0 || v === 0 || u === w - 1 || v === h - 1;
+    const c = edge ? [M.WOOD, 2] : Math.hypot(p, q + 1) < 4 ? [M.VERMILION, 4] : v > h - 6 + Math.abs((u + 1) % 4 - 2) * 0.7 ? [M.INDIGO, 3] : [M.STONE, 7];
+    plot(x, y, z, ...c, 22, dx + p - Math.round(lean * q), dy + q);
+  }
+}
+// 鶴。境内をゆっくり歩いては、たたずむ
+const CRANE_TOP = ['..rrr.........', '.wkww.........', 'yykkw.........', '...kk.........', '...kk.........', '....kk........', '....kk........', '....kww.......', '....wwwwwwk...', '....wwwwwwwkk.', '.....wwwswwkkk', '......wwwwwkkk', '........ww..k.'];
+const CRANE_LEGS = [['.......l.l....', '.......l.l....', '.......l.l....', '......ll.ll...'], ['.......l.l....', '......l...l...', '......l...l...', '.....ll..ll...']];
+const CRANE_COLORS = { w: [M.STONE, 7], s: [M.STONE, 5], k: [M.LACQUER, 1], r: [M.CRIMSON, 4], y: [M.LACQUER, 5], l: [M.LACQUER, 3] };
+function drawCrane() {
+  const { from, to, walk, rest } = CRANE, beat = walk + rest, n = Math.floor(time / beat), q = Math.min(1, (time - n * beat) / walk), t = n % 2 ? 1 - q : q;
+  drawBitmap([...CRANE_TOP, ...CRANE_LEGS[q < 1 ? Math.floor(time * 2.5) % 2 : 0]], from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t, 1, CRANE_COLORS, n % 2 === 1, 8);
+}
+function drawJanuary(a) {
+  drawCanopies(a);
+  drawCurtain();
+  drawCrane();
+  drawKite();
+}
+
+// ---- 2 月: 雪の茶室と紅梅 ----
+const SNOWY = vox(M.YUKI, 3);   // 積もった雪
+// 茶室。土壁に大きな丸窓と、低いにじり口。茅葺きの屋根は雪をかぶる
+function buildTeahouse(v) {
+  const { x0, x1, y0, y1, wall, roof, window } = TEAHOUSE, z = CLIFF.z, base = z + wall, ry = Math.floor((y0 + y1) / 2);
+  fill(v, x0, y0, z, x1, y1, base, (x, y, c) => {
+    if (c < z + 3 || c > base - 3 || (x === x0 || x === x1 - 1) && y === y1 - 1) return vox(M.WOOD, 1);
+    if (y < y1 - 1) return vox(M.EARTH, 2);
+    const d = Math.hypot(x + 0.5 - window, c + 0.5 - z - 8.5);
+    if (d < 5.8) return d > 4.7 ? vox(M.WOOD, 1) : flat(M.DUCK, x === window || c === z + 8 ? 4 : 7);   // 丸窓の枠と障子
+    return x > x1 - 6 && x < x1 - 1 && c < z + 8 ? flat(x === x1 - 5 || c === z + 7 ? M.WOOD : M.STONE, x === x1 - 5 || c === z + 7 ? 1 : 6) : vox(M.EARTH, 2);   // にじり口
+  });
+  buildRoof(v, TEAHOUSE, base, 3, 1.3, (x, u) => (u < 0.1 ? vox(M.THATCH, 1) : SNOWY));
+  fill(v, x0 - 1, ry - 1, base + roof, x1 + 1, ry + 2, base + roof + 2, (x, y, c) => (c > base + roof ? SNOWY : vox(M.THATCH, 1)));
+}
+function buildFebruary() {
+  const vol = buildTray(76), { y: edge, z: top, steps } = CLIFF, plum = PLUM[0], isStone = (x, y) => STONES.some(([a, b]) => Math.hypot(x + 0.5 - a, y + 0.5 - b) < 3.1);
+  layGround(vol, 2, (x, y) => {
+    const high = y < edge, h = high ? top : 1, deep = 1 + Math.round(1.6 * noise2(x / 7, y / 7, 212)), stone = isStone(x, y);
+    const lip = h - 1 - Math.floor(3 * hash3(x, y, 213)), drift = noise2(x / 9, y / 9, 218), fallen = hash3(x, y, 214) < 0.16 * (1 - Math.hypot(x - plum.cx - 2, y - plum.cy - 2) / (plum.rx * 1.3));
+    return [stone ? 1 : h + deep, (a, b, z) => {
+      if (stone) return SNOWY;
+      return z < (high ? lip : 0) ? rock(a, b, z) : z === h + deep - 1 && fallen ? flat(M.KOBAI, 4) : high || drift > 0.58 ? SNOWY : vox(M.YUKI, drift > 0.4 ? 2 : 0);   // 崖の縁から、雪が不揃いに垂れる。手前の庭は、吹きだまりの陰を付ける
+    }];
+  });
+  weather(vol, 'stones', () => eachCell((x, y) => { if (isStone(x, y)) fill(vol, x, y, 1, x + 1, y + 1, 3, M.ROCK); }));
+  for (let z = 1; z < top + 3; z++) fill(vol, steps[0], edge - 2, z, steps[1], edge + top - z, z + 1, 0);   // 石段の上の雪をどける
+  buildSteps(vol, 'steps2', ...steps, edge + top - 1, 1, top);
+  laySnow(vol, (x, y, z) => (x >= steps[0] && x < steps[1] && y >= edge - 2 && z > 0 ? 0.55 : 0), SNOWY);
+  weather(vol, 'teahouse', buildTeahouse);
+  const { x: ux, y: uy, r } = YUKIUSAGI;
+  blob(vol, ux, uy, 4, r + 2, r + 2, 3.5, (x, y, z) => (z > 2 ? 0 : SNOWY));   // 盆のまわりの雪をならす
+  fill(vol, ux - 7, uy - 7, 3, ux + 7, uy + 7, 4, (x, y, z) => { const d = Math.hypot(x + 0.5 - ux, y + 0.5 - uy); return d > r ? vget(vol, x, y, z) : flat(M.VERMILION, d > r - 1 ? 4 : 2); });
+  return makeStage(vol, PLUM, () => top);
+}
+// 雪うさぎ。丸めた雪に、葉の耳と南天の実の目を付ける
+const USAGI_ART = ['.....gg..gg', '....gg..gg.', '....gG..gG.', '...wGwwwGw.', '..wwwwwwwww', '.wwwwwwwwww', '.wrwwrwwwws', '.wrwwrwwwss', '..wwwwwsss.'];
+const USAGI_COLORS = { w: [M.YUKI, 7], s: [M.YUKI, 3], g: [M.LEAF, 3], G: [M.LEAF, 1], r: [M.CRIMSON, 3] };
+// 粉雪。揺れながらゆっくり落ちる。地面や物の中に入った粒は、奥行きで隠れる
+function drawSnow(live) {
+  for (let k = 0; k < SNOW.count * live; k++) {
+    const t = time * SNOW.speed / SNOW.top + hash3(k, 0, 215), n = Math.floor(t), z = SNOW.top * (1 - t + n), w = z * 0.18 + k;
+    const a = TAU * hash3(k, n, 216), q = (TRAY.r - RIM - 2) * Math.sqrt(hash3(k, n, 217)), dx = Math.round(SNOW.swing * Math.sin(w));
+    for (let j = 0; j < (k % 3 ? 1 : 2); j++) plot(TRAY.c + q * Math.cos(a), TRAY.c + q * Math.sin(a), z, M.YUKI, 7, 3, dx + j);
+  }
+}
+// うぐいす。act は、くちばしを上げてさえずる姿
+const UGUISU_ART = {
+  stand: ['..ggg......', '.gwwgg.....', 'ygkgggg....', '.gwgggddd..', '.wwwggdddd.', '..wwwggg.dd', '...ww.....d', '....l.l....'],
+  act: ['y.ggg......', '.yggwg.....', '..gkggg....', '.gwgggddd..', '.wwwggdddd.', '..wwwggg.dd', '...ww.....d', '....l.l....'],
+};
+const UGUISU_COLORS = { g: [M.KAYA, 2], d: [M.KAYA, 0], w: [M.DUCK, 7], k: [M.LACQUER, 0], y: [M.LACQUER, 4], l: [M.BARK, 1] };
+function drawFebruary(a, live) {
+  drawCanopies(a);
+  drawFalling(a, live, PLUM_PETALS);
+  drawBitmap(USAGI_ART, YUKIUSAGI.x + 1, YUKIUSAGI.y + 1, 4, USAGI_COLORS, false, 8);
+  drawHopper(a, live, UGUISU, UGUISU_ART, UGUISU_COLORS);
+  drawPlume(STEAM, live);
+  drawSnow(live);
+}
+
+// ---- 3 月: 菜の花畑と桃の花 ----
+// 点 (x, y) の地面: 高さ top、種類 kind（path: 石段、field: 菜の花、yard: 空けた土、grass: 段の縁の草）
+function slopeAt(x, y) {
+  const { edge, z, wobble } = SLOPE, last = edge.length, d = (x + y + 1) / 2 + wobble * (noise2(x / 9 + 10, y / 9, 222) - 0.5);
+  const k = edge.filter((e) => d >= e).length, first = edge[0] - 1, far = edge[last - 1] + 1.5;
+  if (Math.abs(x - y - 5 * Math.sin(d / 5)) < 4 && d > first && d < far) return { top: 2 * Math.round((z[0] + (z[last] - z[0]) * (d - first) / (far - first)) / 2) + 1, kind: 'path' };
+  const house = x > FARMHOUSE.x0 - 4 && x < FARMHOUSE.x1 + 4 && y > FARMHOUSE.y0 - 4 && y < FARMHOUSE.y1 + 5, cart = x > CART.x - CART.w - 4 && x < CART.x + CART.w + CART.shaft + 2 && y > CART.y - CART.d - 6 && y < CART.y + CART.d + 9;
+  const rim = (k < last && d > edge[k] - 0.8) || edgeD(x, y) < RIM + 1.5 || Math.hypot(x - PEACH[0].x, y - PEACH[0].y) < 3.5 || Math.abs(x - y - 5 * Math.sin(d / 5)) < 6;
+  return { top: cart ? z[2] : z[k], kind: house || cart ? 'yard' : rim ? 'grass' : 'field' };
+}
+// 茅葺きの農家。左手前の面に、障子と縁側がある
+function buildFarmhouse(v) {
+  const { x0, y0, x1, y1, wall, roof } = FARMHOUSE, z = SLOPE.z[0];
+  fill(v, x0, y0, z, x1, y1, z + wall, (x, y, c) => {
+    const a = y === y1 - 1 ? x - x0 : y - y0;
+    if (c === z || c === z + wall - 1 || a % 4 === 0 || x === x1 - 1 && y === y1 - 1) return vox(M.WOOD, 1);
+    return y === y1 - 1 ? vox(M.STONE, a % 4 === 2 && c === z + 3 ? 0 : 3) : vox(M.THATCH, 2);   // 障子と、土壁
+  });
+  fill(v, x0, y1, z, x1, y1 + 2, z + 2, (x, y, c) => vox(M.WOOD, c > z ? 2 : 1));   // 縁側
+  // 屋根は、上ほどすぼめて棟へ寄せる
+  const base = z + wall;
+  for (let k = 0; k < roof; k++) {
+    const iy = k * 0.55 - 3, ix = k * 0.3 - 3;
+    fill(v, Math.round(x0 + ix), Math.round(y0 + iy), base + k, Math.round(x1 - ix), Math.round(y1 - iy), base + k + 1, (x, y) => (noise2((x - y) / 4, k / 4, 226) > 0.8 ? vox(M.KAYA, 1) : vox(M.THATCH, k === 0 || k % 4 === 3 || noise2((x - y) / 1.8, k / 6, 227) > 0.62 ? 1 : 0)));   // 茅には、色むらと苔を少しだけ付ける
+  }
+  const ry = Math.round((y0 + y1) / 2);
+  fill(v, x0 + 1, ry - 1, base + roof, x1 - 1, ry + 1, base + roof + 1, vox(M.WOOD, 1));
+  for (let x = x0 + 2; x < x1 - 1; x += 3) fill(v, x, ry - 1, base + roof + 1, x + 1, ry + 1, base + roof + 2, vox(M.WOOD, 2));
+}
+// 摘んだ菜の花を積んだ荷車。引き手の先を地面に下ろして止めてある。まわりの花に紛れないよう、荷台を暗い木の色にし、花は側板から少し覗く高さに留める
+function buildCart(v) {
+  const { x, y, w, d, r, shaft } = CART, ground = SLOPE.z[2], bed = ground + Math.ceil(r), rail = bed + 5;
+  blob(v, x, y, rail - 1, w - 0.5, d, 3, (a, b, z) => (hash3(a, b, z) < 0.16 ? flat(M.LEAF, 1) : flat(M.YAMABUKI, 3.4 + 1.6 * hash3(a, b, z + 5))));
+  fill(v, x - w, y - d, bed, x + w, y + d, rail, (a, b, z) => (z === bed ? vox(M.WOOD, 1) : a === x - w || a === x + w - 1 || b === y - d || b === y + d - 1 ? vox(M.WOOD, z === rail - 1 ? 0 : 1) : vget(v, a, b, z)));
+  for (const b of [y - d, y + d - 1]) limb(v, [x + w, b + 0.5, bed + 0.5], [x + w + shaft, b + 0.5, ground + 1.5], 0.75, 0.75, vox(M.WOOD, 1));
+  fill(v, x + w + shaft - 2, y - d, ground + 2, x + w + shaft - 1, y + d, ground + 3, vox(M.WOOD, 1));
+  // 手前の車輪。暗い輪と十字の輻の間を明るくする（奥の車輪は荷台に隠れるので省く）
+  fill(v, Math.floor(x - r), y + d, ground, Math.ceil(x + r) + 1, y + d + 1, Math.ceil(ground + 2 * r), (a, c, z) => {
+    const u = a - x, h = z + 0.5 - ground - r, q = Math.hypot(u, h), spoke = Math.abs(u) < 0.5 || Math.abs(h) < 0.5 || q < 1.5;
+    return q > r ? vget(v, a, c, z) : q > r - 1.3 || spoke ? flat(M.BARK, 0) : flat(M.WOOD, 4);
+  });
+}
+function buildMarch() {
+  const vol = buildTray(76), heads = [];
+  weather(vol, 'steps3', () => layGround(vol, 3, (x, y) => {
+    const { top: h, kind } = slopeAt(x, y), top = h + (kind === 'field' ? NANOHANA.h : 0), n = noise2(x / 5, y / 5, 223);
+    if (top > h && hash3(x, y, 225) < 0.2) heads.push({ x: x + 0.5, y: y + 0.5, z: top });
+    return [top, (a, b, z) => {
+      if (z >= h) return z < top - 2 || hash3(a, b, z) < 0.2 ? flat(M.LEAF, 1 + 2 * hash3(a, b, z + 9)) : flat(M.YAMABUKI, 5);   // 菜の花
+      if (kind === 'path') return vox(M.STONE, z === h - 1 ? 2 : 1);
+      if (z < h - 1) return flat(M.GRASS, 0.6 + 1.6 * noise2((a - b) / 4 + 40, z / 3, 224));   // 斜めの段の側面は、面の向きで塗ると縦縞になるので、向きによらず塗る
+      return kind === 'yard' && n > 0.35 ? vox(M.EARTH, n > 0.65 ? 2 : 0) : vox(M.GRASS, n > 0.6 ? 2 : 0);
+    }];
+  }));
+  buildFarmhouse(vol);
+  buildCart(vol);
+  const stage = makeStage(vol, PEACH, (t) => slopeAt(t.x, t.y).top);
+  const field = topPixels(stage.still, M.YAMABUKI).filter((p) => Math.hypot(p.x - CART.x, p.y - CART.y) > 9.5);   // 荷車に積んだ花は揺らさない
+  return { ...stage, heads, field };
+}
+// ひばり。菜の花畑からまっすぐ舞い上がり、空でしばらく羽ばたいて、また降りる
+const LARK_ART = {
+  up: ['.........ddd.....', '........dddd.....', '.......ddddb.....', '......ddddb......', '..b...dddb.......', '.bbb..ddbb.......', 'ykbbbbbbbbbbb....', '.wwbbbbbbbbbbbbbb', '..wwwwwwwb....bbb'],
+  down: ['..b..............', '.bbb.............', 'ykbbbbbbbbbbb....', '.wwbbdddbbbbbbbbb', '..wwddddbb....bbb', '.....ddddb.......', '......ddddb......', '.......dddd......', '........ddd......'],
+  perch: ['...b........', '..bbb.......', '.bbbbb......', 'ykbbbbb.....', '.wwbbdbbb...', '.wwwbddbbb..', '..wwwbdddbb.', '...wwwww..bb', '....l.l.....'],
+};
+const LARK_COLORS = { b: [M.DUCK, 4], d: [M.DUCK, 2], w: [M.DUCK, 7], k: [M.LACQUER, 0], y: [M.LACQUER, 4], l: [M.BARK, 1] };
+function drawLark(live) {
+  const perch = [LARK.x, LARK.y, slopeAt(LARK.x, LARK.y).top + NANOHANA.h];
+  const { x, y, z } = orbit((a) => [perch[0] + 2 * Math.sin(3 * a), perch[1] - 2 * Math.sin(3 * a), perch[2] + LARK.rise * (0.5 - 0.5 * Math.cos(a)) ** 0.6], perch, LARK.period, live);
+  drawBitmap(z < perch[2] + 2 ? LARK_ART.perch : Math.floor(time * 9) % 2 ? LARK_ART.up : LARK_ART.down, x, y, z, LARK_COLORS, true, 20);
+}
+function drawMarch(a, live) {
+  drawCrop(a.field, a.heads, NANOHANA, M.YAMABUKI, 6);
+  drawCanopies(a);
+  drawFalling(a, live, PEACH_PETALS);
+  drawLark(live);
+}
+
+// ---- 月 ----
+// 月ごとに、build: 絵を作る、draw(絵, live): 動く物を frame に描く（live は舞う花びらや飛ぶ鳥の出ている割合。主役は 1、ほかは 0）
+const MONTHS = [
+  { name: 'April', build: buildApril, draw: drawApril },
+  { name: 'May', build: buildMay, draw: drawMay },
+  { name: 'June', build: buildJune, draw: drawJune },
+  { name: 'July', build: buildJuly, draw: drawJuly },
+  { name: 'August', build: buildAugust, draw: drawAugust },
+  { name: 'September', build: buildSeptember, draw: drawSeptember },
+  { name: 'October', build: buildOctober, draw: drawOctober },
+  { name: 'November', build: buildNovember, draw: drawNovember },
+  { name: 'December', build: buildDecember, draw: drawDecember },
+  { name: 'January', build: buildJanuary, draw: drawJanuary },
+  { name: 'February', build: buildFebruary, draw: drawFebruary },
+  { name: 'March', build: buildMarch, draw: drawMarch },
+];
+const monthAt = (k) => MONTHS[mod(monthIndex + k, MONTHS.length)];
+// 月の絵を、いまの時計の姿で描いてテクスチャに入れる
+function drawMonth(m, live) {
+  time = m.time;
+  drawStill(m.art);
+  m.draw(m.art, live);
+  const data = m.tex.image.data;
+  for (let i = 0; i < data.length; i++) data[i] = frame.mat[i] && frame.mat[i] * 8 + Math.min(7, frame.shade[i]);
+  m.tex.needsUpdate = true;
+}
+// 月を初めの姿にする。絵がまだ無ければ作る
+function resetMonth(m) {
+  m.art ??= m.build();
+  m.tex ??= makeArtTexture(frame.w, frame.h);
+  m.time = 0;
+  drawMonth(m, 0);
+}
+// 主役の月を選び、どの月も初めの姿に戻す。起動が遅くならないよう、ここで絵を作るのは見える月だけにし、残りは step が作る
+function setMonth(index) {
+  monthIndex = mod(index, MONTHS.length);
+  stay = 0; turn = null; queued = false;
+  const shown = SLOTS.map(monthAt);
+  for (const m of MONTHS) if (m.art || shown.includes(m)) resetMonth(m);
+}
+
+// ---- 輪 ----
+// 主役から月の差 u（小数は移る途中）の盆の、中心の位置（画面の中央からの画素）・1 ドットの大きさ（画素）・淡さ。止まっている間（u が整数）は、位置も大きさも整数にする
+function slotAt(u) {
+  const half = Math.floor(screenSize.x / 2), side = Math.sign(u), stops = [{ x: 0, y: 0, dot: dotScale, fade: 0 }];
+  for (const { dot, x, rise, fade } of SIDES) {
+    const d = Math.max(1, Math.round(dotScale * dot)), prev = stops.at(-1);
+    const min = prev.x + TRAY_HALF.clear * (prev.dot + d);   // 内側の盆と重ならない、いちばん近い位置
+    const tall = stops.length === 1 && min + TRAY_HALF.full * d > half;
+    stops.push({ x: Math.round(Math.max(min, tall ? half - TALL.inset * d : half * x)), y: -Math.round(d * rise + (tall ? Math.max(0, screenSize.y - screenSize.x) * TALL.rise : 0)), dot: d, fade });
+    if (tall) break;
+  }
+  // その外は、画面の外で待つ
+  const last = stops.at(-1), out = Math.max(half, last.x) + TRAY_HALF.full * last.dot * 1.2;
+  while (stops.length < 5) stops.push({ ...last, x: out });
+  const a = Math.abs(u), k = Math.min(3, Math.floor(a)), t = a - k, p = stops[k], q = stops[k + 1];
+  const mix = (key) => p[key] + (q[key] - p[key]) * t;
+  return { x: side * mix('x'), y: mix('y'), dot: mix('dot'), fade: mix('fade') };
+}
+// 盆を輪の位置に置く。shift: 輪の回った量（月。0..1）
+function placeTrays(shift) {
+  SLOTS.forEach((k, n) => {
+    const u = k - shift, p = slotAt(u);
+    setSprite(traySprites[n], monthAt(k).tex, Math.floor(screenSize.x / 2) + p.x + frame.bx * p.dot, Math.floor(screenSize.y / 2) + p.y + (frame.by - TRAY_CENTER_Y) * p.dot, p.dot, p.fade);
+    traySprites[n].renderOrder = -Math.abs(u);   // 主役に近い盆ほど手前
+  });
+}
+
+function startTurn(seconds) {
+  turn = { age: 0, time: seconds };
+}
+// 次の月へ進める操作。輪が回っている間は 1 回分だけ覚えておき、回り終えたら続けて進む
+function nextMonth() {
+  if (turn) queued = true; else startTurn(TURN_TIME.min);
+}
+// 時計を dt 秒進めて、主役の月と、輪が回る間は次の月を描く
+function step(dt) {
+  const rest = MONTHS.find((m) => !m.art);
+  if (rest) resetMonth(rest);   // まだ絵の無い月を、1 コマに 1 つずつ作る
+  const now = monthAt(0), next = monthAt(1), ease = THREE.MathUtils.smootherstep, autoTime = clamp(TURN_TIME.auto / speed, TURN_TIME.min, TURN_TIME.auto);
+  if (!turn && (stay += dt / (MONTH_TIME / speed - autoTime)) >= 1) startTurn(autoTime);
+  const t = turn ? Math.min(1, (turn.age += dt) / turn.time) : 0;
+  now.time += dt;
+  drawMonth(now, 1 - ease(t, 0, 0.45));
+  if (turn) {
+    next.time += dt;
+    drawMonth(next, ease(t, 0.6, 1));
+  }
+  placeTrays(ease(t, ...RING_SPAN));
+  if (t < 1) return;
+  // 回り終えた。次の月が主役になる（盆の位置は、次のコマで 1 つずらした月の並びと同じになる）
+  monthIndex = mod(monthIndex + 1, MONTHS.length);
+  turn = null; stay = 0;
+  placeTrays(0);
+  if (queued) { queued = false; startTurn(TURN_TIME.min); }
+}
+
+// ---- 画面 ----
+function layoutScreen() {
+  renderer.getDrawingBufferSize(screenSize);
+  dotScale = Math.max(1, Math.min(Math.round(screenSize.x / SCREEN_DOTS.w), Math.round(screenSize.y / SCREEN_DOTS.h)));
+}
+
+// ---- 強度 ----
+function setSpeed(v) {
+  speed = clamp(v, MIN_SPEED, MAX_SPEED);
+}
+
+// ---- メインループ ----
+let last = performance.now();
+let nextDraw = 0;          // 次に描いてよい時刻 (ms)
+function tick(now) {
+  // MAX_FPS より速くは描かない。描いてよい時刻は一定の間隔で進め、画面の更新の間隔の揺れで 1 回飛ばさないよう少し余裕を持たせる
+  if (now < nextDraw - 2) return;
+  nextDraw = Math.max(nextDraw + 1000 / MAX_FPS, now);
+  // rAF のタイムスタンプは初期の performance.now() より前のことがあるので負にしない
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+  last = now;
+  step(dt);
+  renderer.render(scene, camera);
+}
+
+// ---- 入力・UI ----
+setupControls({
+  changeScene: nextMonth,   // 次の月へ（暗転せず、輪を回して移る）
+  // 強度（↑↓・上下スワイプ）。季節の進む速さ
+  intensity: {
+    up: () => setSpeed(speed * SPEED_STEP),
+    down: () => setSpeed(speed / SPEED_STEP),
+    level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),
+  },
+  onResize() {
+    renderer.setSize(innerWidth, innerHeight);
+    layoutScreen();
+    nextDraw = 0;   // 大きさを変えると描いた絵が消えるので、次に描く時刻を待たずに描く
+  },
+});
+
+// ---- 開始 ----
+layoutScreen();
+setMonth(Math.floor(Math.random() * MONTHS.length));
+renderer.setAnimationLoop(tick);
+</script>
+</body>
+</html>
