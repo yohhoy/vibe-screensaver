@@ -15,13 +15,13 @@
 </head>
 <body>
 <div id="hud">
-  <span class="pc-only">Space: 次の月 / F・ダブルクリック: 全画面 / ↑↓: 季節の速さ</span>
-  <span class="touch-only">左右スワイプ: 次の月 / 上下スワイプ: 季節の速さ</span>
+  <span class="pc-only">Space: 次の月 / F・ダブルクリック: 全画面 / ↑↓: 風の強さ</span>
+  <span class="touch-only">左右スワイプ: 次の月 / 上下スワイプ: 風の強さ</span>
 </div>
 <script type="module">
 import * as THREE from 'three';
 // 共通の入力・UI と小さな関数（common.js）
-const { TAU, clamp, seededRandom, IS_TOUCH, logPosition, setupControls } = Common;
+const { TAU, clamp, seededRandom, IS_TOUCH, setupControls } = Common;
 
 // ---- 設定 ----
 // 長さの単位は、世界ではボクセル、画面ではドット（拡大する前の 1 画素）。
@@ -53,8 +53,8 @@ const RING = { wide: 1, tall: 0.2, clear: 53 };
 const DISTANCE = [{ dot: 1, fade: 0 }, { dot: 0.6, fade: 0.4 }, { dot: 0.4, fade: 0.6 }, { dot: 0.4, fade: 1 }];
 
 // 月の流れ（秒）
-const MONTH_TIME = 30;             // 1 か月の長さ（次の月へ移る時間を含む。速さ 1 倍で）
-const TURN_TIME = { auto: 4, min: 2 };   // 次の月へ移る時間。auto: 速さ 1 倍以下、min: 速くしたときの下限と、操作で進めるとき
+const MONTH_TIME = 30;             // 1 か月の長さ（次の月へ移る時間を含む）
+const TURN_TIME = { auto: 4, min: 2 };   // 次の月へ移る時間。auto: 自動で移るとき、min: 操作で進めるとき
 const RING_SPAN = [0.14, 0.86];    // 移る時間のうち、輪が回っている間（割合）
 
 // 光
@@ -143,14 +143,15 @@ const KEYAKI = [
   { x: 5, y: 26, cx: 2.5, cy: 28, cz: 46, rx: 10, ry: 10, rz: 9, size: [1.2, 2], trunk: 1.7, seed: 41, flat: 0.7, form: 'keyaki', leaf: 'LEAF' },
   { x: 47, y: 11, cx: 48, cy: 11, cz: 30, rx: 8.5, ry: 8.5, rz: 8, size: [1.1, 1.8], trunk: 1.4, seed: 53, flat: 0.7, form: 'keyaki', leaf: 'LEAF' },
 ];
-// こいのぼり。竿の (x, y) と先の高さ。fish: 上から順に、竿に付く高さ z・長さ len・胴の高さ h・色
-const KOI = { x: 10, y: 17, top: 80, period: 2.2, fish: [
+// こいのぼり。竿の (x, y) と先の高さ。fish: 上から順に、竿に付く高さ z・長さ len・胴の高さ h・色。period: うねりの秒、hang: 無風で垂れる角度（ラジアン。π/2 で真下。真下まで垂らすと、重なって見分けられない）
+const KOI = { x: 10, y: 17, top: 80, period: 2.2, hang: 1.25, fish: [
   { z: 76, len: 20, h: 5, streamer: true },
   { z: 67, len: 27, h: 8, mat: 'LACQUER' },
   { z: 58, len: 23, h: 7, mat: 'CRIMSON' },
   { z: 49, len: 17, h: 6, mat: 'INDIGO' },
 ] };
 const JIZO = { x0: 16, x1: 24, y0: 5, y1: 11, wall: 10, roof: 4, eave: 1 };   // 竿の脇の地蔵堂の範囲、壁と屋根の高さ、手前の軒の出
+const CALM_BANK = 4;                     // 無風の水鏡に土手を映す、土手からの距離（ボクセル）
 const BREEZE = { len: 15, speed: 9 };   // 早苗を渡る風の波の長さ（ボクセル）と速さ（ボクセル/秒）
 const SWALLOW = { perch: [4, 27, 55], period: 7, flap: { beat: 0.36, times: 3, glide: 1 } };   // つばめ。perch: 主役でない間に止まる若葉の木のてっぺん、period: ひとめぐりする秒
 
@@ -158,13 +159,14 @@ const SWALLOW = { perch: [4, 27, 55], period: 7, flap: { beat: 0.36, times: 3, g
 const STAIRS = { x0: 18, x1: 28, y0: 10, y1: 48, top: 39, front: 79 };   // 石段の幅（x）、上り終わりと上り口の y、山門の立つ段の高さ、手前へ下りる斜面の位置（x + y）
 const GATE = { x0: 13, x1: 33, y0: 2, y1: 8, post: 18, roof: 13, eave: 4 };   // 山門の柱の範囲、柱と屋根の高さ、軒の出
 const AJISAI_GAP = 4.5;             // 紫陽花の花の玉の間隔（間から葉の緑を見せる）
+const AJISAI_WAVE = { len: 26, speed: 9 };   // 強い風で紫陽花を渡る波の長さ（ボクセル）と速さ（ボクセル/秒）
 const PUDDLE = { x: 43, y: 43.5, rx: 6.5, ry: 5.5 };   // 水たまりの中心と半径
 const UMBRELLA = { at: [31, 51, 9.5], axis: [-0.5, 0.55, 0.62], r: 7, grip: 14 };   // 開いて寝かせた番傘。at: てっぺん、axis: 軸の向き、grip: てっぺんから柄の先まで
 const CEDARS = [
   { x: 6, y: 20, cx: 6, cy: 20, cz: 54, rx: 7, ry: 7, rz: 19, puffs: 6, size: [2.4, 3.4], trunk: 1.7, seed: 61, flat: 0.7, form: 'sugi', leaf: 'PINE' },
   { x: 44, y: 9, cx: 44, cy: 9, cz: 38, rx: 6, ry: 6, rz: 14, puffs: 6, size: [2.2, 3], trunk: 1.4, seed: 67, flat: 0.7, form: 'sugi', leaf: 'PINE' },
 ];
-const RAIN = { count: 110, top: 78, speed: 40, len: 3, splash: 0.7 };   // 雨。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、len: 筋の長さ（ドット）、splash: 跳ねや波紋の続く秒
+const RAIN = { count: 110, top: 78, speed: 40, len: 3, splash: 0.7, slant: 0.35 };   // 雨。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、len: 筋の長さ（ドット）、splash: 跳ねや波紋の続く秒、slant: 風で流れる傾き（最も強い風で、1 ボクセル落ちる間に流れるドット）
 const DRIP = { gravity: 50, period: [2.2, 4.8] };   // 軒・傘・花から落ちるしずく。period: 1 つの所から落ちる間隔（秒）
 const HERON = { x: 47, y: 42, z: 0, period: 11, peck: 3 };   // 水たまりに立つアオサギ（drawForager）。period 秒のうち peck 秒は、くちばしを水に入れる
 
@@ -236,7 +238,7 @@ const PRECINCT = { y: 24, z: 15, x0: 21, x1: 31 };   // 社の立つ段の手前
 const YASHIRO = { x0: 16, x1: 36, y0: 5, y1: 16, floor: 3, wall: 12, roof: 13, eave: 4 };   // 社の範囲、床・壁・屋根の高さ、軒の出
 const TORII = { x0: 14, x1: 38, y: 45, h: 33, over: 5 };   // 鳥居の柱の中心（x）、y、柱の高さ、笠木の張り出し
 const SHRINE_PINE = [{ x: 45, y: 12, cx: 46, cy: 10, cz: 52, rx: 10, ry: 10, rz: 18, puffs: 20, size: [2.2, 3.3], trunk: 2.2, seed: 191, flat: 0.45, form: 'matsu', leaf: 'PINE', snow: 0.2 }];   // 社の脇の松
-const KITE = { at: [6, 34, 69], stake: [6, 43, 1], w: 13, h: 16, tail: 20, period: 7 };   // 凧の中心、糸を結ぶ杭、幅と丈・尾の長さ（ドット）、ひと揺れの秒
+const KITE = { at: [6, 34, 69], stake: [6, 43, 1], w: 13, h: 16, tail: 20, period: 7, fall: [-1, 45], tilt: 0.45 };   // 凧の中心、糸を結ぶ杭、幅と丈・尾の長さ（ドット）、ひと揺れの秒、無風で鳥居に引っかかる所までのずれ（ドット）とそのときの傾き
 const CRANE = { from: [56, 31], to: [51, 39], walk: 5, rest: 3.5 };   // 鶴。from と to の間を walk 秒で歩き、rest 秒たたずむ
 
 // 2 月: 雪の茶室と紅梅。奥の崖の上の右に茶室、左に紅梅の大木。手前の庭の飛び石から、雪の石段が登る
@@ -245,7 +247,7 @@ const TEAHOUSE = { x0: 25, x1: 45, y0: 6, y1: 18, wall: 18, roof: 11, eave: 3, w
 const PLUM = [{ x: 9, y: 21, cx: 13, cy: 20, cz: 57, rx: 17, ry: 15, rz: 15, size: [1.1, 1.8], trunk: 2.5, seed: 211, flat: 0.8, form: 'ume', leaf: 'KOBAI', snow: 0.1 }];   // 紅梅
 const STONES = [[20, 51], [28, 50], [34, 45], [42, 43]];   // 庭の飛び石の中心（x・y）
 const YUKIUSAGI = { x: 43, y: 31, r: 5.5 };   // 雪うさぎを載せた朱塗りの盆の中心と半径
-const SNOW = { count: 80, top: 78, speed: 9, swing: 1.6 };   // 粉雪。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、swing: 揺れの振れ幅
+const SNOW = { count: 80, top: 78, speed: 9, swing: 1.6, slant: 0.45 };   // 粉雪。top: 降り始めの高さ、speed: 落ちる速さ（ボクセル/秒）、swing: 揺れの振れ幅、slant: RAIN と同じ
 const PLUM_PETALS = { count: 7, period: 8, speed: 8, dots: 2, shade: 4 };   // 散る紅梅（drawFalling）
 const STEAM = { x: 41, y: 12, z: 53, rise: 24, speed: 5, width: 3.2, gap: 2.5, drift: 5, tone: 6 };   // 茶室の湯気（drawPlume）
 const UGUISU = { stay: 3.2, hop: 0.35, at: [[32, 20, 75], [16, 36, 68], [19.5, 32.5, 82]] };   // うぐいす（drawHopper）。紅梅の枝を渡る
@@ -260,8 +262,10 @@ const PEACH_PETALS = { count: 8, period: 7, speed: 7, dots: 2, shade: 6 };   // 
 const CART = { x: 25, y: 42, w: 8, d: 4, r: 6.5, shaft: 7 };   // 荷車の中心、荷台の幅・奥行きの半分、車輪の半径、道の方へ伸びる引き手の長さ
 const LARK = { perch: [5, 35, 35], rise: 38, period: 12, flap: { beat: 0.4, times: 4, glide: 1.2 } };   // ひばり。perch: 飛び立つ所、rise: 舞い上がる高さ、period: 上がって降りるまでの秒
 
-// 強度（季節の進む速さの倍率）
-const MIN_SPEED = 0.25, MAX_SPEED = 4, SPEED_STEP = 1.5;
+// 強度（風の強さ）
+const WIND_LEVELS = [0, 0.5, 1, 1.5, 2];   // 段ごとの、風の平均の強さ。0: 無風、1: 最初の値
+const WIND_EASE = 1.7;     // 強さを変えたとき、風が移り変わる速さ（1/秒。大きいほど速い）
+const CALM_TIME = 2;       // 無風にしたとき・風が戻ったときに、凧・こいのぼり・海・棚田が姿を変える時間（秒）
 
 // ---- ユーティリティ ----
 const mod = (a, n) => ((a % n) + n) % n;
@@ -433,9 +437,12 @@ const traySprites = SLOTS.map(makeSprite);
 
 // ---- 状態 ----
 let time = 0;              // 描いている月の時計（秒）。主役でない間は止まり、次に主役になったときに続きから進む
-let windPower = 1;         // 描いている月の、いまの風の強さ（1 が平均）
+let windLevel = 1;         // 描いている月の、風の平均の強さ（強度で変わる。0 で無風）
+let windPower = 1;         // 描いている月の、いまの風の強さ（windLevel に風の息を掛けた値）
+let windCalm = 0;          // 凧・こいのぼり・海・棚田の、無風の姿への近さ（0..1）
+let windSwing = 1;         // 揺れの幅と速さの倍率。強い風でもせわしなく見えないよう、windLevel より控えめに変える
 let windClock = 0;         // 描いている月の、風の時計（秒）。風が強いほど速く進む
-let speed = 1;             // 季節の進む速さ（倍率）
+let windStage = WIND_LEVELS.indexOf(1);   // 強度の段（WIND_LEVELS の番号）
 let monthIndex = 0;        // 主役の月
 let stay = 0;              // 主役の月が留まっている間の進み（0..1。1 で次の月へ移り始める）
 let turn = null;           // 次の月へ移っている間の状態 { t, time, auto }（t: 進み 0..1、time: 掛かる秒、auto: 自動で回り始めたか）
@@ -770,9 +777,9 @@ function makeStage(vol, trees = [], baseZ, fallRange) {
       fall.push({ i, c, z, z0, z1, edge, mat: behind.mat[i] === M.GRASS ? M.CLEAR_GRASS : M.CLEAR_ROCK, shade: behind.shade[i] + (relief > 0.62 ? 1 : relief < 0.36 ? -1 : 0) });
     }
     if (still.mat[i] !== M.WATER) continue;
-    let hit = 0;
-    for (let s = 0.5; s < 70 && !hit; s += 0.5) hit = vget(solid, Math.floor(x - s), Math.floor(y - s), Math.floor(z + 0.01 + s));
-    water.push({ i, x, y, shadow: still.shade[i] < FACE_SHADE[0] });
+    let hit = 0, far = 0;   // far: 映っている物までの距離
+    for (; far < 70 && !hit; far += 0.5) { const s = far + 0.5; hit = vget(solid, Math.floor(x - s), Math.floor(y - s), Math.floor(z + 0.01 + s)); }
+    water.push({ i, x, y, far, shadow: still.shade[i] < FACE_SHADE[0] });
     mirror[i] = hit & 31;
   }
   // 鏡面への映り込み。MIRROR_Z を境に上下を返した体積を、同じ向きから描く（影は省く）
@@ -793,6 +800,9 @@ function drawCanopies(a) {
 }
 // 水面の映り込みの色（素材ごとの [素材, 段]）。無い素材は、水を 1 段暗くするだけにする
 const MIRRORS = { [M.BLOSSOM]: [M.MIRROR, 5], [M.AJISAI]: [M.MIRROR, 5], [M.FUJI]: [M.MIRROR, 4], [M.VERMILION]: [M.MIRROR, 2] };
+// 無風の棚田の水鏡の色（映る素材ごとの [素材, 段]）。ほかの月より、物の色をはっきり残す。無い素材と、CALM_BANK より遠い土手の所は、空を映す（土手をすべて映すと、水面が緑に濁って見える）
+const CALM_SKY = [M.WATER, 5];
+const CALM_MIRRORS = { [M.GRASS]: [M.CLEAR_GRASS, 1], [M.LEAF]: [M.CLEAR_GRASS, 5], [M.STONE]: [M.CLEAR_ROCK, 6], [M.WOOD]: [M.CLEAR_ROCK, 1], [M.BARK]: [M.CLEAR_ROCK, 0], [M.CRIMSON]: [M.MIRROR, 1] };
 // 水面の画素の [素材, 段]。映り込みは、横の列ごとに 1 ドットずつ左右へ揺らす
 function mirrorAt(a, w) {
   const row = Math.floor(w.i / frame.w), m = a.mirror[w.i + Math.round(1.2 * Math.sin(row * 1.1 + Math.floor(time * 3) * 0.9))];
@@ -827,17 +837,32 @@ function drawWet(a) {
     if (noise2(x / 3.5, y / 2.5, 87) > 0.58) { frame.mat[i] = M.WATER; frame.shade[i] = hash3(i, t, 88) < 0.06 ? 7 : 5; }
   }
 }
-// 風の時計と強さを、いまの時計に合わせる。風の時計は、強さを時間で積み重ねた値
-function blowWind() {
+// 月 m の時計を dt 秒進め、風の時計と強さを合わせる。風の時計は、強さを時間で積み重ねた値。
+// 強さ 1 での値を時計から求め、強度で変わる分だけを m.windLag に積み重ねる（強度を変えても、揺れが飛ばない）
+function blowWind(m, dt) {
+  time = m.time += dt;
+  windLevel = m.wind = THREE.MathUtils.damp(m.wind, WIND_LEVELS[windStage], WIND_EASE, dt);
+  windSwing = Math.sqrt(windLevel);
+  m.calm = clamp(m.calm + (WIND_LEVELS[windStage] ? -dt : dt) / CALM_TIME, 0, 1);
+  windCalm = THREE.MathUtils.smoothstep(m.calm, 0, 1);
   windPower = 1; windClock = time;
   for (const [period, depth] of WIND) {
     const a = TAU * mod(time / period, 1);
     windPower += depth * Math.sin(a);
     windClock -= depth * period / TAU * Math.cos(a);
   }
+  windClock += m.windLag += (windSwing - 1) * windPower * dt;
+  windPower *= windLevel;
 }
-// 立っている物・下がっている物の揺れ（ほぼ -1.4..1.4）。風が強いと右へなびいたまま速く揺れ、弱いと戻る。period: ひと揺れの秒
-const swayAt = (period, phase = 0) => Math.sin(TAU * mod(windClock / period, 1) + phase) + 1.2 * (windPower - 1);
+// 最初の値より強い風の分（0..1）。雨・雪・岩風呂の湯気を斜めにし、枝の実と紫陽花を揺らす
+const windTilt = () => Math.max(0, windLevel - 1);
+// 枝の実 k を描く。最初の値より強い風で、1 つずつ時をずらして揺れ、右へなびく。drop: 枝から下がる長さ
+function drawFruit(rows, { x, y, z }, k, drop, colors, flip, bias) {
+  const dx = Math.round(0.8 * Math.sqrt(windTilt()) * swayAt(3.2, k * 2.4));
+  drawBitmap(rows, x + dx / 2, y - dx / 2, z - drop, colors, flip, bias);
+}
+// 立っている物・下がっている物の揺れ（強さ 1 で、ほぼ -1.4..1.4）。風が強いと右へなびいたまま速く揺れ、弱いと戻る。period: ひと揺れの秒
+const swayAt = (period, phase = 0) => Math.sin(TAU * mod(windClock / period, 1) + phase) * windSwing + 1.2 * (windPower - Math.min(1, windLevel));
 // +y を向いた布。上の端 (x0, y, top) から、幅 w・丈 h。裾ほど風で揺れる。color(u, v): 布の左上からの位置ごとの [素材, 段]
 function drawCloth(x0, y, top, w, h, color) {
   for (let v = 0; v < h; v++) {
@@ -846,30 +871,30 @@ function drawCloth(x0, y, top, w, h, color) {
     for (let u = 0; u < w; u++) for (const down of [0, 1]) plot(x0 + u + 0.5, y, top - v, ...color(u, v), 2 - down * 0.5, dx, down);
   }
 }
-// 煙と湯気。丸いかたまりが gap ドットおきに続いて湧き、膨らみながら昇り、上でしぼんで消える。左上を明るく、右下を暗くして丸みを見せる
+// 煙と湯気。風が強いほど右へ流れる。丸いかたまりが gap ドットおきに続いて湧き、膨らみながら昇り、上でしぼんで消える。左上を明るく、右下を暗くして丸みを見せる
 function drawPlume({ x, y, z, rise, speed, width, gap, drift, tone }, live) {
   const t = time * speed / gap, newest = Math.floor(t);
   for (let k = 0; k < rise / gap; k++) {   // 下のかたまりを手前にする（同じ奥行きでは、先に描いた物が残る）
     const n = newest - k, h = (k + t - newest) * gap, q = h / rise;
-    const size = width * live * (0.4 + 0.6 * Math.sqrt(q)) * (0.75 + 0.5 * hash3(n, 0, 143)) * Math.min(1, 2.5 * (1 - q)), cx = Math.round(drift * q * q + width * 0.7 * q * Math.sin(n * 2.4 + time * 0.6));
+    const size = width * live * (0.4 + 0.6 * Math.sqrt(q)) * (0.75 + 0.5 * hash3(n, 0, 143)) * Math.min(1, 2.5 * (1 - q)), cx = Math.round(drift * windLevel ** 1.5 * q * q + width * 0.7 * q * Math.sin(n * 2.4 + time * 0.6));
     for (let dy = -Math.floor(size); dy <= size; dy++) for (let dx = -Math.floor(size); dx <= size; dx++) {
       const side = (dx + dy) / size;
       if (Math.hypot(dx, dy) < size) plot(x, y, z, M.STONE, tone + (side < -0.6 ? 1 : side > 0.5 ? -1 : 0), 60, cx + dx, dy - Math.round(h));
     }
   }
 }
-// 木から散る花びらと葉。右へ流れ、左右に揺れて裏返りながら落ちる。景色の中に入った物は、奥行きで隠れる
+// 木から散る花びらと葉。風が強いほど多く舞って右へ流れ（無風ではその場へ落ちる）、左右に揺れて裏返りながら落ちる。景色の中に入った物は、奥行きで隠れる
 function drawFalling(a, live, { count, period, speed, dots, shade }) {
-  for (let k = 0; k < count * live; k++) {
+  for (let k = 0; k < count * live * (0.5 + 0.5 * windLevel); k++) {
     const t = time / period + k / count, n = Math.floor(t), age = (t - n) * period, from = a.puffs[Math.floor(hash3(n, k, 173) * a.puffs.length)];
-    const x = from.x + 1.2 * age + 2, y = from.y - 0.6 * age + 2, z = from.z - speed * age, sway = Math.round(2 * Math.sin(age * 2.6 + k));
+    const x = from.x + 1.2 * age * windLevel + 2, y = from.y - 0.6 * age * windLevel + 2, z = from.z - speed * age, sway = Math.round(2 * Math.sin(age * 2.6 + k));
     if (z < 1 || edgeD(x, y) < RIM) continue;
     const shape = Math.floor(age * 4 + k) % 2 ? [[0, 0], [1, 0], [0, 1]] : [[0, 0], [0, -1], [1, -1]];
     shape.slice(0, dots).forEach(([dx, dy], j) => plot(x, y, z, from.mat, shade - (j ? 1 : 0), 4, sway + dx, dy));
   }
 }
 // 草や稲を渡る風の波（ほぼ -1.3..1.3）。左から右へ進む。波の線は場所ごとに曲げ（まっすぐだと、縞が流れるように見える）、風が強いほど波の幅を広げる
-const gustAt = (x, y, { len, speed }) => Math.sin(TAU * mod((x - y * 0.4 - windClock * speed) / len + 0.7 * noise2(x / 13, y / 13, 231), 1)) + 0.8 * (windPower - 1);
+const gustAt = (x, y, { len, speed }) => Math.sin(TAU * mod((x - y * 0.4 - windClock * speed) / len + 0.7 * noise2(x / 13, y / 13, 231), 1)) + 0.8 * Math.min(0.6, windPower - 1);   // 強い風でも、波の谷を残す
 // 風の渡る早苗・稲・菜の花。波が通ると、面の画素 field は 1 段明るくなり、穂先 heads は右へ 1 ドット（強い波では 2 ドット）ずれる。m・s: 穂先の素材と段
 function drawCrop(field, heads, wave, m, s) {
   for (const p of field) frame.shade[p.i] = p.s + (gustAt(p.x, p.y, wave) > 0.3 ? 1 : 0);
@@ -1099,6 +1124,12 @@ function buildMay() {
 function drawPaddies(a) {
   const t = Math.floor(time * 4);
   for (const w of a.water) {
+    // 無風では、さざ波ときらめきが画素ごとに順に消え、揺れない水鏡になる
+    if (windCalm > hash3(Math.floor(w.x), Math.floor(w.y), 241)) {
+      const m = a.mirror[w.i], [mat, s] = m === M.GRASS && w.far > CALM_BANK ? CALM_SKY : CALM_MIRRORS[m] ?? CALM_SKY;
+      frame.mat[w.i] = mat; frame.shade[w.i] = Math.max(0, s - (w.shadow ? 1 : 0));
+      continue;
+    }
     let [mat, s] = mirrorAt(a, w);
     if (noise2((w.x - w.y) / 7 - time * 0.35, (w.x + w.y) / 5, 23) > 0.6) s++;
     else if (mat === M.WATER && noise2(w.x / 7, w.y / 7, 26) > 0.68) { mat = M.CLEAR_BED; s = w.shadow ? 3 : 4; }   // 浅い水に、底の土が透ける
@@ -1106,18 +1137,19 @@ function drawPaddies(a) {
     frame.mat[w.i] = mat; frame.shade[w.i] = s;
   }
 }
-// こいのぼり。竿から右へ、うねりながら泳ぐ。画面の向きの絵を、うねりに合わせて縦の列ごとに上下させて描く
+// こいのぼり。竿から右へ、うねりながら泳ぐ。無風では、口もとから折れて竿に沿って垂れ下がる。画面の向きの絵を、うねりに合わせて縦の列ごとに上下させて描く
 const STREAMER_COLORS = [[M.CRIMSON, 4], [M.GOLD, 5], [M.STONE, 7], [M.LEAF, 3], [M.INDIGO, 3]];
 function drawKoi() {
-  const { x, y, top, fish } = KOI;
+  const { x, y, top, fish } = KOI, calm = windCalm, fine = calm ? 0.5 : 1;   // 垂れて傾くと画素に隙間ができるので、細かく刻んで描く
   fish.forEach((f, n) => {
-    const phase = TAU * mod(windClock / KOI.period, 1) + n * 1.3, swing = 0.5 + 0.5 * windPower, droop = 1.5 + 5 * (1 - windPower);   // 風が弱いと尾が垂れ、強いと持ち上がる
-    for (let u = 0; u < f.len; u++) {
-      const q = u / f.len, wave = Math.round((0.3 + 2 * q) * swing * Math.sin(phase - u * 0.42) + droop * q * q);
+    const phase = TAU * mod(windClock / KOI.period, 1) + n * 1.3, swing = 0.5 + 0.5 * windPower, droop = Math.max(-2, 1.5 + 5 * (1 - windPower));   // 風が弱いと尾が垂れ、強いと持ち上がる
+    let ax = 0, ay = 0;   // 口から胴の中心線に沿って進んだ位置
+    for (let c0 = 0; c0 < f.len; c0 += fine) {
+      const u = Math.floor(c0), q = u / f.len, angle = calm * KOI.hang * Math.min(1, (c0 + 1) / 4), sin = Math.sin(angle), cos = Math.cos(angle), wave = Math.round((0.3 + 2 * q) * swing * Math.sin(phase - u * 0.42) + droop * q * q);
       // 胴の幅は口から尾へ細くなり、尾で広がる
       const h = f.streamer ? f.h : Math.max(2, Math.round(f.h * (q < 0.12 ? 0.8 : q < 0.8 ? 1 - 0.62 * ((q - 0.12) / 0.68) ** 1.6 : 0.42 + 2.8 * (q - 0.8))));
-      for (let k = 0; k < h; k++) {
-        const v = (k + 0.5) / h;   // 0: 背、1: 腹
+      for (let j = 0; j < h; j += fine) {
+        const k = Math.floor(j), v = (k + 0.5) / h, across = (k + wave * (1 - calm) - (h >> 1)) * (1 - 0.3 * calm);   // v は 0: 背、1: 腹。垂れると、しぼんで細くなる
         let c;
         if (f.streamer) {
           if (q > 0.75 && (k + u) % 2) continue;   // 吹き流しの先は裂ける
@@ -1129,12 +1161,13 @@ function drawKoi() {
           if (u < 1) c = [M.STONE, 7];   // 口の輪
           if (u >= 2 && u <= 4 && k >= 1 && k <= 2) c = u === 3 && k === 2 ? [M.LACQUER, 0] : [M.STONE, 7];   // 目
         }
-        plot(x, y, f.z, c[0], c[1], 4, u + 1, k + wave - (h >> 1));
+        plot(x, y, f.z, c[0], c[1], 4 + 14 * n * calm, Math.round(ax - across * sin) + 1, Math.round(ay + across * cos));
       }
+      ax += fine * cos; ay += fine * sin;
     }
   });
   // 竿の先の矢車
-  const turn = Math.floor(time * 6) % 2;
+  const turn = Math.floor(windClock * 6) % 2;
   for (const [dx, dy] of turn ? [[0, -2], [0, 2], [-2, 0], [2, 0], [0, -1], [0, 1], [-1, 0], [1, 0]] : [[-2, -2], [2, 2], [-2, 2], [2, -2], [-1, -1], [1, 1], [-1, 1], [1, -1]]) plot(x, y, top, M.GOLD, 5, 4, dx, dy - 1);
   plot(x, y, top, M.GOLD, 7, 5, 0, -1);
 }
@@ -1235,6 +1268,24 @@ function buildUmbrella(v) {
   });
   return [-3.5, 0, 3.5].map((a) => ({ x: at[0] + a, y: at[1] + 2, z: 3 }));
 }
+// 花の玉の画素。head: 属する玉（画素にいちばん近い玉）の番号
+function findPetals({ mat, shade, depth, pos }, heads) {
+  const petals = [];
+  mat.forEach((m, i) => {
+    if (m !== M.AJISAI && m !== M.FUJI) return;
+    const [x, y, z] = pos.subarray(i * 3, i * 3 + 3), far = heads.map((h) => Math.hypot(h.x - x, h.y - y, h.z - z));
+    petals.push({ i, m, s: shade[i], d: depth[i], head: far.indexOf(Math.min(...far)) });
+  });
+  return petals;
+}
+// 紫陽花の揺れ。最初の値より強い風で、波の山が通る玉だけを右へ 1 ドットずらし、空いた所には陰になった葉を見せる
+function drawAjisai({ heads, petals }) {
+  const shake = Math.sqrt(windTilt());
+  if (!shake) return;
+  const shift = heads.map(({ x, y }) => (shake * gustAt(x, y, AJISAI_WAVE) > 0.8 ? 1 : 0));
+  for (const { i, head } of petals) if (shift[head]) { frame.mat[i] = M.LEAF; frame.shade[i] = 1; }
+  for (const { i, m, s, d, head } of petals) if (shift[head]) put(i % frame.w + shift[head], Math.floor(i / frame.w), m, s, d + 4);
+}
 function buildJune() {
   const vol = buildTray(76);
   buildHill(vol);
@@ -1249,14 +1300,14 @@ function buildJune() {
     if (edgeD(x, y) > RIM) { const z = ground(x, y); spots.push({ x, y, z, water: z === 0 }); }
   }
   const stage = makeStage(vol, CEDARS, (t) => hillZ(t.x, t.y));
-  return { ...stage, drips, spots, wet: topPixels(stage.still, M.STONE).filter((p) => p.y > STAIRS.y0 && p.s > 1) };
+  return { ...stage, heads, petals: findPetals(stage.still, heads), drips, spots, wet: topPixels(stage.still, M.STONE).filter((p) => p.y > STAIRS.y0 && p.s > 1) };
 }
-// 雨の筋。落ちた所で、水たまりなら波紋が広がり、ほかは小さく跳ねる
+// 雨の筋。最初の値より強い風では、左上から斜めに降る。落ちた所で、水たまりなら波紋が広がり、ほかは小さく跳ねる
 function drawRain(a, live) {
   for (let k = 0; k < RAIN.count * live; k++) {
     const period = RAIN.top / RAIN.speed + RAIN.splash, t = time / period + hash3(k, 0, 92), n = Math.floor(t), age = (t - n) * period;
     const { x, y, z, water } = a.spots[Math.floor(hash3(k, n, 93) * a.spots.length)], h = RAIN.top - age * RAIN.speed, q = (h - z) / -RAIN.speed / RAIN.splash;
-    if (q < 0) for (let j = 0; j < RAIN.len; j++) plot(x, y, h + j, M.FALL, j < 1 ? 5 : 3, 2);
+    if (q < 0) for (let j = 0; j < RAIN.len; j++) plot(x, y, h + j, M.FALL, j < 1 ? 5 : 3, 2, -Math.round(RAIN.slant * windTilt() * (h + j - z)));
     else if (q < 1 && water) { if (k % 3 === 0) drawRipple(x, y, z, q * 3); }   // 重なって泡に見えないよう、3 粒に 1 つだけ
     else if (q < 0.25) for (const dx of [-1, 1]) plot(x, y, z, M.FALL, 5, 2, dx);   // 葉や石に落ちた粒は、低く小さく跳ねる
   }
@@ -1280,6 +1331,7 @@ const HERON_COLORS = { g: [M.KAWARA, 3], d: [M.KAWARA, 0], w: [M.STONE, 7], k: [
 function drawJune(a, live) {
   for (const w of a.water) [frame.mat[w.i], frame.shade[w.i]] = mirrorAt(a, w);
   drawWet(a);
+  drawAjisai(a);
   drawCanopies(a);
   drawForager(HERON, HERON_ART, HERON_COLORS);
   drawDrips(a, live);
@@ -1470,15 +1522,15 @@ function buildAugust() {
   const stage = makeStage(vol);
   return { ...stage, water: stage.water.map((w) => ({ ...w, d: seaD(w.x - 0.5, w.y - 0.5), ripple: noise2(w.x / 3.5, w.y / 3.5, 126) })) };
 }
-// 海。岸の近くは底の砂と岩が透け、沖ほど濃い青にする。白波は、浮世絵のように縁のくっきりした線で、弧を連ねて寄せる
+// 海。無風では凪になり、沖の白波が消え、岸の波は白くならずに小さく寄せる。岸の近くは底の砂と岩が透け、沖ほど濃い青にする。白波は、浮世絵のように縁のくっきりした線で、弧を連ねて寄せる
 function drawSea(a) {
-  const reach = 2.2 + 1.5 * Math.sin(TAU * mod(time / SEA.swell, 1));
+  const calm = windCalm, reach = 2.2 - 1.6 * calm + (1.5 - 1.1 * calm) * Math.sin(TAU * mod(time / SEA.swell, 1));
   for (const { i, x, y, d, ripple, shadow } of a.water) {
     const line = d + 2.4 * ripple, far = mod(line + time * SEA.speed, SEA.gap);
     let mat = d < 7 ? (ripple > 0.62 ? M.CLEAR_ROCK : M.CLEAR_BED) : M.WATER, s = d < 7 ? (d < 3 ? 4 : 3) : d < 13 ? 2 : 1;
     if (shadow) s = Math.max(0, s - 1);
-    if (line < reach + 1.6) { mat = M.WATER; s = line > reach + 0.5 ? 7 : line > reach - 0.6 ? 5 : 6; }   // 岸に寄せて返す波
-    else if (d > 5 && far < 0.9 && noise2(x / 6, y / 6 + Math.floor((line + time * SEA.speed) / SEA.gap) * 5, 127) > 0.5) { mat = M.WATER; s = 6; }   // 沖から寄せる白波
+    if (line < reach + 1.6) { mat = M.WATER; s = line > reach + 0.5 ? 7 - Math.round(2 * calm) : line > reach - 0.6 ? 5 : 6; }   // 岸に寄せて返す波
+    else if (d > 5 && far < 0.9 && noise2(x / 6, y / 6 + Math.floor((line + time * SEA.speed) / SEA.gap) * 5, 127) > 0.5 + 0.5 * calm) { mat = M.WATER; s = 6; }   // 沖から寄せる白波
     frame.mat[i] = mat; frame.shade[i] = s;
   }
 }
@@ -1572,9 +1624,9 @@ function drawSusuki(a) {
     }
   }
 }
-// 風に乗って、丘から右上へ飛ぶ綿毛
+// 風に乗って、丘から右上へ飛ぶ綿毛。無風では飛ばない
 function drawFluff(live) {
-  for (let k = 0; k < FLUFF.count * live; k++) {
+  for (let k = 0; k < FLUFF.count * live * windSwing; k++) {
     const t = time / FLUFF.period + k / FLUFF.count, n = Math.floor(t), q = t - n, u = hash3(k, n, 137), d = 42 * q;
     if (q < 0.9) plot(4 + u * 14 + d / 2, 30 - u * 8 - d / 2, 40 - u * 14 + 16 * q + 2 * Math.sin(q * 14 + k), M.STONE, 7, 20);
   }
@@ -1680,7 +1732,7 @@ const CROW_COLORS = { k: [M.LACQUER, 1], b: [M.INDIGO, 1], w: [M.STONE, 7], y: [
 function drawOctober(a, live) {
   drawCrop(a.field, a.ears, RICE, M.GOLD, 5);
   drawCanopies(a);
-  for (const { x, y, z } of a.fruits) drawBitmap(KAKI_ART, x, y, z - 5, KAKI_COLORS, false, 12);
+  a.fruits.forEach((p, k) => drawFruit(KAKI_ART, p, k, 5, KAKI_COLORS, false, 12));
   drawFalling(a, live, KAKI_LEAF);
   drawHopper(a, live, CROW, CROW_ART, CROW_COLORS);
 }
@@ -1792,7 +1844,7 @@ function drawYuge(live) {
   const { half, front, rise, speed } = YUGE, cx = BATH.x - Math.floor(BATH.y) - frame.bx, cy = Math.floor((BATH.x + BATH.y) / 2) - BATH.z - frame.by;
   for (let dy = -rise; dy < front; dy++) for (let dx = -half; dx <= half; dx++) {
     const i = (cy + dy) * frame.w + cx + dx, up = Math.max(0, -dy / rise);
-    const thick = noise2((dx + 2 * Math.sin(dy * 0.2 + time * 0.7)) / 4 + 50, (dy + time * speed) / 8, 141) - 0.37 - 0.45 * up - 0.3 * (dx / half) ** 2 - (1 - live);
+    const thick = noise2((dx + 0.8 * windTilt() * dy + 2 * Math.sin(dy * 0.2 + time * 0.7)) / 4 + 50, (dy + time * speed) / 8, 141) - 0.37 - 0.45 * up - 0.3 * (dx / half) ** 2 - (1 - live);
     if (thick > 0) frame.shade[i] = Math.min(7, frame.shade[i] + (thick > 0.12 ? 2 : 1));
   }
 }
@@ -1800,7 +1852,7 @@ function drawDecember(a, live) {
   drawBath(a);
   drawYuge(live);   // 柚子の黄が白っぽくならないよう、柚子より先に描く
   drawCanopies(a);
-  a.fruits.forEach(({ x, y, z }, k) => drawBitmap(YUZU_HUNG, x, y, z - 4, YUZU_COLORS, k % 2 > 0, 36));
+  a.fruits.forEach((p, k) => drawFruit(YUZU_HUNG, p, k, 4, YUZU_COLORS, k % 2 > 0, 36));
   YUZU_BATH.forEach(([x, y], k) => drawBitmap(YUZU_ART, x + Math.sin(time * 0.5 + k * 2), y, BATH.z - Math.round(0.5 + 0.5 * Math.sin(time * 1.3 + k * 2.4)), YUZU_COLORS, false, 6));
   drawCloth(((YUYA.x0 + YUYA.x1) >> 1) - 4, YUYA.y1 + 0.5, YUBA.z + YUYA.wall - 3, 9, 10, (u, v) => (u % 3 === 1 && v > 0 ? [M.STONE, 7] : [M.INDIGO, 2]));   // 白い縦縞ののれん
   drawHopper(a, live, MEJIRO, MEJIRO_ART, MEJIRO_COLORS);
@@ -1857,15 +1909,15 @@ function drawCurtain() {
   const { x0, x1, y1, floor, wall } = YASHIRO;
   drawCloth(x0, y1 + 1, PRECINCT.z + floor + wall - 3, x1 - x0, 6, (u) => (Math.floor(u / 3) % 2 ? [M.STONE, 7] : [M.CRIMSON, 3]));
 }
-// 凧。風が強いと高く上がり、尾が横へ流れる。角凧に日の丸と波の模様を描き、長い尾を 2 本なびかせる。糸は左手前の杭へ伸びる
+// 凧。風が強いと高く上がり、尾が横へ流れる。無風では落ちて、鳥居の左の端に引っかかる。角凧に日の丸と波の模様を描き、長い尾を 2 本なびかせる。糸は左手前の杭へ伸びる
 function drawKite() {
-  const { at, stake, w, h, tail, period } = KITE, a = TAU * mod(windClock / period, 1);
-  const dx = Math.round(3 * Math.sin(a)), dy = Math.round(2 * Math.sin(a * 2 + 1) - 4 * (windPower - 1)), lean = 0.16 * Math.sin(a + 0.8), [x, y, z] = at;
+  const { at, stake, w, h, tail, period, fall, tilt } = KITE, calm = windCalm, a = TAU * mod(windClock / period, 1);
+  const dx = Math.round(3 * Math.sin(a) * (1 - calm) + fall[0] * calm), dy = Math.round((2 * Math.sin(a * 2 + 1) - 4 * (windPower - 1)) * (1 - calm) + fall[1] * calm), lean = 0.16 * Math.sin(a + 0.8) * (1 - calm) + tilt * calm, [x, y, z] = at;
   // 糸。たるませて杭へ下ろす
   const ex = stake[0] - stake[1] - x + y, ey = (stake[0] + stake[1]) / 2 - stake[2] - 4 - (x + y) / 2 + z;
   for (let j = 0; j <= ey - dy; j++) { const q = j / (ey - dy); plot(x, y, z, M.STONE, 7, 2, Math.round(dx + (ex - dx) * q - 7 * q * (1 - q)), dy + j); }
   for (const side of [-1, 1]) for (let j = 0; j < tail; j++) {
-    const wave = Math.round(j / tail * 3.5 * Math.sin(windClock * 3 - j * 0.35 + side) + j * 0.25 * windPower);
+    const wave = Math.round(j / tail * (3.5 - 2 * calm) * Math.sin(windClock * 3 - j * 0.35 + side) + j * 0.25 * windPower);
     for (const u of [0, 1]) plot(x, y, z, side < 0 ? M.CRIMSON : M.STONE, side < 0 ? 4 : 7, 20, dx + side * 4 + wave + u - Math.round(lean * h / 2), dy + (h >> 1) + j);
   }
   for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
@@ -1927,11 +1979,11 @@ function buildFebruary() {
 // 雪うさぎ。丸めた雪に、葉の耳と南天の実の目を付ける
 const USAGI_ART = ['.....gg..gg', '....gg..gg.', '....gG..gG.', '...wGwwwGw.', '..wwwwwwwww', '.wwwwwwwwww', '.wrwwrwwwws', '.wrwwrwwwss', '..wwwwwsss.'];
 const USAGI_COLORS = { w: [M.YUKI, 7], s: [M.YUKI, 3], g: [M.LEAF, 3], G: [M.LEAF, 1], r: [M.CRIMSON, 3] };
-// 粉雪。揺れながらゆっくり落ちる。地面や物の中に入った粒は、奥行きで隠れる
+// 粉雪。最初の値より強い風では斜めに流れる。揺れながらゆっくり落ちる。地面や物の中に入った粒は、奥行きで隠れる
 function drawSnow(live) {
   for (let k = 0; k < SNOW.count * live; k++) {
     const t = time * SNOW.speed / SNOW.top + hash3(k, 0, 215), n = Math.floor(t), z = SNOW.top * (1 - t + n), w = z * 0.18 + k;
-    const a = TAU * hash3(k, n, 216), q = (TRAY.r - RIM - 2) * Math.sqrt(hash3(k, n, 217)), dx = Math.round(SNOW.swing * Math.sin(w));
+    const a = TAU * hash3(k, n, 216), q = (TRAY.r - RIM - 2) * Math.sqrt(hash3(k, n, 217)), dx = Math.round(SNOW.swing * Math.sin(w) - SNOW.slant * windTilt() * z);
     for (let j = 0; j < (k % 3 ? 1 : 2); j++) plot(TRAY.c + q * Math.cos(a), TRAY.c + q * Math.sin(a), z, M.YUKI, 7, 3, dx + j);
   }
 }
@@ -2043,10 +2095,9 @@ const MONTHS = [
   { name: 'March', build: buildMarch, draw: drawMarch },
 ];
 const monthAt = (k) => MONTHS[mod(monthIndex + k, MONTHS.length)];
-// 月の絵を、いまの時計の姿で描いてテクスチャに入れる
-function drawMonth(m, live) {
-  time = m.time;
-  blowWind();
+// 月の時計を dt 秒進め、その姿を描いてテクスチャに入れる
+function drawMonth(m, live, dt = 0) {
+  blowWind(m, dt);
   drawStill(m.art);
   m.draw(m.art, live);
   const data = m.tex.image.data;
@@ -2058,6 +2109,7 @@ function resetMonth(m) {
   m.art ??= m.build();
   m.tex ??= makeArtTexture(frame.w, frame.h);
   m.time = 0;
+  m.wind = WIND_LEVELS[windStage]; m.windLag = 0; m.calm = WIND_LEVELS[windStage] ? 0 : 1;   // その月の風の強さ、風の時計のずれ、無風の姿への進み
   drawMonth(m, 0);
 }
 // 主役の月を選び、どの月も初めの姿に戻す。起動が遅くならないよう、ここで絵を作るのは見える月だけにし、残りは step が作る
@@ -2103,15 +2155,11 @@ function nextMonth() {
 function step(dt) {
   const rest = MONTHS.find((m) => !m.art);
   if (rest) resetMonth(rest);   // まだ絵の無い月を、1 コマに 1 つずつ作る
-  const now = monthAt(0), next = monthAt(1), ease = THREE.MathUtils.smootherstep, autoTime = clamp(TURN_TIME.auto / speed, TURN_TIME.min, TURN_TIME.auto);
-  if (!turn && (stay += dt / (MONTH_TIME / speed - autoTime)) >= 1) startTurn(autoTime, true);
+  const now = monthAt(0), next = monthAt(1), ease = THREE.MathUtils.smootherstep;
+  if (!turn && (stay += dt / (MONTH_TIME - TURN_TIME.auto)) >= 1) startTurn(TURN_TIME.auto, true);
   const t = turn ? Math.min(1, turn.t += dt / turn.time) : 0;
-  now.time += dt;
-  drawMonth(now, 1 - ease(t, 0, 0.45));
-  if (turn) {
-    next.time += dt;
-    drawMonth(next, ease(t, 0.6, 1));
-  }
+  drawMonth(now, 1 - ease(t, 0, 0.45), dt);
+  if (turn) drawMonth(next, ease(t, 0.6, 1), dt);
   placeTrays(ease(t, ...RING_SPAN));
   if (t < 1) return;
   // 回り終えた。次の月が主役になる（盆の位置は、次のコマで 1 つずらした月の並びと同じになる）
@@ -2128,8 +2176,8 @@ function layoutScreen() {
 }
 
 // ---- 強度 ----
-function setSpeed(v) {
-  speed = clamp(v, MIN_SPEED, MAX_SPEED);
+function setWindStage(n) {
+  windStage = clamp(n, 0, WIND_LEVELS.length - 1);
 }
 
 // ---- メインループ ----
@@ -2149,11 +2197,11 @@ function tick(now) {
 // ---- 入力・UI ----
 setupControls({
   changeScene: nextMonth,   // 次の月へ（暗転せず、輪を回して移る）
-  // 強度（↑↓・上下スワイプ）。季節の進む速さ
+  // 強度（↑↓・上下スワイプ）。風の強さ
   intensity: {
-    up: () => setSpeed(speed * SPEED_STEP),
-    down: () => setSpeed(speed / SPEED_STEP),
-    level: () => logPosition(speed, MIN_SPEED, MAX_SPEED),
+    up: () => setWindStage(windStage + 1),
+    down: () => setWindStage(windStage - 1),
+    level: () => windStage / (WIND_LEVELS.length - 1),
   },
   onResize() {
     renderer.setSize(innerWidth, innerHeight);
